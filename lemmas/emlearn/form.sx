@@ -1,0 +1,156 @@
+pub enum Kind {
+    branch
+    zero
+    one
+    symbol
+    power
+    log
+    subtract
+    sum
+    product
+    ratio
+}
+
+Kind : Copy {}
+
+pub struct Node {
+    pub kind: Kind
+    pub left: usize
+    pub right: usize
+    pub positive: bool
+}
+
+Node : Copy {}
+
+pub fn blank() -> Node {
+    Node { kind: Kind.zero, left: 0, right: 0, positive: false }
+}
+
+enum Token: u8 {
+    first = 0x61
+    last = 0x7a
+    digit = 0x31
+    mark = 0x45
+    open = 0x28
+    comma = 0x2c
+    close = 0x29
+}
+
+pub const limit: usize = 64
+
+view Store {
+    nodes: &var [Node]
+    used: usize
+    empty: bool
+}
+
+Store : Self {
+    fn keep(self: &var Self, kind: Kind, left: usize, right: usize) -> Option<usize> {
+        for index in 0..self.used {
+            const node = self.nodes[index]
+            early node.kind == kind && node.left == left && node.right == right => Option.some(index)
+        }
+        const index = self.used
+        early index >= self.nodes.len() => Option.none
+        self.nodes[index] = Node { kind, left, right, positive: false }
+        self.used += 1
+        Option.some(index)
+    }
+    fn leaf(self: &var Self, byte: u8) -> Option<usize> {
+        early byte == Token.digit.raw() => self.keep(Kind.one, 0, 0)
+        early byte < Token.first.raw() || byte > Token.last.raw() => Option.none
+        self.keep(Kind.symbol, byte.into<usize>(), 0)
+    }
+    fn rise(self: &var Self, index: usize) -> Option<usize> {
+        const node = self.nodes[index]
+        early node.kind == Kind.zero => self.keep(Kind.one, 0, 0)
+        early node.kind == Kind.log => Option.some(node.left)
+        const composite = node.kind == Kind.sum || node.kind == Kind.subtract
+        early composite => self.combine(index, node)
+        self.keep(Kind.power, index, 0)
+    }
+    fn combine(self: &var Self, index: usize, node: Node) -> Option<usize> {
+        const left = self.nodes[node.left]
+        const right = self.nodes[node.right]
+        early left.kind != Kind.log || right.kind != Kind.log => self.keep(Kind.power, index, 0)
+        early node.kind == Kind.sum => self.keep(Kind.product, left.left, right.left)
+        self.keep(Kind.ratio, left.left, right.left)
+    }
+    fn lower(self: &var Self, index: usize) -> Option<usize> {
+        const node = self.nodes[index]
+        early node.kind == Kind.one => self.keep(Kind.zero, 0, 0)
+        early node.kind == Kind.power => Option.some(node.left)
+        self.empty = self.empty || node.kind == Kind.zero
+        self.nodes[index] = Node { positive: true, ..node }
+        self.keep(Kind.log, index, 0)
+    }
+    fn minus(self: &var Self, left: usize, right: usize) -> Option<usize> {
+        const part = self.nodes[right]
+        early part.kind == Kind.zero => Option.some(left)
+        early left == right => self.keep(Kind.zero, 0, 0)
+        early part.kind == Kind.subtract => self.cancel(left, right)
+        self.keep(Kind.subtract, left, right)
+    }
+    fn cancel(self: &var Self, left: usize, right: usize) -> Option<usize> {
+        const part = self.nodes[right]
+        early part.left == left => Option.some(part.right)
+        const first = self.nodes[part.left]
+        const base = self.nodes[left]
+        early first.kind == Kind.subtract && first.left == left => self.keep(Kind.sum, first.right, part.right)
+        early base.kind == Kind.subtract && base.left == part.left => self.keep(Kind.subtract, part.right, base.right)
+        self.keep(Kind.subtract, left, right)
+    }
+    fn join(self: &var Self, left: usize, right: usize) -> Option<usize> {
+        early left >= self.used || right >= self.used => Option.none
+        const high = self.rise(left)?
+        const low = self.lower(right)?
+        self.minus(high, low)
+    }
+}
+
+pub struct Expression {
+    pub source: usize
+    pub value: usize
+    pub used: usize
+    pub empty: bool
+}
+
+Expression : Copy {}
+
+view Cursor {
+    bytes: &[u8]
+    at: usize
+}
+
+Cursor : Self {
+    fn take(self: &var Self, byte: u8) -> bool {
+        early self.at >= self.bytes.len() || self.bytes[self.at] != byte => false
+        self.at += 1
+        true
+    }
+    fn read(self: &var Self, store: &var Store, depth: usize) -> Option<Expression> {
+        early self.at >= self.bytes.len() => Option.none
+        early self.take(Token.mark.raw()) => self.branch(store, depth)
+        const index = store.leaf(self.bytes[self.at])?
+        self.at += 1
+        Option.some(Expression { source: index, value: index, used: store.used, empty: store.empty })
+    }
+    fn branch(self: &var Self, store: &var Store, depth: usize) -> Option<Expression> {
+        early depth >= limit || !self.take(Token.open.raw()) => Option.none
+        const left = self.read(store, depth + 1)?
+        early !self.take(Token.comma.raw()) => Option.none
+        const right = self.read(store, depth + 1)?
+        early !self.take(Token.close.raw()) => Option.none
+        const source = store.keep(Kind.branch, left.source, right.source)?
+        const value = store.join(left.value, right.value)?
+        Option.some(Expression { source, value, used: store.used, empty: store.empty })
+    }
+}
+
+pub fn parse(input: &[u8], nodes: &var [Node]) -> Option<Expression> {
+    let cursor = Cursor { bytes: input, at: 0 }
+    let store = Store { nodes, used: 0, empty: false }
+    const expression = cursor.read(&var store, 0)?
+    early cursor.at != input.len() => Option.none
+    Option.some(expression)
+}

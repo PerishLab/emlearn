@@ -1,0 +1,96 @@
+import emlearn.form
+
+const blank: u8 = 0
+const standard: i64 = 1
+const capacity: usize = 4096
+const width: usize = 256
+const slots: usize = 512
+
+fn write(bytes: &[u8]) -> bool {
+    let at: usize = 0
+    loop {
+        early at == bytes.len() => break true
+        const count = Host.write(standard, &bytes[at..])
+        early count <= 0 => break false
+        at += count.as<usize>()
+    }
+}
+
+fn put(text: Text) -> bool {
+    let bytes: [u8; width] = [blank; width]
+    const size = text.write(&var bytes, 0)
+    size < bytes.len() && write(&bytes[..size])
+}
+
+view Page {
+    nodes: &[form.Node]
+}
+
+Page : Self {
+    fn pair(self: &Self, node: form.Node, sign: Text) -> bool {
+        early !put("(") || !self.show(node.left) => false
+        put(sign) && self.show(node.right) && put(")")
+    }
+    fn show(self: &Self, index: usize) -> bool {
+        const node = self.nodes[index]
+        switch node.kind {
+            form.Kind.one => put("1")
+            form.Kind.zero => put("0")
+            form.Kind.symbol => {
+                const name: [u8; 1] = [node.left.as<u8>()]
+                write(&name)
+            }
+            form.Kind.power => put("exp(") && self.show(node.left) && put(")")
+            form.Kind.log => put("ln(") && self.show(node.left) && put(")")
+            form.Kind.sum => self.pair(node, "+")
+            form.Kind.subtract => self.pair(node, "-")
+            form.Kind.product => self.pair(node, "*")
+            form.Kind.ratio => self.pair(node, "/")
+            form.Kind.branch => put("E") && self.pair(node, ",")
+        }
+    }
+    fn report(self: &Self, expression: form.Expression) -> bool {
+        early !put("source ") || !self.show(expression.source) => false
+        for index in 0..expression.used {
+            early !self.nodes[index].positive => continue
+            early !put("\nrequire ") || !self.show(index) || !put(" > 0") => false
+        }
+        early expression.empty => put("\ndomain empty\n")
+        put("\nvalue ") && self.show(expression.value) && put("\n")
+    }
+}
+
+fn help() -> i64 {
+    early !put("emlearn EXPR\nEXPR = 1 | a..z | E(EXPR,EXPR)\nE(a,b) = exp(a) - ln(b). Real expressions only. All requirements apply.\nMaximum depth 64, 4095 input bytes, 512 nodes. Try E(1,x).\n") => 1
+    0
+}
+
+fn reject() -> i64 {
+    early !put("Expected one expression with leaves 1 or a..z and branches E(left,right). Check syntax, depth and capacity.\n") => 1
+    2
+}
+
+fn display(input: &[u8]) -> i64 {
+    let nodes: [form.Node; slots] = [form.blank(); slots]
+    switch form.parse(input, &var nodes) {
+        Option.none => reject()
+        Option.some(expression) => {
+            const page = Page { nodes: &nodes[..expression.used] }
+            early !page.report(expression) => 1
+            early expression.empty => 3
+            0
+        }
+    }
+}
+
+pub fn main() -> i64 {
+    early Host.count() != 2 => reject()
+    let bytes = List.filled(capacity, blank)
+    early bytes.len() != capacity => reject()
+    early Host.span(1) >= capacity.as<i64>() => reject()
+    const length = Host.load(1, &var bytes[..capacity])
+    early length <= 0 || length >= capacity.as<i64>() => reject()
+    const input = &bytes[..length.as<usize>()]
+    early input == "--help" => help()
+    display(input)
+}

@@ -1,0 +1,4 @@
+schema = "simplex.workspace/v1"
+lemmas = ["emlearn"]
+apps = ["emlearn"]
+terms = ["emlearn"]

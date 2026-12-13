@@ -1,0 +1,36 @@
+[layout]
+
+[[layout.seat]]
+path = "lemmas/*"
+anchor = ["simplex.toml"]
+note = "Pure symbolic algebra over real EML terms."
+
+[[layout.seat]]
+path = "apps/*"
+anchor = ["main.sx"]
+note = "Command line display of a source term, its conditions and its reduced form."
+
+[[layout.file]]
+name = ["simplex.toml"]
+note = "Simplex workspace."
+
+[[layout.file]]
+name = [".gitattributes"]
+note = "Source line endings."
+
+[[layout.file]]
+name = ["README.md"]
+note = "Expression syntax and examples."
+
+[identity]
+ns = "emlearn"
+
+[release]
+authority = "https://releases.emlearn.perish.uk"
+binaries = ["emlearn"]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+skill = true
+
+[release.simplex]
+registry = "perish"
+lemmas = ["emlearn"]
