@@ -1,0 +1,48 @@
+pub const capacity: usize = 64
+
+pub struct Balance {
+    pub positives: [usize; capacity]
+    pub up: usize
+    pub negatives: [usize; capacity]
+    pub down: usize
+}
+
+pub fn fresh() -> Balance {
+    Balance { positives: [0; capacity], up: 0, negatives: [0; capacity], down: 0 }
+}
+
+fn push(items: &var [usize], count: &var usize, index: usize) -> bool {
+    early (*count) >= capacity => false
+    items[*count] = index
+    *count = (*count) + 1
+    true
+}
+
+pub fn find(items: &[usize], count: usize, active: &[bool], target: usize) -> usize {
+    for index in 0..count {
+        early active[index] && items[index] == target => index
+    }
+    count
+}
+
+Balance : Self {
+    pub fn record(self: &var Self, sign: bool, index: usize) -> bool {
+        early sign => push(&var self.positives, &var self.up, index)
+        push(&var self.negatives, &var self.down, index)
+    }
+    pub fn claim(self: &Self, item: usize, active: &var [bool]) -> bool {
+        const slot = find(&self.negatives, self.down, active, item)
+        early slot >= self.down => false
+        active[slot] = false
+        true
+    }
+    pub fn prune(self: &var Self, active: &[bool]) {
+        let low: usize = 0
+        for second in 0..self.down {
+            early !active[second] => continue
+            self.negatives[low] = self.negatives[second]
+            low += 1
+        }
+        self.down = low
+    }
+}

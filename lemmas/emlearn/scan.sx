@@ -1,0 +1,51 @@
+enum Token: u8 {
+    first = 0x61
+    last = 0x7a
+    digit = 0x31
+    mark = 0x45
+    open = 0x28
+    comma = 0x2c
+    close = 0x29
+}
+
+pub view Cursor {
+    bytes: &[u8]
+    at: usize
+}
+
+pub fn start(bytes: &[u8]) -> Cursor {
+    Cursor { bytes, at: 0 }
+}
+
+Cursor : Self {
+    fn take(self: &var Self, byte: u8) -> bool {
+        early self.at >= self.bytes.len() || self.bytes[self.at] != byte => false
+        self.at += 1
+        true
+    }
+    pub fn done(self: &Self) -> bool {
+        self.at == self.bytes.len()
+    }
+    pub fn branch(self: &var Self) -> bool {
+        self.take(Token.mark.raw())
+    }
+    pub fn open(self: &var Self) -> bool {
+        self.take(Token.open.raw())
+    }
+    pub fn comma(self: &var Self) -> bool {
+        self.take(Token.comma.raw())
+    }
+    pub fn close(self: &var Self) -> bool {
+        self.take(Token.close.raw())
+    }
+    pub fn leaf(self: &var Self) -> Option<u8> {
+        early self.at >= self.bytes.len() => Option.none
+        const byte = self.bytes[self.at]
+        const digit = byte == Token.digit.raw()
+        const letter = byte >= Token.first.raw() && byte <= Token.last.raw()
+        early !digit && !letter => Option.none
+        self.at += 1
+        early digit => Option.some(0)
+        Option.some(byte)
+    }
+}
