@@ -1,3 +1,5 @@
+import emlearn.{balance, scan}
+
 pub enum Kind {
     branch
     zero
@@ -26,17 +28,26 @@ pub fn blank() -> Node {
     Node { kind: Kind.zero, left: 0, right: 0, positive: false }
 }
 
-enum Token: u8 {
-    first = 0x61
-    last = 0x7a
-    digit = 0x31
-    mark = 0x45
-    open = 0x28
-    comma = 0x2c
-    close = 0x29
+pub const limit: usize = 64
+
+fn rank(kind: Kind) -> usize {
+    switch kind {
+        Kind.zero => 0
+        Kind.one => 1
+        Kind.symbol => 2
+        Kind.power => 3
+        Kind.log => 4
+        Kind.sum => 5
+        Kind.subtract => 6
+        Kind.product => 7
+        Kind.ratio => 8
+        Kind.branch => 9
+    }
 }
 
-pub const limit: usize = 64
+fn unary(kind: Kind) -> bool {
+    kind == Kind.power || kind == Kind.log
+}
 
 view Store {
     nodes: &var [Node]
@@ -57,54 +68,228 @@ Store : Self {
         Option.some(index)
     }
     fn leaf(self: &var Self, byte: u8) -> Option<usize> {
-        early byte == Token.digit.raw() => self.keep(Kind.one, 0, 0)
-        early byte < Token.first.raw() || byte > Token.last.raw() => Option.none
+        early byte == 0 => self.keep(Kind.one, 0, 0)
         self.keep(Kind.symbol, byte.into<usize>(), 0)
+    }
+    fn positive(self: &Self, index: usize) -> bool {
+        const node = self.nodes[index]
+        early node.positive || node.kind == Kind.one || node.kind == Kind.power => true
+        early node.kind == Kind.sum || node.kind == Kind.product || node.kind == Kind.ratio => self.positive(node.left) && self.positive(node.right)
+        false
+    }
+    fn negative(self: &Self, index: usize) -> bool {
+        const node = self.nodes[index]
+        early node.kind != Kind.subtract => false
+        self.nodes[node.left].kind == Kind.zero && self.positive(node.right)
+    }
+    fn clear(self: &Self, index: usize) -> bool {
+        self.positive(index) || self.negative(index)
+    }
+    fn total(self: &Self, index: usize) -> bool {
+        const node = self.nodes[index]
+        early node.kind == Kind.zero || node.kind == Kind.one || node.kind == Kind.symbol => true
+        early node.kind == Kind.power => self.total(node.left)
+        early node.kind == Kind.log => self.total(node.left) && self.positive(node.left)
+        const both = self.total(node.left) && self.total(node.right)
+        early node.kind == Kind.sum || node.kind == Kind.subtract || node.kind == Kind.product => both
+        early node.kind == Kind.ratio => both && self.clear(node.right)
+        both && self.positive(node.right)
+    }
+    fn weight(self: &Self, index: usize) -> usize {
+        const node = self.nodes[index]
+        early node.kind == Kind.zero || node.kind == Kind.one || node.kind == Kind.symbol => 1
+        early unary(node.kind) => 1 + self.weight(node.left)
+        1 + self.weight(node.left) + self.weight(node.right)
+    }
+    fn before(self: &Self, left: usize, right: usize) -> bool {
+        early left == right => false
+        const first = self.weight(left)
+        const second = self.weight(right)
+        early first != second => first < second
+        const head = self.nodes[left]
+        const tail = self.nodes[right]
+        early rank(head.kind) != rank(tail.kind) => rank(head.kind) < rank(tail.kind)
+        early head.kind == Kind.zero || head.kind == Kind.one => false
+        early head.kind == Kind.symbol => head.left < tail.left
+        early unary(head.kind) => self.before(head.left, tail.left)
+        early head.left != tail.left => self.before(head.left, tail.left)
+        self.before(head.right, tail.right)
+    }
+    fn sort(self: &Self, items: &var [usize], count: usize) {
+        early count <= 1
+        for outer in 1..count {
+            for step in 0..outer {
+                const cursor = outer - step
+                early !self.before(items[cursor], items[cursor - 1]) => break
+                const held = items[cursor - 1]
+                items[cursor - 1] = items[cursor]
+                items[cursor] = held
+            }
+        }
+    }
+    fn guard(self: &Self, index: usize, strict: bool) -> bool {
+        early !self.total(index) => false
+        !strict || self.clear(index)
+    }
+    fn pair(self: &Self, pack: &var balance.Balance, strict: bool) {
+        let active: [bool; limit] = [true; limit]
+        let high: usize = 0
+        for first in 0..pack.up {
+            const item = pack.positives[first]
+            early self.guard(item, strict) && pack.claim(item, &var active) => continue
+            pack.positives[high] = item
+            high += 1
+        }
+        pack.up = high
+        pack.prune(&active)
+        self.sort(&var pack.positives, pack.up)
+        self.sort(&var pack.negatives, pack.down)
+    }
+    fn split(self: &Self, node: Node, sign: bool, pack: &var balance.Balance) -> bool {
+        early !self.gather(node.left, sign, pack) => false
+        self.gather(node.right, sign == (node.kind == Kind.sum), pack)
+    }
+    fn gather(self: &Self, index: usize, sign: bool, pack: &var balance.Balance) -> bool {
+        const node = self.nodes[index]
+        early node.kind == Kind.zero => true
+        early node.kind == Kind.sum || node.kind == Kind.subtract => self.split(node, sign, pack)
+        pack.record(sign, index)
+    }
+    fn fold(self: &var Self, kind: Kind, items: &[usize], count: usize) -> Option<usize> {
+        early count == 0 && kind == Kind.sum => self.keep(Kind.zero, 0, 0)
+        early count == 0 => self.keep(Kind.one, 0, 0)
+        let running = items[count - 1]
+        for step in 1..count {
+            running = self.keep(kind, items[count - 1 - step], running)?
+        }
+        Option.some(running)
+    }
+    fn minus(self: &var Self, left: usize, right: usize) -> Option<usize> {
+        early self.nodes[right].kind == Kind.zero => Option.some(left)
+        let pack = balance.fresh()
+        early !self.gather(left, true, &var pack) => Option.none
+        early !self.gather(right, false, &var pack) => Option.none
+        self.pair(&var pack, false)
+        early pack.down == 0 => self.fold(Kind.sum, &pack.positives, pack.up)
+        const low = self.fold(Kind.sum, &pack.negatives, pack.down)?
+        const high = self.fold(Kind.sum, &pack.positives, pack.up)?
+        self.keep(Kind.subtract, high, low)
+    }
+    fn unpack(self: &Self, node: Node, sign: bool, pack: &var balance.Balance) -> bool {
+        early !self.factor(node.left, sign, pack) => false
+        self.factor(node.right, sign, pack)
+    }
+    fn factor(self: &Self, index: usize, sign: bool, pack: &var balance.Balance) -> bool {
+        const node = self.nodes[index]
+        early node.kind == Kind.one => true
+        early node.kind == Kind.product => self.unpack(node, sign, pack)
+        pack.record(sign, index)
+    }
+    fn zeroed(self: &Self, items: &[usize], count: usize) -> bool {
+        let found = false
+        for index in 0..count {
+            const zero = self.nodes[items[index]].kind == Kind.zero
+            early !zero && !self.total(items[index]) => false
+            found = found || zero
+        }
+        found
+    }
+    fn times(self: &var Self, left: usize, right: usize) -> Option<usize> {
+        let pack = balance.fresh()
+        early !self.factor(left, true, &var pack) => Option.none
+        early !self.factor(right, true, &var pack) => Option.none
+        early self.zeroed(&pack.positives, pack.up) => self.keep(Kind.zero, 0, 0)
+        let active: [bool; limit] = [true; limit]
+        for first in 0..pack.up {
+            early !active[first] => continue
+            const node = self.nodes[pack.positives[first]]
+            early node.kind != Kind.ratio || !self.guard(node.right, true) => continue
+            active[first] = false
+            const slot = balance.find(&pack.positives, pack.up, &active, node.right)
+            active[first] = true
+            early slot >= pack.up => continue
+            active[slot] = false
+            pack.positives[first] = node.left
+        }
+        for index in 0..pack.up {
+            early !active[index] => continue
+            const item = pack.positives[index]
+            early !self.factor(item, false, &var pack) => Option.none
+        }
+        self.sort(&var pack.negatives, pack.down)
+        self.fold(Kind.product, &pack.negatives, pack.down)
+    }
+    fn divide(self: &var Self, left: usize, right: usize) -> Option<usize> {
+        early self.nodes[right].kind == Kind.one => Option.some(left)
+        early self.nodes[left].kind == Kind.zero && self.guard(right, true) => self.keep(Kind.zero, 0, 0)
+        let pack = balance.fresh()
+        early !self.factor(left, true, &var pack) => Option.none
+        early !self.factor(right, false, &var pack) => Option.none
+        const prior = pack.down
+        self.pair(&var pack, true)
+        early pack.down == prior => self.keep(Kind.ratio, left, right)
+        const high = self.fold(Kind.product, &pack.positives, pack.up)?
+        early pack.down == 0 => Option.some(high)
+        const low = self.fold(Kind.product, &pack.negatives, pack.down)?
+        self.keep(Kind.ratio, high, low)
+    }
+    fn logs(self: &Self, items: &[usize], count: usize) -> bool {
+        for index in 0..count {
+            const node = self.nodes[items[index]]
+            early node.kind != Kind.log || !self.positive(node.left) => false
+        }
+        true
+    }
+    fn bases(self: &var Self, items: &[usize], count: usize) -> Option<usize> {
+        early count == 0 => self.keep(Kind.one, 0, 0)
+        let result = self.nodes[items[0]].left
+        for index in 1..count {
+            result = self.times(result, self.nodes[items[index]].left)?
+        }
+        Option.some(result)
     }
     fn rise(self: &var Self, index: usize) -> Option<usize> {
         const node = self.nodes[index]
         early node.kind == Kind.zero => self.keep(Kind.one, 0, 0)
-        early node.kind == Kind.log => Option.some(node.left)
-        const composite = node.kind == Kind.sum || node.kind == Kind.subtract
-        early composite => self.combine(index, node)
-        self.keep(Kind.power, index, 0)
-    }
-    fn combine(self: &var Self, index: usize, node: Node) -> Option<usize> {
-        const left = self.nodes[node.left]
-        const right = self.nodes[node.right]
-        early left.kind != Kind.log || right.kind != Kind.log => self.keep(Kind.power, index, 0)
-        early node.kind == Kind.sum => self.keep(Kind.product, left.left, right.left)
-        self.keep(Kind.ratio, left.left, right.left)
+        early node.kind == Kind.log && self.positive(node.left) => Option.some(node.left)
+        early node.kind != Kind.sum && node.kind != Kind.subtract => self.keep(Kind.power, index, 0)
+        let pack = balance.fresh()
+        early !self.gather(index, true, &var pack) => Option.none
+        const ready = self.logs(&pack.positives, pack.up) && self.logs(&pack.negatives, pack.down)
+        early !ready => self.keep(Kind.power, index, 0)
+        const top = self.bases(&pack.positives, pack.up)?
+        early pack.down == 0 => Option.some(top)
+        const bottom = self.bases(&pack.negatives, pack.down)?
+        self.divide(top, bottom)
     }
     fn lower(self: &var Self, index: usize) -> Option<usize> {
         const node = self.nodes[index]
         early node.kind == Kind.one => self.keep(Kind.zero, 0, 0)
         early node.kind == Kind.power => Option.some(node.left)
-        self.empty = self.empty || node.kind == Kind.zero
+        self.empty = self.empty || node.kind == Kind.zero || self.negative(index)
         self.nodes[index] = Node { positive: true, ..node }
         self.keep(Kind.log, index, 0)
     }
-    fn minus(self: &var Self, left: usize, right: usize) -> Option<usize> {
-        const part = self.nodes[right]
-        early part.kind == Kind.zero => Option.some(left)
-        early left == right => self.keep(Kind.zero, 0, 0)
-        early part.kind == Kind.subtract => self.cancel(left, right)
-        self.keep(Kind.subtract, left, right)
-    }
-    fn cancel(self: &var Self, left: usize, right: usize) -> Option<usize> {
-        const part = self.nodes[right]
-        early part.left == left => Option.some(part.right)
-        const first = self.nodes[part.left]
-        const base = self.nodes[left]
-        early first.kind == Kind.subtract && first.left == left => self.keep(Kind.sum, first.right, part.right)
-        early base.kind == Kind.subtract && base.left == part.left => self.keep(Kind.subtract, part.right, base.right)
-        self.keep(Kind.subtract, left, right)
-    }
     fn join(self: &var Self, left: usize, right: usize) -> Option<usize> {
-        early left >= self.used || right >= self.used => Option.none
         const high = self.rise(left)?
         const low = self.lower(right)?
         self.minus(high, low)
+    }
+    fn read(self: &var Self, cursor: &var scan.Cursor, depth: usize) -> Option<Expression> {
+        early cursor.branch() => self.branch(cursor, depth)
+        const byte = cursor.leaf()?
+        const index = self.leaf(byte)?
+        Option.some(Expression { source: index, value: index, used: self.used, empty: self.empty })
+    }
+    fn branch(self: &var Self, cursor: &var scan.Cursor, depth: usize) -> Option<Expression> {
+        early depth >= limit || !cursor.open() => Option.none
+        const left = self.read(cursor, depth + 1)?
+        early !cursor.comma() => Option.none
+        const right = self.read(cursor, depth + 1)?
+        early !cursor.close() => Option.none
+        const source = self.keep(Kind.branch, left.source, right.source)?
+        const value = self.join(left.value, right.value)?
+        Option.some(Expression { source, value, used: self.used, empty: self.empty })
     }
 }
 
@@ -117,40 +302,10 @@ pub struct Expression {
 
 Expression : Copy {}
 
-view Cursor {
-    bytes: &[u8]
-    at: usize
-}
-
-Cursor : Self {
-    fn take(self: &var Self, byte: u8) -> bool {
-        early self.at >= self.bytes.len() || self.bytes[self.at] != byte => false
-        self.at += 1
-        true
-    }
-    fn read(self: &var Self, store: &var Store, depth: usize) -> Option<Expression> {
-        early self.at >= self.bytes.len() => Option.none
-        early self.take(Token.mark.raw()) => self.branch(store, depth)
-        const index = store.leaf(self.bytes[self.at])?
-        self.at += 1
-        Option.some(Expression { source: index, value: index, used: store.used, empty: store.empty })
-    }
-    fn branch(self: &var Self, store: &var Store, depth: usize) -> Option<Expression> {
-        early depth >= limit || !self.take(Token.open.raw()) => Option.none
-        const left = self.read(store, depth + 1)?
-        early !self.take(Token.comma.raw()) => Option.none
-        const right = self.read(store, depth + 1)?
-        early !self.take(Token.close.raw()) => Option.none
-        const source = store.keep(Kind.branch, left.source, right.source)?
-        const value = store.join(left.value, right.value)?
-        Option.some(Expression { source, value, used: store.used, empty: store.empty })
-    }
-}
-
 pub fn parse(input: &[u8], nodes: &var [Node]) -> Option<Expression> {
-    let cursor = Cursor { bytes: input, at: 0 }
+    let cursor = scan.start(input)
     let store = Store { nodes, used: 0, empty: false }
-    const expression = cursor.read(&var store, 0)?
-    early cursor.at != input.len() => Option.none
+    const expression = store.read(&var cursor, 0)?
+    early !cursor.done() => Option.none
     Option.some(expression)
 }
