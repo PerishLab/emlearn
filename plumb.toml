@@ -3,7 +3,7 @@
 [[layout.seat]]
 path = "lemmas/*"
 anchor = ["simplex.toml"]
-note = "Pure symbolic algebra over real EML terms."
+note = "Pure symbolic EML algebra and bounded zero-host numerical evolution lemmas."
 
 [[layout.seat]]
 path = "apps/*"
@@ -20,7 +20,7 @@ note = "Source line endings."
 
 [[layout.file]]
 name = ["README.md"]
-note = "Expression syntax and examples."
+note = "Expression syntax, layered lemma interfaces and examples."
 
 [identity]
 ns = "emlearn"
@@ -33,4 +33,4 @@ skill = true
 
 [release.simplex]
 registry = "perish"
-lemmas = ["emlearn"]
+lemmas = ["emlearn", "kernel", "evolve"]

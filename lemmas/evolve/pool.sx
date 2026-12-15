@@ -1,0 +1,202 @@
+import kernel.{budget, scalar, wave}
+
+pub const slots: usize = 4
+pub const tube: f64 = 0.25
+
+pub struct Model {
+    pub weights: [f64; slots]
+    pub focus: [f64; slots]
+    pub hits: [usize; slots]
+    pub streak: usize
+    pub frozen: bool
+}
+
+Model : Copy {}
+
+pub struct Report {
+    pub before: f64
+    pub after: f64
+    pub margin: f64
+    pub active: usize
+    pub frozen: bool
+}
+
+Report : Copy {}
+
+Report : Self {
+    pub fn clean(self: &Self) -> bool {
+        self.after <= self.before && self.margin >= tube
+    }
+}
+
+pub fn create(weights: &[f64], focus: &[f64]) -> Option<Model> {
+    early weights.len() < slots || focus.len() < slots => Option.none
+    let pool = [0.0; slots]
+    let scale = [1.0; slots]
+    for index in 0..slots {
+        early !scalar.bounded(weights[index]) || !scalar.bounded(focus[index]) => Option.none
+        pool[index] = scalar.maximum(0.0, weights[index])
+        scale[index] = scalar.clamp(focus[index], tube, 3.0)
+    }
+    Option.some(Model {
+        weights: pool,
+        focus: scale,
+        hits: [0; slots],
+        streak: 0,
+        frozen: false,
+    })
+}
+
+struct Term {
+    signal: f64
+    scale: f64
+}
+
+Term : Copy {}
+
+Term : Self {
+    fn base(self: &Self) -> f64 {
+        tube + scalar.hinge(self.scale - self.signal)
+    }
+    fn value(self: &Self) -> f64 {
+        const left = scalar.clamp(self.scale * self.signal, 0.0 - 4.0, 4.0)
+        scalar.power(left) - scalar.log(self.base())
+    }
+    fn rate(self: &Self) -> f64 {
+        const raw = self.scale * self.signal
+        const tail = scalar.valve(self.scale - self.signal) / self.base()
+        early raw > (0.0 - 4.0) && raw < 4.0 => self.signal * scalar.power(raw) - tail
+        0.0 - tail
+    }
+}
+
+fn clear(hits: &var [usize], slot: usize) -> bool {
+    hits[slot] = 0
+    false
+}
+
+fn zero(slot: &var f64) -> bool {
+    *slot = 0.0
+    true
+}
+
+Model : Self {
+    fn loss(self: &Self, features: &[f64], target: f64) -> f64 {
+        let output = 0.0
+        let rough = 0.0
+        let total = 0.0
+        for index in 0..slots {
+            const term = Term { signal: features[index], scale: self.focus[index] }
+            output = output + self.weights[index] * term.value()
+            rough = rough + scalar.square(self.focus[index] - 1.0)
+            total = total + self.weights[index]
+        }
+        const error = output - target
+        0.5 * scalar.square(error) + 0.025 * rough + 0.01 * total
+    }
+    pub fn lower(self: &Self, features: &[f64]) -> f64 {
+        let lowest = scalar.infinity()
+        for index in 0..slots {
+            const term = Term { signal: features[index], scale: self.focus[index] }
+            lowest = wave.minimum(lowest, term.base())
+        }
+        lowest
+    }
+    pub fn count(self: &Self) -> usize {
+        let total: usize = 0
+        for index in 0..slots {
+            early self.weights[index] <= 0.0 => continue
+            total = total + 1
+        }
+        total
+    }
+    pub fn score(self: &Self, features: &[f64], target: f64) -> f64 {
+        early features.len() < slots || !scalar.bounded(target) => scalar.broken()
+        self.loss(features, target)
+    }
+    pub fn promote(self: &var Self, slot: usize, gain: f64, ledger: &var budget.Budget) -> bool {
+        early slot >= slots || !scalar.bounded(gain) => false
+        early !ledger.tax(1) => false
+        const active = self.count()
+        const bound = (18 * active + 12).as<f64>() * 1.0e-4
+        early gain <= bound => clear(&var self.hits, slot)
+        self.hits[slot] = self.hits[slot] + 1
+        early self.hits[slot] < 2 => false
+        early !ledger.rewrite(1) => false
+        self.weights[slot] = scalar.maximum(self.weights[slot], 1.0e-3)
+        true
+    }
+    fn trial(self: &var Self, features: &[f64], target: f64, pace: f64) -> bool {
+        let output = 0.0
+        for index in 0..slots {
+            const term = Term { signal: features[index], scale: self.focus[index] }
+            output = output + self.weights[index] * term.value()
+        }
+        const error = output - target
+        let pool = [0.0; slots]
+        let sharp = [0.0; slots]
+        for index in 0..slots {
+            pool[index] = self.weights[index]
+            sharp[index] = self.focus[index]
+            early self.weights[index] <= 0.0 && zero(&var pool[index]) => continue
+            const term = Term { signal: features[index], scale: self.focus[index] }
+            const first = error * term.value() + 0.01
+            const updated = scalar.maximum(0.0, self.weights[index] - pace * first)
+            early updated < 1.0e-7 && zero(&var pool[index]) => continue
+            pool[index] = updated
+            const second = error * self.weights[index] * term.rate() + 0.05 * (self.focus[index] - 1.0)
+            sharp[index] = scalar.clamp(self.focus[index] - 0.5 * pace * second, tube, 3.0)
+        }
+        const before = self.loss(features, target)
+        let held = [0.0; slots]
+        let prior = [0.0; slots]
+        for index in 0..slots {
+            held[index] = self.weights[index]
+            prior[index] = self.focus[index]
+            self.weights[index] = pool[index]
+            self.focus[index] = sharp[index]
+        }
+        const proposed = self.loss(features, target)
+        const check = self.lower(features)
+        early proposed <= before && check >= tube => true
+        for index in 0..slots {
+            self.weights[index] = held[index]
+            self.focus[index] = prior[index]
+        }
+        false
+    }
+    fn reset(self: &var Self, before: f64, after: f64, margin: f64) -> Report {
+        self.streak = 0
+        self.frozen = false
+        Report { before, after, margin, active: self.count(), frozen: false }
+    }
+    fn settle(self: &var Self, before: f64, after: f64, margin: f64) -> Report {
+        const quiet = (before - after) <= 1.0e-4 && margin >= tube
+        early !quiet => self.reset(before, after, margin)
+        self.streak = self.streak + 1
+        self.frozen = self.streak >= 2
+        Report { before, after, margin, active: self.count(), frozen: self.frozen }
+    }
+    pub fn step(self: &var Self, features: &[f64], target: f64, ledger: &var budget.Budget) -> Option<Report> {
+        early features.len() < slots || !scalar.bounded(target) => Option.none
+        for index in 0..slots {
+            early !scalar.bounded(features[index]) => Option.none
+        }
+        early !ledger.charge(16) => Option.none
+        const before = self.loss(features, target)
+        const current = self.lower(features)
+        early self.frozen && before <= 0.25 => Option.some(Report { before, after: before, margin: current, active: self.count(), frozen: true })
+        self.frozen = false
+        let pace = 0.2
+        let moved = false
+        for round in 0..6 {
+            moved = self.trial(features, target, pace)
+            early moved => break
+            pace = 0.5 * pace
+        }
+        const after = self.loss(features, target)
+        early moved && !ledger.rewrite(1) => Option.none
+        const margin = self.lower(features)
+        Option.some(self.settle(before, after, margin))
+    }
+}

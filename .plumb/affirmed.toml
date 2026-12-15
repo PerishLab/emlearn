@@ -2,3 +2,4 @@
 target = "AGENTS.md"
 rule = "rule://seat/affirmed"
 authority = "9208a85bd758019e32992cbf95606f7114d3c65581c98f84db4bf8e441ba0036"
+

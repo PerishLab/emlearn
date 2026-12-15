@@ -1,0 +1,99 @@
+import kernel.{budget, scalar, wave}
+
+pub const channels: usize = 3
+pub const width: usize = 6
+
+pub struct State {
+    pub values: [f64; width]
+    pub error: [f64; channels]
+    pub decay: [f64; channels]
+    pub rate: [f64; channels]
+    pub prior: [f64; channels]
+}
+
+State : Copy {}
+
+pub struct Event {
+    pub channel: usize
+    pub step: f64
+    pub value: f64
+    pub noise: f64
+    pub present: bool
+}
+
+Event : Copy {}
+
+pub fn create(decay: &[f64], rate: &[f64], prior: &[f64]) -> Option<State> {
+    early decay.len() < channels || rate.len() < channels || prior.len() < channels => Option.none
+    let loss = [0.0; channels]
+    let pace = [0.0; channels]
+    let spread = [0.0; channels]
+    for channel in 0..channels {
+        early decay[channel] <= 0.0 || !scalar.bounded(decay[channel]) => Option.none
+        early rate[channel] < 0.0 || !scalar.bounded(rate[channel]) => Option.none
+        early prior[channel] <= 0.0 || !scalar.bounded(prior[channel]) => Option.none
+        loss[channel] = decay[channel]
+        pace[channel] = rate[channel]
+        spread[channel] = prior[channel]
+    }
+    Option.some(State {
+        values: [0.0; width],
+        error: spread,
+        decay: loss,
+        rate: pace,
+        prior: spread,
+    })
+}
+
+State : Self {
+    pub fn norm(self: &Self) -> f64 {
+        let total = 0.0
+        for index in 0..width {
+            total = total + scalar.square(self.values[index])
+        }
+        scalar.root(total)
+    }
+    pub fn transport(self: &var Self, step: f64, ledger: &var budget.Budget) -> bool {
+        early step < 0.0 || !scalar.bounded(step) => false
+        early !ledger.charge(12) => false
+        early step == 0.0 => true
+        for channel in 0..channels {
+            const scale = scalar.power(0.0 - self.decay[channel] * step)
+            const angle = self.rate[channel] * step
+            const turned = wave.turn(angle)
+            const sine = wave.sine(angle)
+            const base = channel * 2
+            const position = self.values[base]
+            const speed = self.values[base + 1]
+            self.values[base] = scale * (turned * position + sine * speed)
+            self.values[base + 1] = scale * (turned * speed - sine * position)
+            const factor = scale * scale
+            self.error[channel] = factor * self.error[channel] + (1.0 - factor) * self.prior[channel]
+        }
+        true
+    }
+    pub fn observe(self: &var Self, event: Event, ledger: &var budget.Budget) -> Option<f64> {
+        early !self.transport(event.step, ledger) => Option.none
+        early !event.present => Option.some(0.0)
+        early event.channel >= channels || event.noise <= 0.0 => Option.none
+        early !scalar.bounded(event.value) || !scalar.bounded(event.noise) => Option.none
+        early !ledger.charge(4) => Option.none
+        const channel = event.channel
+        const base = channel * 2
+        const spread = self.error[channel] + event.noise
+        const gain = self.error[channel] / spread
+        const gap = event.value - self.values[base]
+        const shift = gain * gap
+        self.values[base] = self.values[base] + shift
+        self.error[channel] = (1.0 - gain) * self.error[channel]
+        Option.some(scalar.absolute(shift))
+    }
+    pub fn capture(self: &Self, features: &var [f64]) -> bool {
+        early features.len() < 4 => false
+        features[0] = self.values[0]
+        features[1] = self.values[2]
+        features[2] = self.values[4]
+        features[3] = self.norm()
+        true
+    }
+}
