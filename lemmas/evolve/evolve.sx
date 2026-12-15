@@ -1,0 +1,49 @@
+import evolve.{flow, frame, pool}
+import kernel.{budget, scalar, tile}
+
+pub struct Sample {
+    pub values: [f64; pool.slots]
+    pub shift: f64
+}
+
+Sample : Copy {}
+
+pub struct Stage {
+    pub state: flow.State
+    pub layer: tile.Tile
+    pub model: pool.Model
+}
+
+Stage : Copy {}
+
+pub fn create(state: flow.State, layer: tile.Tile, model: pool.Model) -> Stage {
+    Stage { state, layer, model }
+}
+
+pub fn forward(state: &var flow.State, event: flow.Event, layer: &tile.Tile, ledger: &var budget.Budget) -> Option<Sample> {
+    const shift = state.observe(event, ledger)?
+    early !scalar.bounded(shift) => Option.none
+    let raw = [0.0; pool.slots]
+    early !state.capture(&var raw) => Option.none
+    let values = [0.0; pool.slots]
+    early !layer.project(&raw, &var values, ledger) => Option.none
+    Option.some(Sample { values, shift })
+}
+
+pub fn update(model: &var pool.Model, batch: &frame.Batch, layer: &var tile.Tile, ledger: &var budget.Budget) -> Option<pool.Report> {
+    const prior = batch.step(layer, 0.05, ledger)?
+    early !scalar.bounded(prior.loss) => Option.none
+    let projected = [0.0; pool.slots]
+    early !layer.project(&batch.inputs[..pool.slots], &var projected, ledger) => Option.none
+    model.step(&projected, batch.targets[0], ledger)
+}
+
+Stage : Self {
+    pub fn cycle(self: &var Self, event: flow.Event, target: f64, ledger: &var budget.Budget) -> Option<pool.Report> {
+        const sample = forward(&var self.state, event, &self.layer, ledger)?
+        self.model.step(&sample.values, target, ledger)
+    }
+    pub fn couple(self: &var Self, batch: &frame.Batch, ledger: &var budget.Budget) -> Option<pool.Report> {
+        update(&var self.model, batch, &var self.layer, ledger)
+    }
+}

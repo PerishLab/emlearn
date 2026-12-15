@@ -1,0 +1,34 @@
+import kernel.scalar
+
+pub fn minimum(left: f64, right: f64) -> f64 {
+    early scalar.missing(left) || scalar.missing(right) => scalar.broken()
+    early left < right => left
+    right
+}
+
+fn mirror(angle: f64) -> f64 {
+    early angle > 1.5707963267948966 => 3.141592653589793 - angle
+    early angle < -1.5707963267948966 => -3.141592653589793 - angle
+    angle
+}
+
+pub fn sine(value: f64) -> f64 {
+    early scalar.missing(value) || !scalar.bounded(value) => scalar.broken()
+    const turns = scalar.floor(value * 0.15915494309189535 + 0.5)
+    const wrapped = value - turns * 6.283185307179586
+    const angle = mirror(wrapped)
+    const pair = angle * angle
+    let tail = 1.0 / 355687428096000.0
+    tail = (-1.0 / 1307674368000.0) + pair * tail
+    tail = (1.0 / 6227020800.0) + pair * tail
+    tail = (-1.0 / 39916800.0) + pair * tail
+    tail = (1.0 / 362880.0) + pair * tail
+    tail = (-1.0 / 5040.0) + pair * tail
+    tail = (1.0 / 120.0) + pair * tail
+    tail = (-1.0 / 6.0) + pair * tail
+    angle * (1.0 + pair * tail)
+}
+
+pub fn turn(value: f64) -> f64 {
+    sine(value + 1.5707963267948966)
+}

@@ -1,0 +1,123 @@
+import kernel.{budget, scalar, wave}
+
+pub const side: usize = 4
+pub const span: usize = 16
+
+pub struct Tile {
+    pub weights: [f64; span]
+    pub ridge: f64
+}
+
+Tile : Copy {}
+
+pub fn identity(ridge: f64) -> Tile {
+    let weights = [0.0; span]
+    for index in 0..side {
+        weights[index * side + index] = 1.0
+    }
+    Tile { weights, ridge: scalar.maximum(ridge, 1.0e-9) }
+}
+
+pub fn load(slice: &[f64], ridge: f64) -> Option<Tile> {
+    early slice.len() < span => Option.none
+    let weights = [0.0; span]
+    for index in 0..span {
+        early !scalar.bounded(slice[index]) => Option.none
+        weights[index] = slice[index]
+    }
+    Option.some(Tile { weights, ridge: scalar.maximum(ridge, 1.0e-9) })
+}
+
+pub fn dot(left: &[f64], right: &[f64]) -> f64 {
+    early left.len() < side || right.len() < side => 0.0
+    const head = left[0] * right[0] + left[1] * right[1]
+    const tail = left[2] * right[2] + left[3] * right[3]
+    head + tail
+}
+
+fn pivot(candidate: f64, lowest: &var f64, slot: &var f64) -> bool {
+    *lowest = wave.minimum(*lowest, candidate)
+    *slot = scalar.root(candidate)
+    true
+}
+
+fn reduce(lower: &[f64], row: usize, column: usize, initial: f64) -> f64 {
+    let sum = initial
+    for inner in 0..column {
+        sum = sum - lower[row * side + inner] * lower[column * side + inner]
+    }
+    sum
+}
+
+Tile : Self {
+    pub fn project(self: &Self, input: &[f64], output: &var [f64], ledger: &var budget.Budget) -> bool {
+        early input.len() < side || output.len() < side => false
+        early !ledger.charge(span) => false
+        for row in 0..side {
+            const base = row * side
+            const head = self.weights[base] * input[0] + self.weights[base + 1] * input[1]
+            const tail = self.weights[base + 2] * input[2] + self.weights[base + 3] * input[3]
+            output[row] = head + tail
+        }
+        true
+    }
+    pub fn reverse(self: &Self, delta: &[f64], origin: &var [f64], ledger: &var budget.Budget) -> bool {
+        early delta.len() < side || origin.len() < side => false
+        early !ledger.charge(span) => false
+        for column in 0..side {
+            const head = self.weights[column] * delta[0] + self.weights[side + column] * delta[1]
+            const tail = self.weights[2 * side + column] * delta[2] + self.weights[3 * side + column] * delta[3]
+            origin[column] = head + tail
+        }
+        true
+    }
+    pub fn normalize(self: &var Self, ledger: &var budget.Budget) -> bool {
+        early !ledger.charge(span) => false
+        for row in 0..side {
+            const base = row * side
+            let squared = 0.0
+            for column in 0..side {
+                squared = squared + scalar.square(self.weights[base + column])
+            }
+            const norm = scalar.root(squared)
+            early norm <= 1.0e-12 || !scalar.bounded(norm) => false
+            const scale = 1.0 / norm
+            for column in 0..side {
+                self.weights[base + column] = self.weights[base + column] * scale
+            }
+        }
+        true
+    }
+    pub fn solve(self: &Self, right: &[f64], answer: &var [f64], ledger: &var budget.Budget) -> f64 {
+        early right.len() < side || answer.len() < side => 0.0
+        early !ledger.charge(24) => 0.0
+        let lower = [0.0; span]
+        let lowest = scalar.infinity()
+        for row in 0..side {
+            for column in 0..(row + 1) {
+                const sum = reduce(&lower, row, column, self.weights[row * side + column])
+                const candidate = sum + self.ridge
+                early row == column && (candidate <= 1.0e-14 || !scalar.bounded(candidate)) => 0.0
+                early row == column && pivot(candidate, &var lowest, &var lower[row * side + row]) => continue
+                lower[row * side + column] = sum / lower[column * side + column]
+            }
+        }
+        let forward = [0.0; side]
+        for row in 0..side {
+            let sum = right[row]
+            for inner in 0..row {
+                sum = sum - lower[row * side + inner] * forward[inner]
+            }
+            forward[row] = sum / lower[row * side + row]
+        }
+        for step in 0..side {
+            const row = side - 1 - step
+            let sum = forward[row]
+            for inner in (row + 1)..side {
+                sum = sum - lower[inner * side + row] * answer[inner]
+            }
+            answer[row] = sum / lower[row * side + row]
+        }
+        lowest
+    }
+}

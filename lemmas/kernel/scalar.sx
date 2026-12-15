@@ -1,0 +1,174 @@
+pub fn missing(value: f64) -> bool {
+    value != value
+}
+
+pub fn broken() -> f64 {
+    const raw: u64 = 0x7ff8000000000000
+    raw.bits<f64>()
+}
+
+pub fn infinity() -> f64 {
+    const raw: u64 = 0x7ff0000000000000
+    raw.bits<f64>()
+}
+
+pub fn bounded(value: f64) -> bool {
+    const mask: u64 = 0x7ff
+    ((value.bits<u64>() >> 52) & mask) != mask
+}
+
+pub fn absolute(value: f64) -> f64 {
+    const mask: u64 = 0x7fffffffffffffff
+    (value.bits<u64>() & mask).bits<f64>()
+}
+
+pub fn maximum(left: f64, right: f64) -> f64 {
+    early missing(left) || missing(right) => broken()
+    early left > right => left
+    right
+}
+
+pub fn clamp(value: f64, lower: f64, upper: f64) -> f64 {
+    early missing(value) => broken()
+    early value < lower => lower
+    early value > upper => upper
+    value
+}
+
+pub fn square(value: f64) -> f64 {
+    value * value
+}
+
+pub fn floor(value: f64) -> f64 {
+    early missing(value) || !bounded(value) => value
+    early absolute(value) >= 4503599627370496.0 => value
+    const whole = value.as<i64>().as<f64>()
+    early whole > value => whole - 1.0
+    whole
+}
+
+fn scale(exponent: i64) -> f64 {
+    const biased = (exponent + 1023).as<u64>()
+    (biased << 52).bits<f64>()
+}
+
+fn polish(value: f64) -> f64 {
+    const seeded = (value.bits<u64>() >> 1) + 0x1ff8000000000000
+    let guess = seeded.bits<f64>()
+    guess = 0.5 * (guess + value / guess)
+    guess = 0.5 * (guess + value / guess)
+    guess = 0.5 * (guess + value / guess)
+    guess = 0.5 * (guess + value / guess)
+    guess = 0.5 * (guess + value / guess)
+    0.5 * (guess + value / guess)
+}
+
+pub fn root(value: f64) -> f64 {
+    early missing(value) => value
+    early value < 0.0 => broken()
+    early value == 0.0 || !bounded(value) => value
+    early value < 2.2250738585072014e-308 => polish(value * 4503599627370496.0) * (1.0 / 67108864.0)
+    polish(value)
+}
+
+fn series(reduced: f64) -> f64 {
+    let tail = (1.0 / 39916800.0) + reduced * (1.0 / 479001600.0)
+    tail = (1.0 / 3628800.0) + reduced * tail
+    tail = (1.0 / 362880.0) + reduced * tail
+    tail = (1.0 / 40320.0) + reduced * tail
+    tail = (1.0 / 5040.0) + reduced * tail
+    tail = (1.0 / 720.0) + reduced * tail
+    tail = (1.0 / 120.0) + reduced * tail
+    tail = (1.0 / 24.0) + reduced * tail
+    tail = (1.0 / 6.0) + reduced * tail
+    tail = 0.5 + reduced * tail
+    tail = 1.0 + reduced * tail
+    1.0 + reduced * tail
+}
+
+pub fn power(value: f64) -> f64 {
+    early missing(value) => value
+    early value > 709.782712893384 => infinity()
+    early value < -745.133219101941 => 0.0
+    const steps = floor(value * 1.4426950408889634 + 0.5)
+    const reduced = (value - steps * 0.6931471803691238) - steps * 1.9082149292705877e-10
+    const total = steps.as<i64>()
+    const split: i64 = total / 2
+    (series(reduced) * scale(split)) * scale(total - split)
+}
+
+fn lift(flag: bool, value: &var f64, adjust: &var i64) {
+    early !flag
+    *value = (*value) * 4503599627370496.0
+    *adjust = -52
+}
+
+fn balance(flag: bool, mantissa: &var f64, exponent: &var i64) {
+    early !flag
+    *mantissa = (*mantissa) * 0.5
+    *exponent = (*exponent) + 1
+}
+
+fn kernel(mantissa: f64) -> f64 {
+    const ratio = (mantissa - 1.0) / (mantissa + 1.0)
+    const pair = ratio * ratio
+    let series = 1.0 / 19.0
+    series = (1.0 / 17.0) + pair * series
+    series = (1.0 / 15.0) + pair * series
+    series = (1.0 / 13.0) + pair * series
+    series = (1.0 / 11.0) + pair * series
+    series = (1.0 / 9.0) + pair * series
+    series = (1.0 / 7.0) + pair * series
+    series = (1.0 / 5.0) + pair * series
+    series = (1.0 / 3.0) + pair * series
+    series = 1.0 + pair * series
+    2.0 * ratio * series
+}
+
+pub fn log(value: f64) -> f64 {
+    early missing(value) => value
+    early value < 0.0 => broken()
+    early value == 0.0 => 0.0 - infinity()
+    early !bounded(value) => value
+    let working = value
+    let adjust: i64 = 0
+    lift(working < 2.2250738585072014e-308, &var working, &var adjust)
+    const raw = working.bits<u64>()
+    let exponent = ((raw >> 52) & 0x7ff).as<i64>() - 1023 + adjust
+    let mantissa = ((raw & 0x000fffffffffffff) | 0x3ff0000000000000).bits<f64>()
+    balance(mantissa > 1.4142135623730951, &var mantissa, &var exponent)
+    const count = exponent.as<f64>()
+    (count * 1.9082149292705877e-10 + kernel(mantissa)) + count * 0.6931471803691238
+}
+
+pub fn hinge(value: f64) -> f64 {
+    early missing(value) => broken()
+    early value > 35.0 => value
+    early value < -37.0 => power(value)
+    early value > 0.0 => value + log(1.0 + power(0.0 - value))
+    log(1.0 + power(value))
+}
+
+pub fn valve(value: f64) -> f64 {
+    early missing(value) => broken()
+    early value >= 0.0 => 1.0 / (1.0 + power(0.0 - value))
+    const raised = power(value)
+    raised / (1.0 + raised)
+}
+
+pub fn advance(seed: &var u64) -> u64 {
+    const next = (*seed) + 0x9e3779b97f4a7c15
+    *seed = next
+    let mixed = (next ^ (next >> 30)) * 0xbf58476d1ce4e5b9
+    mixed = (mixed ^ (mixed >> 27)) * 0x94d049bb133111eb
+    mixed ^ (mixed >> 31)
+}
+
+pub fn uniform(seed: &var u64) -> f64 {
+    const draw = advance(seed) >> 11
+    draw.as<f64>() * (1.0 / 9007199254740992.0)
+}
+
+pub fn centered(seed: &var u64) -> f64 {
+    2.0 * uniform(seed) - 1.0
+}

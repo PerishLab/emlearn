@@ -1,0 +1,43 @@
+pub struct Budget {
+    pub limit: usize
+    pub used: usize
+    pub branches: usize
+    pub rewrites: usize
+    pub exhausted: bool
+}
+
+Budget : Copy {}
+
+pub fn create(limit: usize) -> Budget {
+    Budget { limit, used: 0, branches: 0, rewrites: 0, exhausted: false }
+}
+
+Budget : Self {
+    pub fn afford(self: &Self, amount: usize) -> bool {
+        !self.exhausted && self.used + amount <= self.limit
+    }
+    pub fn remaining(self: &Self) -> usize {
+        early self.exhausted || self.used >= self.limit => 0
+        self.limit - self.used
+    }
+    fn fail(self: &var Self) -> bool {
+        self.exhausted = true
+        false
+    }
+    pub fn charge(self: &var Self, amount: usize) -> bool {
+        early self.exhausted || self.used + amount > self.limit => self.fail()
+        self.used = self.used + amount
+        true
+    }
+    pub fn tax(self: &var Self, amount: usize) -> bool {
+        early !self.charge(amount) => false
+        self.branches = self.branches + amount
+        true
+    }
+    pub fn rewrite(self: &var Self, steps: usize) -> bool {
+        const bill = steps * 3
+        early !self.charge(bill) => false
+        self.rewrites = self.rewrites + steps
+        true
+    }
+}

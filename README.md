@@ -56,3 +56,14 @@ simplex run emlearn 'E(E(E(1,E(E(1,E(y,y)),1)),E(E(y,x),1)),1)'
 `branch` 是原始 E。二元节点按 left、right 排列，`power` 和 `log` 分别表示自然指数和自然对数，只用 left。`symbol` 用 left 保存 ASCII 编码。索引从零开始，结构相同的子式共享节点。调用者重新使用缓冲区前须消费或保存结果。
 
 命令行最多接收 4095 字节、64 层 E 和 512 个不同的原式及中间节点。退出码 0 表示已展示条件式，1 表示写出失败，2 表示输入或容量不符，3 表示已识别空域。
+
+### 第一层：有界数值与多模态演化（`lemmas/kernel`、`lemmas/evolve`）
+
+第一层与 `lemmas/emlearn` 正交分层（`emlearn` 维持零浮点、零依赖；`evolve` 仅单向依赖 `kernel`，`lemmas/` 下零 `Host`）：
+
+- `kernel.budget`：`Budget` 确定性线性算力、分支税（`tax`）与改写步（`rewrite`）记账。
+- `kernel.scalar` / `kernel.wave`：位精确 IEEE-754 有限性检验、有界指数/对数/平滑铰链与正余弦核。
+- `kernel.tile`：4×4 行球面归一化线性块、对偶逆映射与带正则枢轴检验的 Cholesky 求解器。
+- `evolve.flow`：三通道 2×2 阻尼谐振异步状态传输、精度门控观测汇流与跨静默区间收缩不变量。
+- `evolve.frame`：4×4 分块变量投影（Cholesky VarPro）与耦合逆伴随梯度（`Batch.coupled`）。
+- `evolve.pool` / `evolve.evolve`：正性管裕度（`>= tube`）守卫的受保护 EML 池、双命中影子晋升护盾、单调能量下降与迟滞冻结闭环（`Stage`）。

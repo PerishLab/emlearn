@@ -1,0 +1,110 @@
+import kernel.{budget, scalar, tile}
+
+pub const capacity: usize = 4
+pub const storage: usize = 16
+
+pub struct Batch {
+    pub inputs: [f64; storage]
+    pub targets: [f64; capacity]
+    pub count: usize
+    pub ridge: f64
+}
+
+Batch : Copy {}
+
+pub struct Solution {
+    pub weights: [f64; tile.side]
+    pub delta: [f64; tile.span]
+    pub loss: f64
+    pub pivot: f64
+}
+
+Solution : Copy {}
+
+pub fn sample(inputs: &[f64], targets: &[f64], count: usize, ridge: f64) -> Option<Batch> {
+    early count == 0 || count > capacity => Option.none
+    const needed = count * tile.side
+    early inputs.len() < needed || targets.len() < count => Option.none
+    let values = [0.0; storage]
+    for index in 0..needed {
+        early !scalar.bounded(inputs[index]) => Option.none
+        values[index] = inputs[index]
+    }
+    let goals = [0.0; capacity]
+    for index in 0..count {
+        early !scalar.bounded(targets[index]) => Option.none
+        goals[index] = targets[index]
+    }
+    Option.some(Batch { inputs: values, targets: goals, count, ridge: scalar.maximum(ridge, 1.0e-9) })
+}
+
+fn lift(hidden: &[f64], feature: &var [f64], rate: &var [f64]) {
+    for index in 0..tile.side {
+        feature[index] = scalar.hinge(hidden[index])
+        rate[index] = scalar.valve(hidden[index])
+    }
+}
+
+fn gather(feature: &[f64], target: f64, matrix: &var [f64], right: &var [f64]) {
+    for row in 0..tile.side {
+        const value = feature[row]
+        right[row] = right[row] + value * target
+        for column in 0..tile.side {
+            const slot = row * tile.side + column
+            matrix[slot] = matrix[slot] + value * feature[column]
+        }
+    }
+}
+
+Solution : Self {
+    fn spread(self: &var Self, local: &[f64], input: &[f64]) {
+        for row in 0..tile.side {
+            for column in 0..tile.side {
+                const slot = row * tile.side + column
+                self.delta[slot] = self.delta[slot] + local[row] * input[column]
+            }
+        }
+    }
+}
+
+Batch : Self {
+    pub fn coupled(self: &Self, layer: &tile.Tile, ledger: &var budget.Budget) -> Option<Solution> {
+        let features = [0.0; storage]
+        let rates = [0.0; storage]
+        let matrix = [0.0; tile.span]
+        let right = [0.0; tile.side]
+        for item in 0..self.count {
+            const base = item * tile.side
+            let hidden = [0.0; tile.side]
+            early !layer.project(&self.inputs[base..(base + tile.side)], &var hidden, ledger) => Option.none
+            lift(&hidden, &var features[base..(base + tile.side)], &var rates[base..(base + tile.side)])
+            gather(&features[base..(base + tile.side)], self.targets[item], &var matrix, &var right)
+        }
+        const system = tile.Tile { weights: matrix, ridge: self.ridge }
+        let weights = [0.0; tile.side]
+        const pivot = system.solve(&right, &var weights, ledger)
+        early pivot <= 0.0 || !ledger.charge(tile.span) => Option.none
+        let result = Solution { weights, delta: [0.0; tile.span], loss: 0.5 * self.ridge * tile.dot(&weights, &weights), pivot }
+        for item in 0..self.count {
+            const base = item * tile.side
+            const output = tile.dot(&result.weights, &features[base..(base + tile.side)])
+            const error = output - self.targets[item]
+            result.loss = result.loss + 0.5 * scalar.square(error)
+            let local = [0.0; tile.side]
+            for row in 0..tile.side {
+                local[row] = error * result.weights[row] * rates[base + row]
+            }
+            result.spread(&local, &self.inputs[base..(base + tile.side)])
+        }
+        Option.some(result)
+    }
+    pub fn step(self: &Self, layer: &var tile.Tile, rate: f64, ledger: &var budget.Budget) -> Option<Solution> {
+        early rate <= 0.0 || !scalar.bounded(rate) => Option.none
+        const current = self.coupled(layer, ledger)?
+        for index in 0..tile.span {
+            layer.weights[index] = layer.weights[index] - rate * current.delta[index]
+        }
+        early !layer.normalize(ledger) => Option.none
+        Option.some(current)
+    }
+}
