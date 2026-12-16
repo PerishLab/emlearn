@@ -1,4 +1,4 @@
 schema = "simplex.workspace/v1"
-lemmas = ["emlearn", "kernel", "evolve", "tensor", "device"]
+lemmas = ["emlearn", "kernel", "evolve", "tensor", "stack", "device"]
 apps = ["emlearn"]
 terms = ["emlearn"]

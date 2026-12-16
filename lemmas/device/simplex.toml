@@ -9,3 +9,4 @@ channel = "stable"
 [deps]
 kernel = { workspace = true }
 tensor = { workspace = true }
+stack = { workspace = true }

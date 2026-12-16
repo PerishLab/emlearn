@@ -15,12 +15,12 @@ struct Suite {
 struct Deck {
     card: gpu.Device
     unit: gpu.Module
-    pipe: gpu.Queue
     suite: Suite
+    pipe: gpu.Queue
 }
 
 pub struct Engine {
-    active: Option<Deck>
+    active: List<Deck>
     pub workers: usize
     pub unified: bool
 }
@@ -32,10 +32,11 @@ pub struct Tensors {
 Tensors : Copy {}
 
 pub fn host(workers: usize) -> Engine {
-    Engine { active: Option.none, workers, unified: false }
+    Engine { active: List.empty<Deck>(), workers, unified: false }
 }
 
-fn load(workers: usize) -> Result<Engine, Fault> {
+fn load(workers: usize) -> Result<Deck, Fault> {
+    early workers == 0 && gpu.count() == 0 => Result.err(Fault.fault)
     const card = gpu.open(0)?
     const unified = card.unified()
     let source = List.filled(driver.capacity, blank)
@@ -48,7 +49,7 @@ fn load(workers: usize) -> Result<Engine, Fault> {
     const norm: [u8; 6] = [114, 101, 100, 117, 99, 101]
     const suite = Suite { multiply: unit.kernel(&tile)?, scan: unit.kernel(&pulse)?, pocket: unit.kernel(&key)?, reduce: unit.kernel(&norm)? }
     const pipe = card.queue()?
-    Result.ok(Engine { active: Option.some(Deck { card, unit, pipe, suite }), workers, unified })
+    Result.ok(Deck { card, unit, suite, pipe })
 }
 
 fn emit(unified: bool, source: &var [u8]) -> usize {
@@ -56,15 +57,45 @@ fn emit(unified: bool, source: &var [u8]) -> usize {
     driver.emit(source)
 }
 
-pub fn open(workers: usize) -> Engine {
-    early gpu.count() == 0 => host(workers)
+fn must(workers: usize) -> Deck {
     switch load(workers) {
-        Result.ok(engine) => engine
+        Result.ok(deck) => deck
         Result.err(kind) => {
-            early kind == Fault.fault => host(workers)
-            host(workers)
+            early kind == Fault.fault => must(workers)
+            must(workers)
         }
     }
+}
+
+fn check(workers: usize) -> Option<bool> {
+    switch load(workers) {
+        Result.ok(deck) => Option.some(deck.card.unified())
+        Result.err(kind) => {
+            early kind == Fault.fault => Option.none
+            Option.none
+        }
+    }
+}
+
+pub fn open(workers: usize) -> Engine {
+    early gpu.count() == 0 => host(workers)
+    switch check(workers) {
+        Option.some(unified) => {
+            const seed: [usize; 1] = [workers]
+            Engine { active: (&seed).map((count) { must(count) }), workers, unified }
+        }
+        Option.none => host(workers)
+    }
+}
+
+fn launch(items: &[Deck], kind: usize, shape: gpu.Launch, bind: gpu.Bind) -> bool {
+    early items.len() == 0 => false
+    const deck = &items[0]
+    const suite = &deck.suite
+    early kind == 0 => tally(deck.pipe.launch(&suite.multiply, shape, bind)) == 1
+    early kind == 1 => tally(deck.pipe.launch(&suite.scan, shape, bind)) == 1
+    early kind == 2 => tally(deck.pipe.launch(&suite.pocket, shape, bind)) == 1
+    tally(deck.pipe.launch(&suite.reduce, shape, bind)) == 1
 }
 
 fn tally(result: Result<usize, Fault>) -> usize {
@@ -78,15 +109,8 @@ fn tally(result: Result<usize, Fault>) -> usize {
 }
 
 pub fn close(engine: Engine) -> bool {
-    switch engine.active {
-        Option.some(context) => {
-            let count = tally(gpu.shut(context.pipe))
-            count = count + tally(gpu.retire(context.suite.multiply)) + tally(gpu.retire(context.suite.scan))
-            count = count + tally(gpu.retire(context.suite.pocket)) + tally(gpu.retire(context.suite.reduce))
-            count + tally(gpu.unload(context.unit)) + tally(gpu.close(context.card)) == 7
-        }
-        Option.none => true
-    }
+    const target = &engine
+    target.sync()
 }
 
 fn reserve(card: &gpu.Device, count: usize) -> Option<gpu.Buffer> {
@@ -130,16 +154,16 @@ fn plan(size: usize, grid: matrix.Grid, value: f32) -> Plan {
 
 Engine : Self {
     pub fn accelerated(self: &Self) -> bool {
-        switch self.active {
-            Option.some(context) => context.card.raw() != 0
-            Option.none => false
-        }
+        const items: &[Deck] = &self.active
+        early items.len() == 0 => false
+        const deck = &items[0]
+        deck.card.raw() != 0
     }
     pub fn buffer(self: &Self, count: usize) -> Option<gpu.Buffer> {
-        switch self.active {
-            Option.some(context) => reserve(&context.card, count)
-            Option.none => Option.none
-        }
+        const items: &[Deck] = &self.active
+        early items.len() == 0 => Option.none
+        const deck = &items[0]
+        reserve(&deck.card, count)
     }
     pub fn store(self: &Self, buffer: &var gpu.Buffer, values: &[f32]) -> bool {
         early !self.accelerated() || buffer.size() < (values.len() * 4).as<u64>() => false
@@ -154,22 +178,20 @@ Engine : Self {
         early !self.sync() || buffer.size() < (values.len() * 4).as<u64>() => false
         const size = values.len() * 4
         let bytes = List.filled(size, blank)
-        switch self.active {
-            Option.none => false
-            Option.some(context) => {
-                early tally(context.pipe.read(buffer, 0, &var bytes[..size])) != 1 => false
-                decode(&bytes[..size], values)
-            }
-        }
+        const items: &[Deck] = &self.active
+        early items.len() == 0 => false
+        const deck = &items[0]
+        early tally(deck.pipe.read(buffer, 0, &var bytes[..size])) != 1 => false
+        decode(&bytes[..size], values)
     }
     pub fn release(self: &Self, buffer: gpu.Buffer) -> bool {
         self.accelerated() && tally(gpu.free(buffer)) == 1
     }
     pub fn sync(self: &Self) -> bool {
-        switch self.active {
-            Option.some(context) => tally(context.pipe.sync()) == 1
-            Option.none => true
-        }
+        const items: &[Deck] = &self.active
+        early items.len() == 0 => true
+        const deck = &items[0]
+        tally(deck.pipe.sync()) == 1
     }
     pub fn product(self: &Self, grid: matrix.Grid, handles: Tensors) -> bool {
         early grid.rows == 0 || grid.batches == 0 => false
@@ -177,22 +199,14 @@ Engine : Self {
         early !valid(handles, 3) => false
         const shape = gpu.Launch { grid: [((grid.columns + 15) / 16).as<u32>(), ((grid.rows + 15) / 16).as<u32>(), grid.batches.as<u32>()], block: [16, 16, 1], shared: 2048 }
         const scalars: [u64; 4] = [grid.batches.as<u64>(), grid.rows.as<u64>(), grid.inner.as<u64>(), grid.columns.as<u64>()]
-        const bind = gpu.Bind { buffers: &handles.slots[..3], scalars: &scalars }
-        switch self.active {
-            Option.none => false
-            Option.some(context) => tally(context.pipe.launch(&context.suite.multiply, shape, bind)) == 1
-        }
+        launch(&self.active, 0, shape, gpu.Bind { buffers: &handles.slots[..3], scalars: &scalars })
     }
     pub fn pulse(self: &Self, wave: matrix.Wave, handles: Tensors) -> bool {
         early wave.channels == 0 || wave.steps == 0 => false
         early !valid(handles, 6) => false
         const shape = gpu.Launch { grid: [wave.channels.as<u32>(), 1, 1], block: [256, 1, 1], shared: 4096 }
         const scalars: [u64; 2] = [wave.channels.as<u64>(), wave.steps.as<u64>()]
-        const bind = gpu.Bind { buffers: &handles.slots[..6], scalars: &scalars }
-        switch self.active {
-            Option.none => false
-            Option.some(context) => tally(context.pipe.launch(&context.suite.scan, shape, bind)) == 1
-        }
+        launch(&self.active, 1, shape, gpu.Bind { buffers: &handles.slots[..6], scalars: &scalars })
     }
     pub fn sparse(self: &Self, frame: pocket.Frame, handles: Tensors) -> bool {
         early frame.rows == 0 || frame.columns == 0 => false
@@ -201,11 +215,7 @@ Engine : Self {
         early !valid(handles, 5) => false
         const shape = gpu.Launch { grid: [((frame.rows + 255) / 256).as<u32>(), frame.count.as<u32>(), 1], block: [256, 1, 1], shared: 64 }
         const scalars: [u64; 4] = [frame.rows.as<u64>(), frame.columns.as<u64>(), frame.count.as<u64>(), frame.tube.bits<u32>().as<u64>()]
-        const bind = gpu.Bind { buffers: &handles.slots[..5], scalars: &scalars }
-        switch self.active {
-            Option.none => false
-            Option.some(context) => tally(context.pipe.launch(&context.suite.pocket, shape, bind)) == 1
-        }
+        launch(&self.active, 2, shape, gpu.Bind { buffers: &handles.slots[..5], scalars: &scalars })
     }
     pub fn normalize(self: &Self, extent: matrix.Extent, handles: Tensors) -> bool {
         early extent.rows == 0 || extent.columns == 0 => false
@@ -213,11 +223,7 @@ Engine : Self {
         early !valid(handles, 4) => false
         const shape = gpu.Launch { grid: [extent.rows.as<u32>(), 1, 1], block: [256, 1, 1], shared: 1024 }
         const scalars: [u64; 3] = [extent.rows.as<u64>(), extent.columns.as<u64>(), extent.floor.bits<u32>().as<u64>()]
-        const bind = gpu.Bind { buffers: &handles.slots[..4], scalars: &scalars }
-        switch self.active {
-            Option.none => false
-            Option.some(context) => tally(context.pipe.launch(&context.suite.reduce, shape, bind)) == 1
-        }
+        launch(&self.active, 3, shape, gpu.Bind { buffers: &handles.slots[..4], scalars: &scalars })
     }
     fn dispatch(self: &Self, task: Plan) -> bool {
         const grid = task.grid

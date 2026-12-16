@@ -1,0 +1,196 @@
+import kernel.budget
+import tensor.pair
+
+pub enum Kind {
+    norm
+    product
+    wave
+    pocket
+}
+
+Kind : Copy {}
+
+pub struct Slice {
+    pub start: usize
+    pub count: usize
+}
+
+Slice : Copy {}
+
+pub struct Frame {
+    pub layer: usize
+    pub rows: usize
+    pub columns: usize
+    pub floor: f32
+    pub scale: f32
+}
+
+Frame : Copy {}
+
+pub struct Record {
+    pub kind: Kind
+    pub frame: Frame
+    pub inputs: [Slice; 2]
+    pub outputs: [Slice; 2]
+}
+
+Record : Copy {}
+
+pub struct Status {
+    pub used: usize
+    pub capacity: usize
+    pub records: usize
+    pub peak: usize
+}
+
+Status : Copy {}
+
+pub struct Arena {
+    pub values: Pool<f32>
+    pub records: Pool<Record>
+    pub cursor: usize
+    pub count: usize
+    pub limit: usize
+    pub peak: usize
+}
+
+pub fn slice(start: usize, count: usize) -> Slice {
+    Slice { start, count }
+}
+
+pub fn create(limit: usize) -> Arena {
+    Arena {
+        values: Pool.new<f32>(),
+        records: Pool.new<Record>(),
+        cursor: 0,
+        count: 0,
+        limit,
+        peak: 0,
+    }
+}
+
+pub fn recycle(prior: &Arena) -> Arena {
+    const high = pick(prior.cursor > prior.peak, prior.cursor, prior.peak)
+    Arena {
+        values: Pool.new<f32>(),
+        records: Pool.new<Record>(),
+        cursor: 0,
+        count: 0,
+        limit: prior.limit,
+        peak: high,
+    }
+}
+
+Arena : Self {
+    pub fn reset(self: &var Self) {
+        self.peak = pick(self.cursor > self.peak, self.cursor, self.peak)
+        self.cursor = 0
+        self.count = 0
+    }
+    pub fn status(self: &Self) -> Status {
+        const high = pick(self.cursor > self.peak, self.cursor, self.peak)
+        const pool = &self.values
+        Status { used: self.cursor, capacity: pool.cap(), records: self.count, peak: high }
+    }
+    pub fn reserve(self: &var Self, count: usize, ledger: &var budget.Budget) -> Option<Slice> {
+        early count == 0 || self.cursor > self.limit => Option.none
+        early count > self.limit - self.cursor => Option.none
+        const start = self.cursor
+        early !ledger.charge(count) => Option.none
+        loop {
+            const view = &self.values
+            early view.len() >= start + count => break
+            const slab: Span<f32> = self.values <- [0.0; 64]
+            early slab.len() != 64 => Option.none
+        }
+        let pool = &var self.values
+        const whole = pool.all()
+        let items = &var pool[whole]
+        const zero: f32 = 0.0
+        for index in start..(start + count) {
+            items[index] = zero
+        }
+        self.cursor = start + count
+        self.peak = pick(self.cursor > self.peak, self.cursor, self.peak)
+        Option.some(Slice { start, count })
+    }
+    pub fn store(self: &var Self, source: &[f32], ledger: &var budget.Budget) -> Option<Slice> {
+        early !valid(source, source.len()) => Option.none
+        const item = self.reserve(source.len(), ledger)?
+        let pool = &var self.values
+        const whole = pool.all()
+        let items = &var pool[whole]
+        items[item.start..(item.start + item.count)].copy(&source[..item.count])
+        Option.some(item)
+    }
+    fn fits(self: &Self, item: Slice) -> bool {
+        early item.start > self.cursor || item.count == 0 => false
+        const pool = &self.values
+        item.count <= self.cursor - item.start && self.cursor <= pool.len()
+    }
+    pub fn read(self: &Self, item: Slice, target: &var [f32]) -> bool {
+        early !self.fits(item) || item.count > target.len() => false
+        const pool = &self.values
+        const whole = pool.all()
+        const items = &pool[whole]
+        const source = &items[item.start..(item.start + item.count)]
+        early !valid(source, item.count) => false
+        target[..item.count].copy(source)
+        true
+    }
+    pub fn write(self: &var Self, item: Slice, source: &[f32]) -> bool {
+        early !self.fits(item) || !valid(source, item.count) => false
+        let pool = &var self.values
+        const whole = pool.all()
+        let items = &var pool[whole]
+        items[item.start..(item.start + item.count)].copy(&source[..item.count])
+        true
+    }
+    pub fn accumulate(self: &var Self, item: Slice, delta: &[f32]) -> bool {
+        early !self.fits(item) || !valid(delta, item.count) => false
+        let pool = &var self.values
+        const whole = pool.all()
+        let items = &var pool[whole]
+        for index in 0..item.count {
+            early !pair.bounded(pair.sum(items[item.start + index], delta[index]).collapse()) => false
+        }
+        for index in 0..item.count {
+            const slot = item.start + index
+            items[slot] = pair.sum(items[slot], delta[index]).collapse()
+        }
+        true
+    }
+    fn replace(self: &var Self, record: Record) -> usize {
+        const index = self.count
+        let pool = &var self.records
+        const whole = pool.all()
+        let items = &var pool[whole]
+        items[index] = record
+        self.count = index + 1
+        index
+    }
+    pub fn push(self: &var Self, record: Record) -> usize {
+        const current = &self.records
+        const length = current.len()
+        early self.count < length => self.replace(record)
+        const handle: Id<Record> = self.records <- record
+        const index = self.count
+        self.count = index + 1
+        handle.index()
+    }
+    pub fn fetch(self: &Self, index: usize) -> Option<Record> {
+        const pool = &self.records
+        early index >= self.count || index >= pool.len() => Option.none
+        const all = pool.all()
+        const items = &pool[all]
+        Option.some(items[index])
+    }
+}
+
+fn valid(source: &[f32], count: usize) -> bool {
+    early source.len() < count => false
+    for index in 0..count {
+        early !pair.bounded(source[index]) => false
+    }
+    true
+}

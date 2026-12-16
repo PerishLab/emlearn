@@ -1,0 +1,272 @@
+import emlearn.form
+import kernel.budget
+import tensor.{pair, pocket}
+
+pub struct Policy {
+    pub promote: f32
+    pub limit: f32
+    pub cost: f32
+    pub tax: f32
+    pub window: usize
+    pub tube: f32
+}
+
+Policy : Copy {}
+
+pub struct Site {
+    pub hits: usize
+    pub calm: usize
+    pub scale: f32
+    pub ratio: f32
+    pub frozen: bool
+    pub turns: usize
+}
+
+Site : Copy {}
+
+pub struct Digest {
+    pub depth: usize
+    pub ratio: f32
+    pub gain: f32
+    pub safe: bool
+}
+
+Digest : Copy {}
+
+pub struct Counts {
+    pub active: usize
+    pub total: usize
+    pub nodes: usize
+    pub shifts: usize
+    pub faults: usize
+    pub rewrites: usize
+}
+
+Counts : Copy {}
+
+pub struct Summary {
+    pub level: f32
+    pub ratio: f32
+    pub counts: Counts
+}
+
+Summary : Copy {}
+
+pub view State {
+    pub entries: &var [pocket.Entry]
+    pub sites: &var [Site]
+    pub errors: &[f32]
+    pub loss: f32
+}
+
+pub fn site(scale: f32) -> Site {
+    const base: f32 = pick(scale > 1.0, scale, 1.0)
+    Site { hits: 0, calm: 0, scale: base, ratio: 1.0, frozen: false, turns: 0 }
+}
+
+pub fn policy(tube: f32) -> Policy {
+    const floor: f32 = pick(tube > 0.0, tube, 0.01)
+    Policy { promote: 6.0, limit: 1.5, cost: 0.02, tax: 0.05, window: 2, tube: floor }
+}
+
+fn leaf(column: usize) -> u8 {
+    (0x61 + column % 26).as<u8>()
+}
+
+fn parse(entry: pocket.Entry, nodes: &var [form.Node]) -> Option<form.Expression> {
+    const left = leaf(entry.left)
+    const right = leaf(entry.right)
+    const extra = leaf(entry.extra)
+    const root: u8 = 0x45
+    const open: u8 = 0x28
+    const comma: u8 = 0x2c
+    const close: u8 = 0x29
+    const single: [u8; 6] = [root, open, left, comma, right, close]
+    early entry.depth == 1 => form.parse(&single, nodes)
+    const chain: [u8; 11] = [root, open, root, open, left, comma, right, close, comma, extra, close]
+    early entry.depth == 2 => form.parse(&chain, nodes)
+    const spike: [u8; 16] = [root, open, left, comma, root, open, root, open, left, comma, right, close, comma, 0x31, close, close]
+    early entry.left == entry.extra => form.parse(&spike, nodes)
+    const fork: [u8; 16] = [root, open, root, open, left, comma, right, close, comma, root, open, extra, comma, left, close, close]
+    form.parse(&fork, nodes)
+}
+
+fn weight(nodes: &[form.Node], index: usize) -> usize {
+    const node = nodes[index]
+    early node.kind == form.Kind.zero || node.kind == form.Kind.one => 1
+    early node.kind == form.Kind.symbol => 1
+    const head = 1 + weight(nodes, node.left)
+    early node.kind == form.Kind.power || node.kind == form.Kind.log => head
+    head + weight(nodes, node.right)
+}
+
+fn gain(span: f32) -> f32 {
+    const parts = pair.separate(span)
+    early parts.shift < 0 || span <= 1.0 => 1.0
+    const unit = pair.hammer(span)
+    pick(unit > 0.0001, span / unit, 1.0)
+}
+
+fn valid(entry: pocket.Entry) -> bool {
+    early entry.depth < 1 || entry.depth > 3 => false
+    pair.bounded(entry.weight)
+}
+
+pub fn digest(entry: pocket.Entry, size: f32, tube: f32) -> Option<Digest> {
+    early tube <= 0.0 || !pair.bounded(tube) => Option.none
+    early !pair.bounded(size) || !valid(entry) => Option.none
+    let nodes: [form.Node; 32] = [form.blank(); 32]
+    const parsed = parse(entry, &var nodes)?
+    early parsed.empty => Option.none
+    const raw = weight(&nodes[..parsed.used], parsed.source)
+    const reduced = weight(&nodes[..parsed.used], parsed.value)
+    const ratio = raw.as<f32>() / reduced.as<f32>()
+    const depth: usize = pick(reduced <= 3, 1, pick(reduced <= 5, 2, entry.depth))
+    const scale = gain(size.abs())
+    early !pair.bounded(scale) => Option.none
+    Option.some(Digest { depth, ratio, gain: scale, safe: true })
+}
+
+pub fn score(rules: Policy, entries: &[pocket.Entry], loss: f32) -> f32 {
+    const base: f32 = pick(loss > 0.0, loss, 0.0)
+    let level = pair.lift(base)
+    for index in 0..entries.len() {
+        const entry = entries[index]
+        level = level.add(pair.product(rules.cost, entry.depth.as<f32>()))
+        level = level.add(pair.product(rules.tax, entry.grade.as<f32>()))
+    }
+    level.collapse()
+}
+
+fn accept(rules: Policy) -> bool {
+    early !pair.bounded(rules.tube) || rules.tube <= 0.0 => false
+    early !pair.bounded(rules.promote) || !pair.bounded(rules.limit) => false
+    early rules.promote <= rules.limit || rules.limit <= 0.0 => false
+    early !pair.bounded(rules.cost) || !pair.bounded(rules.tax) => false
+    early rules.cost < 0.0 || rules.tax < 0.0 => false
+    rules.window >= 1
+}
+
+fn count(active: bool) -> usize {
+    pick(active, 1, 0)
+}
+
+fn maximum(left: f32, right: f32) -> f32 {
+    early left > right => left
+    right
+}
+
+Site : Self {
+    fn norm(self: &Self, error: f32) -> f32 {
+        error / maximum(self.scale, 1.0)
+    }
+    fn guard(self: &var Self, rules: Policy, error: f32) -> bool {
+        const high = self.norm(error) > rules.promote * 4.0
+        self.hits = pick(high, self.hits + 1, 0)
+        early self.hits < 2 => true
+        self.frozen = false
+        self.hits = 0
+        self.calm = 0
+        true
+    }
+    fn promote(self: &var Self, rules: Policy, entry: &var pocket.Entry, error: f32) -> bool {
+        early entry.grade > 0 => true
+        self.hits = pick(error > rules.promote, self.hits + 1, 0)
+        early self.hits == 0 => false
+        self.calm = 0
+        early self.hits < 2 => false
+        entry.grade = 2
+        entry.depth = 3
+        entry.extra = entry.left
+        self.scale = maximum(error, 1.0)
+        self.hits = 0
+        self.turns += 1
+        true
+    }
+    fn ready(self: &Self, rules: Policy, entry: &pocket.Entry, error: f32) -> bool {
+        early self.frozen || entry.grade != 2 => false
+        error <= rules.promote * 2.0
+    }
+    fn prepare(self: &var Self, rules: Policy, entry: &var pocket.Entry, error: f32) -> bool {
+        early self.frozen || !self.promote(rules, entry, error) => false
+        early entry.depth <= 1 => false
+        early self.ready(rules, entry, error) => true
+        const norm = self.norm(error)
+        early norm > rules.limit => false
+        self.calm >= rules.window - 1
+    }
+    fn reduce(self: &var Self, rules: Policy, entry: &var pocket.Entry, error: f32) -> bool {
+        const size = maximum(error, self.scale)
+        switch digest(*entry, size, rules.tube) {
+            Option.none => false
+            Option.some(result) => {
+                early result.depth > entry.depth => false
+                entry.depth = result.depth
+                entry.grade = 1
+                self.ratio = maximum(result.ratio, self.ratio)
+                self.scale = result.gain
+                result.safe
+            }
+        }
+    }
+    fn advance(self: &var Self, rules: Policy, entry: &var pocket.Entry, error: f32) -> bool {
+        early self.frozen => self.guard(rules, error)
+        const rewrite = self.prepare(rules, entry, error)
+        early entry.grade == 0 => true
+        const prior = self.norm(error)
+        const first = self.ready(rules, entry, error)
+        early rewrite && !self.reduce(rules, entry, error) => false
+        const norm: f32 = pick(first, self.norm(error), prior)
+        self.calm = pick(norm <= rules.limit, self.calm + 1, 0)
+        early self.calm < rules.window => true
+        entry.grade = 0
+        self.frozen = true
+        self.hits = 0
+        true
+    }
+}
+
+fn reserve(ledger: &var budget.Budget, prior: usize, changes: usize) -> bool {
+    early prior > 0 && !ledger.tax(prior * 4) => false
+    for index in 0..changes {
+        early !ledger.rewrite(1) => false
+    }
+    true
+}
+
+pub fn step(rules: Policy, state: State, ledger: &var budget.Budget) -> Option<Summary> {
+    early !accept(rules) => Option.none
+    const total = state.entries.len()
+    early total == 0 || !pair.bounded(state.loss) => Option.none
+    early state.sites.len() < total || state.errors.len() < total => Option.none
+    early !ledger.charge(total) => Option.none
+    let prior: usize = 0
+    let changes: usize = 0
+    for index in 0..total {
+        let entry = state.entries[index]
+        let mark = state.sites[index]
+        const error = state.errors[index].abs()
+        early !valid(entry) || !pair.bounded(error) => Option.none
+        early !pair.bounded(mark.scale) || !pair.bounded(mark.ratio) => Option.none
+        prior += count(entry.grade > 0)
+        changes += count(mark.prepare(rules, &var entry, error))
+    }
+    early !reserve(ledger, prior, changes) => Option.none
+    let counts = Counts { active: 0, total, nodes: 0, shifts: 0, faults: 0, rewrites: changes }
+    let ratio: f32 = 1.0
+    for index in 0..total {
+        let entry = state.entries[index]
+        let mark = state.sites[index]
+        const frozen = mark.frozen
+        early !mark.advance(rules, &var entry, state.errors[index].abs()) => Option.none
+        counts.shifts += count(frozen && !mark.frozen)
+        counts.active += count(entry.grade > 0)
+        counts.nodes += entry.depth
+        ratio = maximum(mark.ratio, ratio)
+        state.entries[index] = entry
+        state.sites[index] = mark
+    }
+    const level = score(rules, state.entries, state.loss)
+    early !pair.bounded(level) => Option.none
+    Option.some(Summary { level, ratio, counts })
+}
