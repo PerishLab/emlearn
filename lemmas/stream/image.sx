@@ -1,0 +1,190 @@
+import kernel.{budget, scalar, wave}
+import tensor.pair
+
+pub struct Header {
+    pub width: usize
+    pub height: usize
+    pub channels: usize
+    pub scale: usize
+    pub offset: usize
+    pub next: usize
+}
+
+Header : Copy {}
+
+pub struct Patch {
+    pub time: f32
+    pub level: f32
+    pub edges: f32
+    pub slopes: f32
+    pub spread: f32
+}
+
+Patch : Copy {}
+
+pub struct Grid {
+    pub rows: usize
+    pub columns: usize
+    pub start: f32
+    pub step: f32
+}
+
+Grid : Copy {}
+
+fn space(byte: u8) -> bool {
+    byte == 32 || (byte >= 9 && byte <= 13)
+}
+
+view Cursor {
+    bytes: &[u8]
+    at: usize
+}
+
+Cursor : Self {
+    fn skip(self: &var Self) {
+        loop {
+            early self.at == self.bytes.len() => break
+            const byte = self.bytes[self.at]
+            early byte != 35 && !space(byte) => break
+            self.at += 1
+            early byte != 35 => continue
+            loop {
+                early self.at == self.bytes.len() || self.bytes[self.at] == 10 => break
+                self.at += 1
+            }
+        }
+    }
+    fn read(self: &var Self, limit: usize) -> Option<usize> {
+        const start = self.at
+        self.skip()
+        early start == self.at => Option.none
+        let value: usize = 0
+        loop {
+            early self.at == self.bytes.len() => Option.none
+            const byte = self.bytes[self.at]
+            early byte < 48 || byte > 57 => break
+            value = value * 10 + (byte - 48).as<usize>()
+            early value > limit => Option.none
+            self.at += 1
+        }
+        early value == 0 => Option.none
+        Option.some(value)
+    }
+}
+
+pub fn inspect(bytes: &[u8], start: usize) -> Option<Header> {
+    early start >= bytes.len() || bytes.len() - start < 3 || bytes[start] != 80 => Option.none
+    const kind = bytes[start + 1]
+    early kind != 53 && kind != 54 => Option.none
+    const channels: usize = pick(kind == 53, 1, 3)
+    let cursor = Cursor { bytes, at: start + 2 }
+    const width = cursor.read(4096)?
+    const height = cursor.read(4096)?
+    const scale = cursor.read(255)?
+    early !space(bytes[cursor.at]) => Option.none
+    const offset = cursor.at + 1
+    const length = width * height * channels
+    early length > bytes.len() - offset => Option.none
+    Option.some(Header { width, height, channels, scale, offset, next: offset + length })
+}
+
+view Picture {
+    bytes: &[u8]
+    header: Header
+}
+
+struct Area {
+    left: usize
+    right: usize
+    top: usize
+    bottom: usize
+}
+
+Area : Copy {}
+
+fn average(total: f64, count: usize) -> f32 {
+    early count == 0 => 0.0
+    (total / count.as<f64>()).as<f32>()
+}
+
+Picture : Self {
+    fn pixel(self: &Self, row: usize, column: usize) -> f64 {
+        const head = self.header
+        const at = head.offset + (row * head.width + column) * head.channels
+        const red = self.bytes[at].as<f64>()
+        early head.channels == 1 => red / head.scale.as<f64>()
+        const green = self.bytes[at + 1].as<f64>()
+        const blue = self.bytes[at + 2].as<f64>()
+        (red * 299.0 + green * 587.0 + blue * 114.0) / (head.scale.as<f64>() * 1000.0)
+    }
+    fn measure(self: &Self, area: Area, time: f32) -> Patch {
+        let level = 0.0
+        let edges = 0.0
+        let slopes = 0.0
+        let low = 1.0
+        let high = 0.0
+        for row in area.top..area.bottom {
+            let last = 0.0
+            for column in area.left..area.right {
+                const value = self.pixel(row, column)
+                low = wave.minimum(low, value)
+                high = scalar.maximum(high, value)
+                level = level + value
+                edges = edges + pick(column == area.left, 0.0, scalar.absolute(value - last))
+                last = value
+                early row == area.top => continue
+                slopes = slopes + scalar.absolute(value - self.pixel(row - 1, column))
+            }
+        }
+        const width = area.right - area.left
+        const height = area.bottom - area.top
+        Patch {
+            time,
+            level: average(level, width * height),
+            edges: average(edges, (width - 1) * height),
+            slopes: average(slopes, width * (height - 1)),
+            spread: (high - low).as<f32>(),
+        }
+    }
+    fn fill(self: &Self, grid: Grid, time: f32, target: &var [Patch]) {
+        const head = self.header
+        for row in 0..grid.rows {
+            for column in 0..grid.columns {
+                const area = Area {
+                    left: column * head.width / grid.columns,
+                    right: (column + 1) * head.width / grid.columns,
+                    top: row * head.height / grid.rows,
+                    bottom: (row + 1) * head.height / grid.rows,
+                }
+                target[row * grid.columns + column] = self.measure(area, time)
+            }
+        }
+    }
+}
+
+pub fn decode(bytes: &[u8], grid: Grid, target: &var [Patch], ledger: &var budget.Budget) -> Option<usize> {
+    early bytes.len() == 0 || grid.rows == 0 || grid.columns == 0 => Option.none
+    const valid = pair.bounded(grid.start) && grid.start >= 0.0
+    early !valid || !pair.bounded(grid.step) || grid.step <= 0.0 => Option.none
+    let start: usize = 0
+    let count: usize = 0
+    let index: usize = 0
+    loop {
+        early start == bytes.len() => break
+        const header = inspect(bytes, start)?
+        early grid.rows > header.height || grid.columns > header.width => Option.none
+        const size = grid.rows * grid.columns
+        early size > target.len() - count || !ledger.charge(header.next - header.offset) => Option.none
+        const time = grid.start + index.as<f32>() * grid.step
+        early !pair.bounded(time) => Option.none
+        for at in header.offset..header.next {
+            early bytes[at].as<usize>() > header.scale => Option.none
+        }
+        const picture = Picture { bytes, header }
+        picture.fill(grid, time, &var target[count..])
+        count += size
+        start = header.next
+        index += 1
+    }
+    Option.some(count)
+}

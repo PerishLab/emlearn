@@ -1,0 +1,233 @@
+import archive.format
+
+pub struct Overview {
+    pub sites: usize
+    pub active: usize
+    pub frozen: usize
+    pub peak: usize
+    pub scale: f32
+    pub ratio: f32
+}
+
+Overview : Copy {}
+
+pub struct Split {
+    pub trunks: usize
+    pub pockets: usize
+    pub spikes: usize
+    pub audio: usize
+    pub image: usize
+    pub symbol: usize
+}
+
+Split : Copy {}
+
+const blank: u8 = 0
+const width: usize = 64
+
+fn maximum(left: f32, right: f32) -> f32 {
+    early left > right => left
+    right
+}
+
+fn highest(left: usize, right: usize) -> usize {
+    early left > right => left
+    right
+}
+
+pub fn inspect(model: format.Model) -> Option<Overview> {
+    const one: f32 = 1.0
+    const source = &model
+    const sites = source.sites()?
+    let result = Overview { sites, active: 0, frozen: 0, peak: 0, scale: one, ratio: one }
+    for index in 0..sites {
+        const entry = model.entries[index]
+        const record = model.records[index]
+        result.active = result.active + pick(entry.grade > 0, 1, 0)
+        result.frozen = result.frozen + pick(record.frozen, 1, 0)
+        result.peak = highest(result.peak, record.peak)
+        result.scale = maximum(result.scale, record.scale)
+        result.ratio = maximum(result.ratio, record.ratio)
+    }
+    Option.some(result)
+}
+
+pub fn split(model: format.Model) -> Option<Split> {
+    const source = &model
+    const sites = source.sites()?
+    let result = Split { trunks: 0, pockets: 0, spikes: 0, audio: 0, image: 0, symbol: 0 }
+    for index in 0..sites {
+        const entry = model.entries[index]
+        const record = model.records[index]
+        result.trunks = result.trunks + pick(entry.grade == 0, 1, 0)
+        result.pockets = result.pockets + pick(entry.grade == 1, 1, 0)
+        result.spikes = result.spikes + pick(entry.grade == 2, 1, 0)
+        result.audio = result.audio + pick(record.channel == 0, entry.depth, 0)
+        result.image = result.image + pick(record.channel == 1, entry.depth, 0)
+        result.symbol = result.symbol + pick(record.channel == 2, entry.depth, 0)
+    }
+    Option.some(result)
+}
+
+view Page {
+    data: &var [u8]
+    cursor: usize
+    failed: bool
+}
+
+Page : Self {
+    fn fail(self: &var Self) {
+        self.failed = true
+    }
+    fn byte(self: &var Self, value: u8) {
+        early self.failed || self.cursor >= self.data.len() => self.fail()
+        self.data[self.cursor] = value
+        self.cursor = self.cursor + 1
+    }
+    fn put(self: &var Self, text: Text) {
+        let bytes: [u8; width] = [blank; width]
+        const size = text.write(&var bytes, 0)
+        early self.failed || size == width => self.fail()
+        early self.cursor + size > self.data.len() => self.fail()
+        for index in 0..size {
+            self.data[self.cursor + index] = bytes[index]
+        }
+        self.cursor = self.cursor + size
+    }
+    fn number(self: &var Self, value: u64) {
+        early value == 0 => self.byte(0x30)
+        let digits: [u8; 24] = [blank; 24]
+        let count: usize = 0
+        let current = value
+        loop {
+            early current == 0 => break
+            digits[count] = (0x30 + (current % 10)).as<u8>()
+            count = count + 1
+            current = current / 10
+        }
+        for step in 0..count {
+            self.byte(digits[count - 1 - step])
+        }
+    }
+    fn large(self: &var Self, value: f32) {
+        const bits = value.bits<u32>()
+        const shift = ((bits >> 23) & 0xff).as<usize>() - 150
+        let digits: [u8; 44] = [blank; 44]
+        let count: usize = 0
+        let current = ((bits & 0x007fffff) | 0x00800000).as<u64>()
+        loop {
+            early current == 0 => break
+            digits[count] = (current % 10).as<u8>()
+            count = count + 1
+            current = current / 10
+        }
+        let left = shift
+        loop {
+            early left == 0 => break
+            left = left - 1
+            let carry: u8 = 0
+            for index in 0..count {
+                const next = digits[index] * 2 + carry
+                digits[index] = next % 10
+                carry = next / 10
+            }
+            digits[count] = carry
+            count = pick(carry > 0, count + 1, count)
+        }
+        for step in 0..count {
+            self.byte(0x30 + digits[count - 1 - step])
+        }
+        self.put(".00")
+    }
+    fn fixed(self: &var Self, value: f32) {
+        const edge: f32 = 8388608.0
+        early value >= edge => self.large(value)
+        const total = (value.as<f64>() * 100.0 + 0.5).as<u64>()
+        self.number(total / 100)
+        self.byte(0x2e)
+        const part = total % 100
+        self.byte((0x30 + part / 10).as<u8>())
+        self.byte((0x30 + part % 10).as<u8>())
+    }
+    fn header(self: &var Self, model: format.Model, overview: Overview) {
+        self.put("EMLC v1 shape ")
+        self.number(model.shape.depth.as<u64>())
+        self.put("x")
+        self.number(model.shape.rows.as<u64>())
+        self.put("x")
+        self.number(model.shape.columns.as<u64>())
+        self.put(" sites ")
+        self.number(overview.sites.as<u64>())
+        self.put(" active ")
+        self.number(overview.active.as<u64>())
+        self.put(" frozen ")
+        self.number(overview.frozen.as<u64>())
+        self.byte(0x0a)
+    }
+    fn summary(self: &var Self, overview: Overview, counts: Split) {
+        self.put("P0 ")
+        self.number(counts.trunks.as<u64>())
+        self.put(" P1 ")
+        self.number(counts.pockets.as<u64>())
+        self.put(" P2 ")
+        self.number(counts.spikes.as<u64>())
+        self.put(" audio ")
+        self.number(counts.audio.as<u64>())
+        self.put(" image ")
+        self.number(counts.image.as<u64>())
+        self.put(" symbol ")
+        self.number(counts.symbol.as<u64>())
+        self.put(" peak ")
+        self.number(overview.peak.as<u64>())
+        self.put(" scale ")
+        self.fixed(overview.scale)
+        self.put(" ratio ")
+        self.fixed(overview.ratio)
+        self.byte(0x0a)
+    }
+    fn channel(self: &var Self, value: usize) {
+        early value == 0 => self.put(" [audio] ")
+        early value == 1 => self.put(" [image] ")
+        self.put(" [symbol] ")
+    }
+    fn status(self: &var Self, frozen: bool, grade: usize) {
+        early frozen => self.put(" frozen\n")
+        early grade > 0 => self.put(" active\n")
+        self.put(" live\n")
+    }
+    fn row(self: &var Self, model: format.Model, index: usize) {
+        const layer = index / model.shape.columns
+        const column = index % model.shape.columns
+        const entry = model.entries[index]
+        const record = model.records[index]
+        self.put("L")
+        self.number(layer.as<u64>())
+        self.put(" C")
+        self.number(column.as<u64>())
+        self.channel(record.channel)
+        self.put("tree ")
+        self.number(record.peak.as<u64>())
+        self.put("->")
+        self.number(entry.depth.as<u64>())
+        self.put(" P")
+        self.number(entry.grade.as<u64>())
+        self.put(" scale ")
+        self.fixed(record.scale)
+        self.put(" ratio ")
+        self.fixed(record.ratio)
+        self.status(record.frozen, entry.grade)
+    }
+}
+
+pub fn render(model: format.Model, target: &var [u8]) -> Option<usize> {
+    const overview = inspect(model)?
+    const counts = split(model)?
+    let page = Page { data: target, cursor: 0, failed: false }
+    page.header(model, overview)
+    page.summary(overview, counts)
+    for index in 0..overview.sites {
+        page.row(model, index)
+    }
+    early page.failed => Option.none
+    Option.some(page.cursor)
+}

@@ -1,0 +1,7 @@
+import archive.infer
+import kernel.budget
+import stack.layer
+
+pub fn run(shape: layer.Shape, pass: layer.Pass, ledger: &var budget.Budget) -> bool {
+    infer.run(shape, pass, ledger)
+}

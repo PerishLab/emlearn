@@ -1,26 +1,9 @@
 import emlearn.form
+import mode
 
 const blank: u8 = 0
-const standard: i64 = 1
 const capacity: usize = 4096
-const width: usize = 256
 const slots: usize = 512
-
-fn write(bytes: &[u8]) -> bool {
-    let at: usize = 0
-    loop {
-        early at == bytes.len() => break true
-        const count = Host.write(standard, &bytes[at..])
-        early count <= 0 => break false
-        at += count.as<usize>()
-    }
-}
-
-fn put(text: Text) -> bool {
-    let bytes: [u8; width] = [blank; width]
-    const size = text.write(&var bytes, 0)
-    size < bytes.len() && write(&bytes[..size])
-}
 
 view Page {
     nodes: &[form.Node]
@@ -28,45 +11,45 @@ view Page {
 
 Page : Self {
     fn pair(self: &Self, node: form.Node, sign: Text) -> bool {
-        early !put("(") || !self.show(node.left) => false
-        put(sign) && self.show(node.right) && put(")")
+        early !mode.put("(") || !self.show(node.left) => false
+        mode.put(sign) && self.show(node.right) && mode.put(")")
     }
     fn show(self: &Self, index: usize) -> bool {
         const node = self.nodes[index]
         switch node.kind {
-            form.Kind.one => put("1")
-            form.Kind.zero => put("0")
+            form.Kind.one => mode.put("1")
+            form.Kind.zero => mode.put("0")
             form.Kind.symbol => {
                 const name: [u8; 1] = [node.left.as<u8>()]
-                write(&name)
+                mode.write(&name)
             }
-            form.Kind.power => put("exp(") && self.show(node.left) && put(")")
-            form.Kind.log => put("ln(") && self.show(node.left) && put(")")
+            form.Kind.power => mode.put("exp(") && self.show(node.left) && mode.put(")")
+            form.Kind.log => mode.put("ln(") && self.show(node.left) && mode.put(")")
             form.Kind.sum => self.pair(node, "+")
             form.Kind.subtract => self.pair(node, "-")
             form.Kind.product => self.pair(node, "*")
             form.Kind.ratio => self.pair(node, "/")
-            form.Kind.branch => put("E") && self.pair(node, ",")
+            form.Kind.branch => mode.put("E") && self.pair(node, ",")
         }
     }
     fn report(self: &Self, expression: form.Expression) -> bool {
-        early !put("source ") || !self.show(expression.source) => false
+        early !mode.put("source ") || !self.show(expression.source) => false
         for index in 0..expression.used {
             early !self.nodes[index].positive => continue
-            early !put("\nrequire ") || !self.show(index) || !put(" > 0") => false
+            early !mode.put("\nrequire ") || !self.show(index) || !mode.put(" > 0") => false
         }
-        early expression.empty => put("\ndomain empty\n")
-        put("\nvalue ") && self.show(expression.value) && put("\n")
+        early expression.empty => mode.put("\ndomain empty\n")
+        mode.put("\nvalue ") && self.show(expression.value) && mode.put("\n")
     }
 }
 
 fn help() -> i64 {
-    early !put("emlearn EXPR\nEXPR = 1 | a..z | E(EXPR,EXPR)\nE(a,b) = exp(a) - ln(b). Real expressions only. All requirements apply.\nMaximum depth 64, 4095 input bytes, 512 nodes. Try E(1,x).\n") => 1
+    early !mode.put("emlearn EXPR\nEXPR = 1 | a..z | E(EXPR,EXPR)\nE(a,b) = exp(a) - ln(b). Real expressions only. All requirements apply.\nMaximum depth 64, 4095 input bytes, 512 nodes. Try E(1,x).\nemlearn inspect ARCHIVE\nemlearn infer ARCHIVE AUDIO IMAGE SYMBOL\nemlearn train ARCHIVE AUDIO IMAGE SYMBOL\n") => 1
     0
 }
 
 fn reject() -> i64 {
-    early !put("Expected one expression with leaves 1 or a..z and branches E(left,right). Check syntax, depth and capacity.\n") => 1
+    early !mode.put("Expected one expression with leaves 1 or a..z and branches E(left,right). Check syntax, depth and capacity.\n") => 1
     2
 }
 
@@ -83,14 +66,53 @@ fn display(input: &[u8]) -> i64 {
     }
 }
 
+fn argument(index: i64, target: &var [u8]) -> Option<usize> {
+    early Host.span(index) >= target.len().as<i64>() => Option.none
+    const length = Host.load(index, target)
+    early length <= 0 || length >= target.len().as<i64>() => Option.none
+    Option.some(length.as<usize>())
+}
+
+fn command() -> Option<i64> {
+    const count = Host.count()
+    let verb = List.filled(capacity, blank)
+    let first = List.filled(capacity, blank)
+    const head = argument(1, &var verb)?
+    const main = argument(2, &var first)?
+    const action = &verb[..head]
+    const archive = &first[..main]
+    early count == 3 && action == "inspect" => Option.some(mode.inspect(archive))
+    early count != 6 => Option.none
+    let second = List.filled(capacity, blank)
+    let third = List.filled(capacity, blank)
+    let last = List.filled(capacity, blank)
+    const sound = argument(3, &var second)?
+    const picture = argument(4, &var third)?
+    const text = argument(5, &var last)?
+    const paths = mode.Paths { archive, sound: &second[..sound], picture: &third[..picture], text: &last[..text] }
+    early action == "infer" => Option.some(mode.evaluate(paths))
+    early action == "train" => Option.some(mode.build(paths))
+    Option.none
+}
+
+fn dispatch() -> i64 {
+    switch command() {
+        Option.some(code) => code
+        Option.none => reject()
+    }
+}
+
 pub fn main() -> i64 {
-    early Host.count() != 2 => reject()
+    const count = Host.count()
+    early count == 3 || count == 6 => dispatch()
+    early count != 2 => reject()
     let bytes = List.filled(capacity, blank)
-    early bytes.len() != capacity => reject()
-    early Host.span(1) >= capacity.as<i64>() => reject()
-    const length = Host.load(1, &var bytes[..capacity])
-    early length <= 0 || length >= capacity.as<i64>() => reject()
-    const input = &bytes[..length.as<usize>()]
-    early input == "--help" => help()
-    display(input)
+    switch argument(1, &var bytes) {
+        Option.none => reject()
+        Option.some(length) => {
+            const input = &bytes[..length]
+            early input == "--help" => help()
+            display(input)
+        }
+    }
 }

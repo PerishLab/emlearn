@@ -1,0 +1,68 @@
+import kernel.budget
+import tensor.pair
+
+pub struct Event {
+    pub time: f32
+    pub code: u32
+    pub lanes: [f32; 4]
+}
+
+Event : Copy {}
+
+pub struct Clock {
+    pub start: f32
+    pub step: f32
+}
+
+Clock : Copy {}
+
+fn width(lead: usize) -> usize {
+    early lead < 128 => 1
+    early lead < 194 || lead > 244 => 0
+    const short = lead < 224
+    early short => 2
+    early lead < 240 => 3
+    4
+}
+
+pub fn next(bytes: &[u8], offset: usize) -> Option<[usize; 2]> {
+    early offset >= bytes.len() => Option.none
+    const lead = bytes[offset].as<usize>()
+    const size = width(lead)
+    early size == 0 || size > bytes.len() - offset => Option.none
+    const base: [usize; 5] = [0, 0, 192, 224, 240]
+    const minimum: [usize; 5] = [0, 0, 128, 2048, 65536]
+    let code = lead - base[size]
+    for index in 1..size {
+        const byte = bytes[offset + index].as<usize>()
+        early byte < 128 || byte >= 192 => Option.none
+        code = code * 64 + (byte - 128)
+    }
+    early code < minimum[size] || code > 0x10ffff => Option.none
+    early code >= 0xd800 && code <= 0xdfff => Option.none
+    Option.some([code, offset + size])
+}
+
+fn project(code: usize, size: usize) -> [f32; 4] {
+    const phase = code.as<f32>()
+    const group = (size - 1).as<f32>() / 3.0
+    [pair.sine(phase), pair.turn(phase), pair.sine(phase / 256.0), group]
+}
+
+pub fn decode(bytes: &[u8], clock: Clock, target: &var [Event], ledger: &var budget.Budget) -> Option<usize> {
+    early bytes.len() == 0 || !pair.bounded(clock.start) || clock.start < 0.0 => Option.none
+    early !pair.bounded(clock.step) || clock.step <= 0.0 || !ledger.charge(bytes.len()) => Option.none
+    let offset: usize = 0
+    let count: usize = 0
+    loop {
+        early offset == bytes.len() => break
+        early count == target.len() => Option.none
+        const item = next(bytes, offset)?
+        const time = clock.start + count.as<f32>() * clock.step
+        early !pair.bounded(time) => Option.none
+        target[count] = Event { time, code: item[0].as<u32>(), lanes: project(item[0], item[1] - offset) }
+        offset = item[1]
+        count += 1
+    }
+    Option.some(count)
+}

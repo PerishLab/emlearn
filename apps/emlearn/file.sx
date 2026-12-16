@@ -1,0 +1,102 @@
+import fs
+
+fn count(result: Result<usize, Fault>) -> Option<usize> {
+    switch result {
+        Result.ok(value) => Option.some(value)
+        Result.err(kind) => {
+            early kind == Fault.fault => Option.none
+            Option.none
+        }
+    }
+}
+
+fn length(result: Result<u64, Fault>) -> Option<usize> {
+    switch result {
+        Result.ok(value) => Option.some(value.as<usize>())
+        Result.err(kind) => {
+            early kind == Fault.fault => Option.none
+            Option.none
+        }
+    }
+}
+
+fn pull(handle: &fs.File, target: &var [u8]) -> Option<usize> {
+    const limit = length(fs.size(handle))?
+    early limit == 0 || limit > target.len() => Option.none
+    let offset: usize = 0
+    loop {
+        early offset == limit => break Option.some(offset)
+        const rest = limit - offset
+        const span: usize = pick(rest > 8192, 8192, rest)
+        const got = count(fs.read(handle, offset.as<u64>(), &var target[offset..(offset + span)]))?
+        early got == 0 => break Option.none
+        offset += got
+    }
+}
+
+fn push(handle: &fs.File, source: &[u8]) -> bool {
+    let offset: usize = 0
+    loop {
+        early offset == source.len() => break true
+        const rest = source.len() - offset
+        const span: usize = pick(rest > 8192, 8192, rest)
+        switch count(fs.write(handle, offset.as<u64>(), &source[offset..(offset + span)])) {
+            Option.none => break false
+            Option.some(put) => {
+                early put == 0 => break false
+                offset += put
+            }
+        }
+    }
+}
+
+fn ready(result: Option<usize>) -> bool {
+    switch result {
+        Option.some(code) => code <= 1
+        Option.none => false
+    }
+}
+
+pub fn load(path: &[u8], target: &var [u8]) -> Option<usize> {
+    switch fs.open(path, fs.Access.read) {
+        Result.err(kind) => {
+            early kind == Fault.fault => Option.none
+            Option.none
+        }
+        Result.ok(handle) => {
+            const total = pull(&handle, target)
+            const closed = ready(count(fs.close(handle)))
+            early !closed => Option.none
+            total
+        }
+    }
+}
+
+pub fn save(path: &[u8], source: &[u8]) -> bool {
+    switch fs.open(path, fs.Access.write) {
+        Result.err(kind) => {
+            early kind == Fault.fault => create(path, source)
+            create(path, source)
+        }
+        Result.ok(handle) => store(handle, source)
+    }
+}
+
+fn create(path: &[u8], source: &[u8]) -> bool {
+    switch fs.open(path, fs.Access.create) {
+        Result.err(kind) => {
+            early kind == Fault.fault => false
+            false
+        }
+        Result.ok(handle) => store(handle, source)
+    }
+}
+
+fn store(handle: fs.File, source: &[u8]) -> bool {
+    const sent = push(&handle, source)
+    const trimmed = ready(count(fs.truncate(&handle, source.len().as<u64>())))
+    const synced = ready(count(fs.flush(&handle)))
+    const closed = ready(count(fs.close(handle)))
+    early !sent || !trimmed => false
+    synced && closed
+}
