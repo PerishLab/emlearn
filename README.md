@@ -68,12 +68,14 @@ simplex run emlearn 'E(E(E(1,E(E(1,E(y,y)),1)),E(E(y,x),1)),1)'
 - `evolve.frame`：4×4 分块变量投影（Cholesky VarPro）与耦合逆伴随梯度（`Batch.coupled`）。
 - `evolve.pool` / `evolve.evolve`：正性管裕度（`>= tube`）守卫的受保护 EML 池、双命中影子晋升护盾、单调能量下降与迟滞冻结闭环（`Stage`）。
 
-### 第二层：张量并行底座与纯 `.sx` PTX / MSL 生成（`lemmas/tensor`、`lemmas/device`）
+### 第二层：张量并行、深层自动微分与三端统一调度（`lemmas/tensor`、`lemmas/stack`、`lemmas/device`）
 
-第二层遵循“低精度连续主干 + 稀疏软双精度 EML 活跃口袋”与零第三方算子库约束（`tensor` 零权能仅依赖 `kernel`；`device` 仅使用 Simplex 原生 `gpu` 与 `thread` 权能）：
+第二层遵循“低精度连续主干 + 稀疏软双精度 EML 活跃口袋”与零第三方算子库约束（`tensor` 零权能仅依赖 `kernel`；`stack` 零权能仅依赖 `emlearn`、`kernel`、`tensor`；`device` 仅使用 Simplex 原生 `gpu` 与 `thread` 权能）：
 
 - `tensor.pair`：`Carry { high, low }` 软双精度（Knuth TwoSum、Veltkamp-Dekker 12 位尾数切分 TwoProd、微小残差防吞没累加）、对数尺度分离（`separate`）与正锥一阶光滑拼接受保护 EML 基元（`operator`）及数学锤子放缩（`hammer`）。
 - `tensor.pocket`：按拓扑深度齐次编码（每项 6 词）消除 Warp 发散的稀疏 EML 活跃口袋前向/伴随融合求值（`Frame.run`）、`Carry` 确定性梯度归并（`Frame.scatter`）与局部树异常值可视化摘要（`Frame.inspect`）。
 - `tensor.matrix`：`f32x8` SIMD 加速融合分块矩阵乘（`multiply`）、2×2 阻尼旋转结合律并行扫描（`scan`）与 `Carry` 树归约层归一化（`reduce`）。
 - `tensor.driver` / `tensor.metal`：零 FFI 从零生成的四算子（`multiply`、`scan`、`pocket`、`reduce`）NVIDIA PTX 7.5（`sm_70`）与 Apple Metal MSL 内核模块文本及结构完备性校验。
-- `device.worker` / `device.engine`：主线程 SIMD 与工作线程无锁分片并发回退（`worker`），以及自动识别独立显存 PTX、统一内存 Metal 与 Linux VM 多线程 CPU 的三端同语义常驻/切片调度引擎（`Engine`）。
+- `stack.tape` / `stack.layer`：基于 `Pool<f32>` 与 `Pool<Record>` 容量硬顶及游标零分配复用的有界反向传播磁带（`Arena`），以及 RMSNorm、2×2 阻尼旋转扫描、正锥稀疏 EML 口袋与线性投影四类解析伴随（VJP）和 `1 / sqrt(L)` 深度缩放多层（8–16+ 层）残差堆叠（`Shape.forward` / `Shape.backward`）。
+- `stack.hammer` / `stack.train`：双命中极值升维捕获、调用第零层零浮点 `emlearn.form.parse` 的符号抵消重整化放缩与李雅普诺夫单调迟滞精度降档毕业（`hammer.step`），以及 `Carry` 亚 ULP 尾量保持的双尺度优化器与跨数量级罕见极值脉冲/奇点拐点对照基准（`train.run`）。
+- `device.worker` / `device.engine` / `device.runner`：主线程 SIMD 与工作线程无锁分片并发回退（`worker`）、自动识别独立显存 PTX、统一内存 Metal 与 Linux VM 多线程 CPU 的三端同语义调度引擎（`Engine`），以及统一承接多层深层堆叠前向、伴随与双尺度训练基准的设备运行器（`Runner`）。

@@ -1,0 +1,323 @@
+import kernel.budget
+import stack.tape
+import tensor.{matrix, pair, pocket}
+
+pub struct Shape {
+    pub depth: usize
+    pub rows: usize
+    pub columns: usize
+    pub floor: f32
+    pub tube: f32
+    pub gain: f32
+}
+
+Shape : Copy {}
+
+pub view Model {
+    pub weights: &[f32]
+    pub deltas: &[f32]
+    pub entries: &[pocket.Entry]
+}
+
+pub view Pass {
+    pub inputs: &[f32]
+    pub weights: &[f32]
+    pub deltas: &[f32]
+    pub entries: &[pocket.Entry]
+    pub outputs: &var [f32]
+}
+
+pub view Reverse {
+    pub seeds: &[f32]
+    pub inputs: &var [f32]
+    pub main: &var [f32]
+    pub steps: &var [f32]
+    pub extra: &var [f32]
+}
+
+pub view Norm {
+    pub inputs: &[f32]
+    pub weights: &[f32]
+    pub scales: &[f32]
+    pub seeds: &[f32]
+    pub down: &var [f32]
+    pub scale: &var [f32]
+}
+
+pub view Wave {
+    pub rates: &[f32]
+    pub deltas: &[f32]
+    pub position: &[f32]
+    pub speed: &[f32]
+}
+
+pub view Pulse {
+    pub seeds: &[f32]
+    pub side: &[f32]
+    pub down: &var [f32]
+    pub drift: &var [f32]
+    pub rate: &var [f32]
+    pub steps: &var [f32]
+}
+
+pub view Product {
+    pub inputs: &[f32]
+    pub weights: &[f32]
+    pub seeds: &[f32]
+    pub down: &var [f32]
+    pub kernel: &var [f32]
+}
+
+pub view Branch {
+    pub inputs: &[f32]
+    pub entries: &[pocket.Entry]
+    pub seeds: &[f32]
+    pub down: &var [f32]
+    pub weights: &var [f32]
+}
+
+Shape : Self {
+    pub fn valid(self: &Self) -> bool {
+        early self.depth == 0 || self.rows == 0 => false
+        early self.columns == 0 || !pair.bounded(self.floor) => false
+        early !pair.bounded(self.tube) || !pair.bounded(self.gain) => false
+        self.tube > 0.0 && self.gain > 0.0
+    }
+    pub fn stride(self: &Self) -> usize {
+        self.columns + self.rows * 2 + self.columns * self.columns
+    }
+    pub fn scale(self: &Self) -> f32 {
+        early self.depth == 0 => 0.0
+        self.gain / self.depth.as<f32>()
+    }
+    pub fn forward(self: &Self, pass: Pass, arena: &var tape.Arena, ledger: &var budget.Budget) -> bool {
+        ready(self.run(pass, arena, ledger))
+    }
+    fn run(self: &Self, pass: Pass, arena: &var tape.Arena, ledger: &var budget.Budget) -> Option<bool> {
+        const size = self.rows * self.columns
+        early !self.valid() || pass.outputs.len() < size => Option.none
+        early !bounded(pass.inputs, size) || pass.deltas.len() < size => Option.none
+        early pass.weights.len() < self.depth * self.stride() || pass.entries.len() < self.depth * self.columns => Option.none
+        arena.reset()
+        let scales = List.filled(self.rows, zero)
+        let drive = List.filled(size, zero)
+        const drift = List.filled(size, zero)
+        let position = List.filled(size, zero)
+        let speed = List.filled(size, zero)
+        const one: f32 = 1.0
+        const seeds = List.filled(size, one)
+        let slopes = List.filled(size * 3, zero)
+        pass.outputs[..size].copy(&pass.inputs[..size])
+        const local = pocket.Frame { rows: self.rows, columns: self.columns, count: self.columns, tube: self.tube }
+        for layer in 0..self.depth {
+            const base = layer * self.stride()
+            const stop = base + self.columns + self.rows * 2
+            const frame = tape.Frame { layer, rows: self.rows, columns: self.columns, floor: self.floor, scale: self.scale() }
+            const inputs = arena.store(&pass.outputs[..size], ledger)?
+            early !matrix.reduce(matrix.Extent { rows: self.rows, columns: self.columns, floor: self.floor }, matrix.Norm { inputs: &pass.outputs[..size], weights: &pass.weights[base..(base + self.columns)], outputs: &var drive, scales: &var scales }, ledger) => Option.none
+            const scale = arena.store(&scales, ledger)?
+            const norm = arena.store(&drive, ledger)?
+            early arena.push(tape.Record { kind: tape.Kind.norm, frame, inputs: [inputs, scale], outputs: [norm, tape.slice(0, 0)] }) != layer * 4 => Option.none
+            early !matrix.scan(matrix.Wave { channels: self.rows, steps: self.columns }, matrix.Stream { rates: &pass.weights[(base + self.columns)..stop], deltas: &pass.deltas[..size], drive: &drive, drift: &drift, position: &var position, speed: &var speed }, ledger) => Option.none
+            const wave = arena.store(&position, ledger)?
+            const side = arena.store(&speed, ledger)?
+            early arena.push(tape.Record { kind: tape.Kind.wave, frame, inputs: [norm, tape.slice(0, 0)], outputs: [wave, side] }) != layer * 4 + 1 => Option.none
+            early !matrix.multiply(matrix.Grid { batches: 1, rows: self.rows, inner: self.columns, columns: self.columns }, matrix.Product { left: &position, right: &pass.weights[stop..(base + self.stride())], output: &var drive }, ledger) => Option.none
+            const product = arena.store(&drive, ledger)?
+            early arena.push(tape.Record { kind: tape.Kind.product, frame, inputs: [wave, tape.slice(0, 0)], outputs: [product, tape.slice(0, 0)] }) != layer * 4 + 2 => Option.none
+            early !local.run(pocket.Pack { inputs: &drive, seeds: &seeds, entries: &pass.entries[(layer * self.columns)..((layer + 1) * self.columns)], values: &var position, slopes: &var slopes }, ledger) => Option.none
+            const result = arena.store(&position, ledger)?
+            early arena.push(tape.Record { kind: tape.Kind.pocket, frame: tape.Frame { floor: self.tube, ..frame }, inputs: [product, tape.slice(0, 0)], outputs: [result, tape.slice(0, 0)] }) != layer * 4 + 3 => Option.none
+            for index in 0..size {
+                pass.outputs[index] = pass.outputs[index] + frame.scale * (drive[index] + position[index])
+                early !pair.bounded(pass.outputs[index]) => Option.none
+            }
+        }
+        Option.some(true)
+    }
+    pub fn backward(self: &Self, model: Model, arena: &tape.Arena, reverse: Reverse) -> bool {
+        ready(self.trace(model, arena, reverse))
+    }
+    fn trace(self: &Self, model: Model, arena: &tape.Arena, reverse: Reverse) -> Option<bool> {
+        const size = self.rows * self.columns
+        early !self.valid() || arena.status().records != self.depth * 4 => Option.none
+        early reverse.inputs.len() < size || !bounded(reverse.seeds, size) => Option.none
+        early model.weights.len() < self.depth * self.stride() || model.deltas.len() < size => Option.none
+        early model.entries.len() < self.depth * self.columns || !clear(reverse.extra, self.depth * self.columns) => Option.none
+        early !clear(reverse.main, self.depth * self.stride()) || !clear(reverse.steps, size) => Option.none
+        let inputs = List.filled(size, zero)
+        let scales = List.filled(self.rows, zero)
+        let position = List.filled(size, zero)
+        let speed = List.filled(size, zero)
+        let seeds = List.filled(size, zero)
+        let down = List.filled(size, zero)
+        const side = List.filled(size, zero)
+        let steps = List.filled(size, zero)
+        early seeds.len() < size => Option.none
+        reverse.inputs[..size].copy(&reverse.seeds[..size])
+        for offset in 0..self.depth {
+            const layer = self.depth - 1 - offset
+            const base = layer * self.stride()
+            const stop = base + self.columns + self.rows * 2
+            const norm = arena.fetch(layer * 4)?
+            const wave = arena.fetch(layer * 4 + 1)?
+            const product = arena.fetch(layer * 4 + 2)?
+            early norm.kind != tape.Kind.norm || wave.kind != tape.Kind.wave => Option.none
+            early !load(arena, product.outputs[0], &var inputs) || !load(arena, product.inputs[0], &var position) => Option.none
+            early !load(arena, wave.outputs[1], &var speed) || !load(arena, norm.inputs[1], &var scales) => Option.none
+            for index in 0..size {
+                seeds[index] = self.scale() * reverse.inputs[index]
+            }
+            early !evaluate(pocket.Frame { rows: self.rows, columns: self.columns, count: self.columns, tube: self.tube }, Branch { inputs: &inputs, entries: &model.entries[(layer * self.columns)..((layer + 1) * self.columns)], seeds: &seeds, down: &var down, weights: &var reverse.extra[(layer * self.columns)..((layer + 1) * self.columns)] }) => Option.none
+            for index in 0..size {
+                seeds[index] = pair.sum(seeds[index], down[index]).collapse()
+            }
+            early !multiply(matrix.Grid { batches: 1, rows: self.rows, inner: self.columns, columns: self.columns }, Product { inputs: &position, weights: &model.weights[stop..(base + self.stride())], seeds: &seeds, down: &var down, kernel: &var reverse.main[stop..(base + self.stride())] }) => Option.none
+            early !scan(matrix.Wave { channels: self.rows, steps: self.columns }, Wave { rates: &model.weights[(base + self.columns)..stop], deltas: model.deltas, position: &position, speed: &speed }, Pulse { seeds: &down, side: &side, down: &var seeds, drift: &var inputs, rate: &var reverse.main[(base + self.columns)..stop], steps: &var steps }) => Option.none
+            early !load(arena, norm.inputs[0], &var inputs) => Option.none
+            early !reduce(matrix.Extent { rows: self.rows, columns: self.columns, floor: self.floor }, Norm { inputs: &inputs, weights: &model.weights[base..(base + self.columns)], scales: &scales, seeds: &seeds, down: &var down, scale: &var reverse.main[base..(base + self.columns)] }) => Option.none
+            for index in 0..size {
+                reverse.steps[index] = pair.sum(reverse.steps[index], steps[index]).collapse()
+                reverse.inputs[index] = pair.sum(reverse.inputs[index], down[index]).collapse()
+            }
+        }
+        Option.some(bounded(reverse.inputs, size) && bounded(reverse.steps, size))
+    }
+}
+
+fn load(arena: &tape.Arena, item: tape.Slice, target: &var [f32]) -> bool {
+    item.count == target.len() && arena.read(item, target)
+}
+
+fn ready(result: Option<bool>) -> bool {
+    switch result {
+        Option.some(value) => value
+        Option.none => false
+    }
+}
+
+const zero: f32 = 0.0
+
+fn bounded(values: &[f32], size: usize) -> bool {
+    early size == 0 || values.len() < size => false
+    for index in 0..size {
+        early !pair.bounded(values[index]) => false
+    }
+    true
+}
+
+fn clear(values: &var [f32], size: usize) -> bool {
+    early values.len() < size => false
+    for index in 0..size {
+        values[index] = zero
+    }
+    true
+}
+
+pub fn reduce(extent: matrix.Extent, step: Norm) -> bool {
+    const size = extent.rows * extent.columns
+    early !pair.bounded(extent.floor) || !bounded(step.inputs, size) => false
+    early !bounded(step.weights, extent.columns) || !bounded(step.scales, extent.rows) => false
+    early !bounded(step.seeds, size) => false
+    early step.down.len() < size || !clear(step.scale, extent.columns) => false
+    for row in 0..extent.rows {
+        const scale = step.scales[row]
+        let dot = pair.lift(zero)
+        for column in 0..extent.columns {
+            const index = row * extent.columns + column
+            dot = dot.add(pair.product(step.seeds[index] * step.weights[column], step.inputs[index]))
+            step.scale[column] = pair.sum(step.scale[column], step.seeds[index] * scale * step.inputs[index]).collapse()
+        }
+        const factor = scale * scale / extent.columns.as<f32>() * dot.collapse()
+        for column in 0..extent.columns {
+            const index = row * extent.columns + column
+            step.down[index] = scale * (step.seeds[index] * step.weights[column] - step.inputs[index] * factor)
+        }
+    }
+    bounded(step.down, size) && bounded(step.scale, extent.columns)
+}
+
+pub fn scan(wave: matrix.Wave, state: Wave, step: Pulse) -> bool {
+    const size = wave.steps * wave.channels
+    early !bounded(state.rates, wave.channels * 2) || step.steps.len() < size => false
+    early !bounded(state.position, size) || !bounded(state.speed, size) => false
+    early !bounded(state.deltas, size) || !bounded(step.seeds, size) => false
+    early !bounded(step.side, size) || step.down.len() < size => false
+    early step.drift.len() < size || !clear(step.rate, wave.channels * 2) => false
+    for channel in 0..wave.channels {
+        const slot = channel * 2
+        const loss: f32 = pick(state.rates[slot] > zero, state.rates[slot], zero)
+        let position = zero
+        let speed = zero
+        for offset in 0..wave.steps {
+            const index = (channel + 1) * wave.steps - 1 - offset
+            const delta: f32 = pick(state.deltas[index] > zero, state.deltas[index], zero)
+            const decay = pair.power(zero - loss * delta)
+            const sine = pair.sine(zero - state.rates[slot + 1] * delta)
+            const turn = pair.turn(zero - state.rates[slot + 1] * delta)
+            const drive = pair.sum(step.seeds[index], position).collapse()
+            const drift = pair.sum(step.side[index], speed).collapse()
+            step.down[index] = drive
+            step.drift[index] = drift
+            position = decay * (turn * drive + sine * drift)
+            speed = decay * (turn * drift - sine * drive)
+            step.steps[index] = zero
+            early delta == zero || offset + 1 == wave.steps => continue
+            const first = decay * (state.position[index - 1] * turn - state.speed[index - 1] * sine)
+            const second = decay * (state.position[index - 1] * sine + state.speed[index - 1] * turn)
+            const factor = drive * first + drift * second
+            const angle = drift * first - drive * second
+            step.steps[index] = zero - loss * factor - state.rates[slot + 1] * angle
+            step.rate[slot + 1] = pair.sum(step.rate[slot + 1], zero - delta * angle).collapse()
+            early loss == zero => continue
+            step.rate[slot] = pair.sum(step.rate[slot], zero - delta * factor).collapse()
+        }
+    }
+    early !bounded(step.down, size) || !bounded(step.drift, size) => false
+    bounded(step.steps, size) && bounded(step.rate, wave.channels * 2)
+}
+
+pub fn multiply(grid: matrix.Grid, step: Product) -> bool {
+    const left = grid.batches * grid.rows * grid.inner
+    const right = grid.batches * grid.inner * grid.columns
+    early !bounded(step.inputs, left) || !bounded(step.weights, right) => false
+    early !bounded(step.seeds, grid.batches * grid.rows * grid.columns) => false
+    early step.down.len() < left || step.kernel.len() < right => false
+    for index in 0..left {
+        const row = index / grid.inner
+        const base = (row / grid.rows * grid.inner + index % grid.inner) * grid.columns
+        let dot = pair.lift(zero)
+        for column in 0..grid.columns {
+            dot = dot.add(pair.product(step.seeds[row * grid.columns + column], step.weights[base + column]))
+        }
+        step.down[index] = dot.collapse()
+    }
+    for index in 0..right {
+        const line = index / grid.columns
+        const base = line / grid.inner * grid.rows
+        let dot = pair.lift(zero)
+        for row in base..(base + grid.rows) {
+            dot = dot.add(pair.product(step.inputs[row * grid.inner + line % grid.inner], step.seeds[row * grid.columns + index % grid.columns]))
+        }
+        step.kernel[index] = dot.collapse()
+    }
+    bounded(step.down, left) && bounded(step.kernel, right)
+}
+
+pub fn evaluate(frame: pocket.Frame, step: Branch) -> bool {
+    const local = frame
+    early !local.valid(step.entries) || step.weights.len() < frame.count => false
+    let values = List.filled(frame.rows * frame.count, zero)
+    let slopes = List.filled(frame.rows * frame.count * 3, zero)
+    early !local.band(pocket.Pack { inputs: step.inputs, seeds: step.seeds, entries: step.entries, values: &var values, slopes: &var slopes }, pocket.Span { start: 0, stop: frame.rows }) => false
+    early !local.scatter(step.entries, &slopes, step.down) => false
+    for index in 0..frame.count {
+        let dot = pair.lift(zero)
+        for row in 0..frame.rows {
+            const node = pocket.step(pocket.Entry { weight: 1.0, ..step.entries[index] }, &step.inputs[(row * frame.columns)..((row + 1) * frame.columns)], 1.0, frame.tube)
+            dot = dot.add(pair.product(step.seeds[row * frame.count + index], node.value))
+        }
+        step.weights[index] = dot.collapse()
+    }
+    bounded(step.down, frame.rows * frame.columns) && bounded(step.weights, frame.count)
+}
