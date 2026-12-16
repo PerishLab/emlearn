@@ -1,0 +1,139 @@
+import file
+import kernel.budget
+import stream.{audio, batch, image, symbol}
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+
+pub view Paths {
+    pub archive: &[u8]
+    pub sound: &[u8]
+    pub picture: &[u8]
+    pub text: &[u8]
+}
+
+struct Streams {
+    clips: Pool<audio.Slice>
+    patches: Pool<image.Patch>
+    events: Pool<symbol.Event>
+    waves: usize
+    tiles: usize
+    marks: usize
+}
+
+pub struct Data {
+    pub inputs: List<f32>
+    pub targets: List<f32>
+    pub deltas: List<f32>
+    pub labels: List<usize>
+}
+
+fn read(width: usize, paths: Paths, limit: usize, ledger: &var budget.Budget) -> Option<Streams> {
+    let raw = List.filled(limit, blank)
+    let clips = Pool.new<audio.Slice>()
+    let patches = Pool.new<image.Patch>()
+    let events = Pool.new<symbol.Event>()
+    for index in 0..2048 {
+        const wave: Id<audio.Slice> = clips <- audio.Slice { time: zero, mean: zero, power: zero, flux: zero, peak: zero }
+        const tile: Id<image.Patch> = patches <- image.Patch { time: zero, level: zero, edges: zero, slopes: zero, spread: zero }
+        early wave.index() != index || tile.index() != index => Option.none
+        early index >= 1024 => continue
+        const mark: Id<symbol.Event> = events <- symbol.Event { time: zero, code: 0, lanes: [zero; 4] }
+        early mark.index() != index => Option.none
+    }
+    const first = file.load(paths.sound, &var raw)?
+    const waves = audio.decode(&raw[..first], audio.Window { start: zero, width, step: width }, &var clips[clips.all()], ledger)?
+    const second = file.load(paths.picture, &var raw)?
+    const tiles = image.decode(&raw[..second], image.Grid { rows: 2, columns: 2, start: 0.002, step: 0.008 }, &var patches[patches.all()], ledger)?
+    const third = file.load(paths.text, &var raw)?
+    const marks = symbol.decode(&raw[..third], symbol.Clock { start: 0.001, step: 0.003 }, &var events[events.all()], ledger)?
+    Option.some(Streams { clips, patches, events, waves, tiles, marks })
+}
+
+pub fn align(rules: batch.Policy, paths: Paths, limit: usize, frame: batch.Frame) -> Option<bool> {
+    let ledger = budget.create(256000000)
+    const streams = read(64, paths, limit, &var ledger)?
+    const clips = &streams.clips
+    const patches = &streams.patches
+    const events = &streams.events
+    const waves = &clips[clips.all()]
+    const tiles = &patches[patches.all()]
+    const marks = &events[events.all()]
+    const source = batch.Source { audio: &waves[..streams.waves], image: &tiles[..streams.tiles], symbol: &marks[..streams.marks] }
+    const rows = batch.align(rules, source, frame, &var ledger)?
+    Option.some(rows == rules.rows)
+}
+
+fn sound(item: audio.Slice, lane: usize) -> f32 {
+    early lane == 0 => item.mean
+    early lane == 1 => item.power
+    early lane == 2 => item.flux
+    item.peak
+}
+
+fn light(item: image.Patch, lane: usize) -> f32 {
+    early lane == 0 => item.level
+    early lane == 1 => item.edges
+    early lane == 2 => item.slopes
+    item.spread
+}
+
+fn fill(data: &var Data, source: batch.Source, row: usize, columns: usize) -> bool {
+    const code = source.symbol[row * 8 + 1].code
+    early code < 48 || code > 57 => false
+    const digit = (code - 48).as<usize>() % 10
+    data.labels[row] = digit
+    const flag = source.symbol[row * 8 + 6].code == 0x26a1
+    for column in 0..columns {
+        const index = row * columns + column
+        const at = row * 16 + (column / 3) % 16
+        const wave = source.audio[at]
+        const patch = source.image[at]
+        const event = source.symbol[row * 8 + 2 + (column / 3) % 6]
+        const lane = (column / 48) % 4
+        const phase = event.lanes[(column / 18) % 4]
+        const base = pick(column % 3 == 0, sound(wave, lane), pick(column % 3 == 1, light(patch, lane), phase))
+        const shared = wave.power * 0.6 + patch.level * 0.6 + phase * 0.3
+        const target: f32 = pick(column == 4 + digit, 2.0, -0.2)
+        const joint = pick(column >= 4 && column < 14, target, shared)
+        const high = column % 32 == 0
+        const edge = column % 32 == 15 || column % 32 == 16
+        const contrast = wave.power - patch.level
+        const spike: f32 = pick(flag || wave.peak > 0.90 || patch.spread > 0.92, 18.0, 0.0)
+        data.inputs[index] = pick(edge, contrast + spike, pick(high, base * 2.0 + 3.5, base))
+        data.targets[index] = pick(edge, contrast * 4.0 - 24.0, pick(high, base * 8.0 + 36.0, joint))
+        data.deltas[index] = (column % 5).as<f32>() * 0.02 + 0.08
+    }
+    true
+}
+
+pub struct Grid {
+    pub limit: usize
+    pub columns: usize
+    pub rows: usize
+}
+
+Grid : Copy {}
+
+pub fn decode(grid: Grid, paths: Paths) -> Option<Data> {
+    const columns = grid.columns
+    const rows = grid.rows
+    let ledger = budget.create(256000000)
+    const streams = read(128, paths, grid.limit, &var ledger)?
+    const count = streams.marks / 8
+    early count != rows || count == 0 || streams.marks != count * 8 => Option.none
+    early streams.waves != count * 16 || streams.tiles != count * 16 => Option.none
+    early columns < 14 || columns > ledger.remaining() / count => Option.none
+    const total = count * columns
+    early !ledger.charge(total) => Option.none
+    const empty: usize = 0
+    let data = Data { inputs: List.filled(total, zero), targets: List.filled(total, zero), deltas: List.filled(total, zero), labels: List.filled(count, empty) }
+    const clips = &streams.clips
+    const patches = &streams.patches
+    const events = &streams.events
+    const source = batch.Source { audio: &clips[clips.all()], image: &patches[patches.all()], symbol: &events[events.all()] }
+    for row in 0..count {
+        early !fill(&var data, source, row, columns) => Option.none
+    }
+    Option.some(data)
+}

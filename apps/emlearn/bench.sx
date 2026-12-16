@@ -1,0 +1,157 @@
+import archive.{format, map}
+import bench.trial
+import corpus
+import device.{engine, infer}
+import file
+import kernel.budget
+import mode
+import stack.{layer, train}
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+
+pub view Set {
+    pub train: corpus.Paths
+    pub blind: corpus.Paths
+    pub trap: corpus.Paths
+}
+
+struct Seal {
+    bytes: usize
+    word: u32
+}
+
+fn save(session: &infer.Session, path: &[u8], model: format.Model, data: &corpus.Data) -> Option<Seal> {
+    const shape = model.shape
+    const total = shape.rows * shape.columns
+    const inputs = &data.inputs[..total]
+    let before = List.filled(total, zero)
+    let after = List.filled(total, zero)
+    let ledger = budget.create(256000000)
+    early !infer.forward(session.host, shape, layer.Pass { inputs, weights: model.weights, deltas: model.deltas, entries: model.entries, outputs: &var before }, &var ledger) => Option.none
+    let raw = List.filled(mode.limit, blank)
+    const local = model
+    const bytes = local.pack(&var raw, &var ledger)?
+    early !file.save(path, &raw[..bytes]) => Option.none
+    let disk = List.filled(mode.limit, blank)
+    const used = file.load(path, &var disk)?
+    early used != bytes => Option.none
+    let weights = List.filled(shape.depth * shape.stride(), zero)
+    let deltas = List.filled(total, zero)
+    let entries = mode.tree(shape.depth * shape.columns)
+    let records = mode.table(shape.depth * shape.columns)
+    const loaded = format.unpack(&disk[..used], format.Target { weights: &var weights, deltas: &var deltas, entries: &var entries[entries.all()], records: &var records[records.all()] }, &var ledger)?
+    early !infer.forward(session.host, loaded, layer.Pass { inputs, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], outputs: &var after }, &var ledger) => Option.none
+    early !mode.exact(&before, &after) => Option.none
+    Option.some(Seal { bytes, word: mode.digest(&after) })
+}
+
+fn normalize(shape: layer.Shape, weights: &var [f32]) {
+    const local = shape
+    const columns = shape.columns
+    for level in 0..shape.depth {
+        const start = level * local.stride() + columns + shape.rows * 2
+        for index in 0..(columns * columns) {
+            early index / columns == index % columns => continue
+            weights[start + index] = weights[start + index] / columns.as<f32>()
+        }
+    }
+}
+
+fn build(host: &engine.Engine, paths: corpus.Paths, full: bool) -> Option<bool> {
+    const shape = layer.Shape { depth: pick(full, 16, 8), rows: 32, columns: pick(full, 256, 64), floor: 0.00001, tube: 0.02, gain: 0.5 }
+    const total = shape.rows * shape.columns
+    const size = shape.depth * shape.stride()
+    const count = shape.depth * shape.columns
+    const data = corpus.decode(corpus.Grid { limit: mode.limit, columns: shape.columns, rows: shape.rows * 2 }, paths)?
+    let weights = List.filled(size, zero)
+    let entries = mode.tree(count)
+    let sites = mode.marks(count)
+    early !infer.seed(shape, infer.Store { weights: &var weights, entries: &var entries[entries.all()], sites: &var sites[sites.all()] }) => Option.none
+    let ledger = budget.create(2000000000)
+    early !ledger.charge(size) => Option.none
+    normalize(shape, &var weights)
+    const limit = shape.depth * (total * 8 + shape.rows * 4)
+    const session = infer.Session { host, shape, plan: train.Plan { steps: 48, rate: 0.03, clip: 0.5, active: true }, limit }
+    const result = infer.fit(&session, infer.Batch { inputs: &data.inputs, deltas: &data.deltas, targets: &data.targets }, infer.Store { weights: &var weights, entries: &var entries[entries.all()], sites: &var sites[sites.all()] }, &var ledger)?
+    early !result.status.clean || result.limits.active != 0 => Option.none
+    let records = mode.table(count)
+    early !format.capture(shape, &entries[entries.all()], &sites[sites.all()], &var records[records.all()]) => Option.none
+    const model = format.Model { shape, weights: &weights, deltas: &data.deltas[..total], entries: &entries[entries.all()], records: &records[records.all()] }
+    const seal = save(&session, paths.archive, model, &data)?
+    early full && !mode.put("scale mode=full") => Option.none
+    early !full && !mode.put("scale mode=micro") => Option.none
+    early !mode.label(" accelerated=", pick(host.accelerated(), 1, 0)) => Option.none
+    early !mode.label(" weights=", size + count) || !mode.label(" bytes=", seal.bytes) => Option.none
+    early !mode.label(" high=", result.limits.high) || !mode.label(" active=", result.limits.active) => Option.none
+    early !mode.label(" shifts=", result.status.shifts) => Option.none
+    Option.some(mode.badge(" seal=", seal.word) && mode.put(" drift=0\n"))
+}
+
+pub fn scale(name: &[u8], paths: corpus.Paths) -> i64 {
+    early name != "full" && name != "micro" => 2
+    const host = engine.open(2)
+    const result = build(&host, paths, name == "full")
+    const closed = engine.close(host)
+    early !closed => 1
+    mode.ready(result)
+}
+
+fn chart(model: format.Model, blind: &[f32], trap: &[f32], page: &var [u8]) -> Option<bool> {
+    const columns = model.shape.columns
+    let flags = Pool.new<bool>()
+    for index in 0..columns {
+        const flag: Id<bool> = flags <- false
+        early flag.index() != index => Option.none
+    }
+    let truth = &var flags[flags.all()]
+    for index in 0..(model.shape.rows * columns) {
+        const delta = trap[index] - blind[index]
+        early delta.abs() <= 4.0 => continue
+        truth[index % columns] = true
+    }
+    let source = model
+    const lens = map.Lens { model: source, truth: &truth[..columns] }
+    const length = lens.render(page)?
+    Option.some(mode.write(&page[..length]))
+}
+
+fn compare(model: format.Model, suite: trial.Suite, page: &var [u8]) -> Option<usize> {
+    const host = engine.open(2)
+    const result = trial.compare(&host, model, train.Plan { steps: 48, rate: 0.02, clip: 0.5, active: false }, suite)
+    const closed = engine.close(host)
+    early !closed => Option.none
+    const outcome = result?
+    trial.render(model.shape, outcome, page)
+}
+
+fn load(paths: Set, bench: bool) -> Option<bool> {
+    let raw = List.filled(mode.limit, blank)
+    const used = file.load(paths.blind.archive, &var raw)?
+    const shape = format.header(&raw[..used])?
+    early shape.rows != 32 || shape.columns < 14 => Option.none
+    const count = shape.depth * shape.columns
+    let weights = List.filled(shape.depth * shape.stride(), zero)
+    let deltas = List.filled(shape.rows * shape.columns, zero)
+    let entries = mode.tree(count)
+    let records = mode.table(count)
+    let ledger = budget.create(256000000)
+    const loaded = format.unpack(&raw[..used], format.Target { weights: &var weights, deltas: &var deltas, entries: &var entries[entries.all()], records: &var records[records.all()] }, &var ledger)?
+    const model = format.Model { shape: loaded, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], records: &records[records.all()] }
+    const grid = corpus.Grid { limit: mode.limit, columns: shape.columns, rows: shape.rows }
+    const blind = corpus.decode(grid, paths.blind)?
+    const trap = corpus.decode(grid, paths.trap)?
+    let page = List.filled(262144, blank)
+    early !bench => chart(model, &blind.inputs, &trap.inputs, &var page)
+    const data = corpus.decode(corpus.Grid { rows: shape.rows * 2, ..grid }, paths.train)?
+    let first = trial.Split { inputs: &data.inputs, deltas: &data.deltas, targets: &data.targets, labels: &data.labels }
+    let second = trial.Split { inputs: &blind.inputs, deltas: &blind.deltas, targets: &blind.targets, labels: &blind.labels }
+    let last = trial.Split { inputs: &trap.inputs, deltas: &trap.deltas, targets: &trap.targets, labels: &trap.labels }
+    const suite = trial.Suite { train: first, blind: second, trap: last }
+    const length = compare(model, suite, &var page)?
+    Option.some(mode.write(&page[..length]))
+}
+
+pub fn run(paths: Set, bench: bool) -> i64 {
+    mode.ready(load(paths, bench))
+}

@@ -69,10 +69,10 @@ pub fn split(model: format.Model) -> Option<Split> {
     Option.some(result)
 }
 
-view Page {
-    data: &var [u8]
-    cursor: usize
-    failed: bool
+pub view Page {
+    pub data: &var [u8]
+    pub cursor: usize
+    pub failed: bool
 }
 
 Page : Self {
@@ -84,7 +84,7 @@ Page : Self {
         self.data[self.cursor] = value
         self.cursor = self.cursor + 1
     }
-    fn put(self: &var Self, text: Text) {
+    pub fn put(self: &var Self, text: Text) {
         let bytes: [u8; width] = [blank; width]
         const size = text.write(&var bytes, 0)
         early self.failed || size == width => self.fail()
@@ -94,7 +94,7 @@ Page : Self {
         }
         self.cursor = self.cursor + size
     }
-    fn number(self: &var Self, value: u64) {
+    pub fn number(self: &var Self, value: u64) {
         early value == 0 => self.byte(0x30)
         let digits: [u8; 24] = [blank; 24]
         let count: usize = 0
@@ -139,7 +139,7 @@ Page : Self {
         }
         self.put(".00")
     }
-    fn fixed(self: &var Self, value: f32) {
+    pub fn fixed(self: &var Self, value: f32) {
         const edge: f32 = 8388608.0
         early value >= edge => self.large(value)
         const total = (value.as<f64>() * 100.0 + 0.5).as<u64>()
@@ -217,6 +217,28 @@ Page : Self {
         self.fixed(record.ratio)
         self.status(record.frozen, entry.grade)
     }
+    fn rows(self: &var Self, model: format.Model, sites: usize) {
+        for index in 0..sites {
+            self.row(model, index)
+        }
+    }
+    pub fn highlights(self: &var Self, model: format.Model, sites: usize, tagged: bool) {
+        early model.shape.columns == 0 || sites > model.entries.len() || sites > model.records.len() => self.fail()
+        early !tagged && sites <= 256 => self.rows(model, sites)
+        const limit: usize = pick(tagged, 48, 96)
+        let shown: usize = 0
+        for index in 0..sites {
+            early shown >= limit || self.failed => break
+            const entry = model.entries[index]
+            const record = model.records[index]
+            const calm = record.peak <= 1 && entry.depth <= 1
+            early calm && entry.grade == 0 && record.scale <= 1.01 => continue
+            self.put(pick(tagged, "SITE ", ""))
+            self.row(model, index)
+            shown += 1
+        }
+        early !tagged && shown == 0 => self.rows(model, 32)
+    }
 }
 
 pub fn render(model: format.Model, target: &var [u8]) -> Option<usize> {
@@ -225,9 +247,7 @@ pub fn render(model: format.Model, target: &var [u8]) -> Option<usize> {
     let page = Page { data: target, cursor: 0, failed: false }
     page.header(model, overview)
     page.summary(overview, counts)
-    for index in 0..overview.sites {
-        page.row(model, index)
-    }
+    page.highlights(model, overview.sites, false)
     early page.failed => Option.none
     Option.some(page.cursor)
 }

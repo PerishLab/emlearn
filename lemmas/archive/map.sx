@@ -1,0 +1,168 @@
+import archive.{format, report}
+
+pub view Lens {
+    pub model: format.Model
+    pub truth: &[bool]
+}
+
+pub struct Trace {
+    pub collapsed: usize
+    pub remain: usize
+    pub calm: usize
+    pub chat: usize
+    pub peak: f32
+    pub ratio: f32
+}
+
+Trace : Copy {}
+
+pub struct Alignment {
+    pub truth: usize
+    pub flagged: usize
+    pub hits: usize
+    pub recall: f32
+    pub precision: f32
+    pub lift: f32
+}
+
+Alignment : Copy {}
+
+fn count(value: bool) -> usize {
+    pick(value, 1, 0)
+}
+
+fn share(hits: usize, total: usize) -> f32 {
+    early total == 0 => 0.0
+    hits.as<f32>() / total.as<f32>()
+}
+
+fn header(page: &var report.Page, model: format.Model, trace: Trace) {
+    page.put("XRAY v1 shape ")
+    page.number(model.shape.depth.as<u64>())
+    page.put("x")
+    page.number(model.shape.rows.as<u64>())
+    page.put("x")
+    page.number(model.shape.columns.as<u64>())
+    page.put(" sites ")
+    page.number((model.shape.depth * model.shape.columns).as<u64>())
+    page.put(" collapsed ")
+    page.number(trace.collapsed.as<u64>())
+    page.put(" remain ")
+    page.number(trace.remain.as<u64>())
+    page.put(" calm ")
+    page.number(trace.calm.as<u64>())
+    page.put(" chat ")
+    page.number(trace.chat.as<u64>())
+    page.put(" scale ")
+    page.fixed(trace.peak)
+    page.put(" ratio ")
+    page.fixed(trace.ratio)
+    page.put("\n")
+}
+
+fn summary(page: &var report.Page, result: Alignment) {
+    page.put("ALIGN truth ")
+    page.number(result.truth.as<u64>())
+    page.put(" flagged ")
+    page.number(result.flagged.as<u64>())
+    page.put(" hits ")
+    page.number(result.hits.as<u64>())
+    page.put(" precision ")
+    page.fixed(result.precision)
+    page.put(" recall ")
+    page.fixed(result.recall)
+    page.put(" lift ")
+    page.fixed(result.lift)
+    page.put("\n")
+}
+
+fn layer(page: &var report.Page, model: format.Model, level: usize) {
+    let collapsed: usize = 0
+    let remain: usize = 0
+    let totals: [usize; 3] = [0; 3]
+    for column in 0..model.shape.columns {
+        const index = level * model.shape.columns + column
+        const depth = model.entries[index].depth
+        const record = model.records[index]
+        collapsed += count(record.peak > depth)
+        remain += count(depth >= 2)
+        totals[record.channel] += depth
+    }
+    page.put("L")
+    page.number(level.as<u64>())
+    page.put(" collapsed ")
+    page.number(collapsed.as<u64>())
+    page.put(" remain ")
+    page.number(remain.as<u64>())
+    page.put(" audio ")
+    page.number(totals[0].as<u64>())
+    page.put(" image ")
+    page.number(totals[1].as<u64>())
+    page.put(" symbol ")
+    page.number(totals[2].as<u64>())
+    page.put("\n")
+}
+
+Lens : Self {
+    pub fn trace(self: &Self) -> Option<Trace> {
+        const source = &self.model
+        const sites = source.sites()?
+        let result = Trace { collapsed: 0, remain: 0, calm: 0, chat: 0, peak: 1.0, ratio: 1.0 }
+        for index in 0..sites {
+            const entry = self.model.entries[index]
+            const record = self.model.records[index]
+            result.collapsed += count(record.peak > entry.depth)
+            result.remain += count(entry.depth >= 2)
+            result.calm += count(record.peak == 1 && entry.depth == 1)
+            result.chat += count(!record.frozen && entry.grade > 0)
+            result.peak = pick(record.scale > result.peak, record.scale, result.peak)
+            result.ratio = pick(record.ratio > result.ratio, record.ratio, result.ratio)
+        }
+        Option.some(result)
+    }
+    fn flag(self: &Self, column: usize, remain: usize) -> bool {
+        for level in 0..self.model.shape.depth {
+            const index = level * self.model.shape.columns + column
+            early self.model.entries[index].depth >= 2 => true
+            early remain == 0 && self.model.records[index].peak > 1 => true
+        }
+        false
+    }
+    fn project(self: &Self, remain: usize) -> Option<Alignment> {
+        const columns = self.model.shape.columns
+        early self.truth.len() < columns => Option.none
+        let truth: usize = 0
+        let flagged: usize = 0
+        let hits: usize = 0
+        for column in 0..columns {
+            const active = self.flag(column, remain)
+            truth += count(self.truth[column])
+            flagged += count(active)
+            hits += count(active && self.truth[column])
+        }
+        const precision = share(hits, flagged)
+        const recall = share(hits, truth)
+        const base = share(truth, columns)
+        const lift = precision / pick(base > 0.0001, base, 0.0001)
+        Option.some(Alignment { truth, flagged, hits, recall, precision, lift })
+    }
+    pub fn align(self: &Self) -> Option<Alignment> {
+        const result = self.trace()?
+        self.project(result.remain)
+    }
+    pub fn render(self: &Self, target: &var [u8]) -> Option<usize> {
+        const trace = self.trace()?
+        const alignment = self.project(trace.remain)?
+        let page = report.Page { data: target, cursor: 0, failed: false }
+        header(&var page, self.model, trace)
+        summary(&var page, alignment)
+        for level in 0..self.model.shape.depth {
+            early page.failed => Option.none
+            layer(&var page, self.model, level)
+        }
+        const sites = self.model.shape.depth * self.model.shape.columns
+        page.highlights(self.model, sites, true)
+        early page.failed => Option.none
+        Option.some(page.cursor)
+    }
+}

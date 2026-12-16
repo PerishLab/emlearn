@@ -177,7 +177,6 @@ Site : Self {
         early self.hits < 2 => false
         entry.grade = 2
         entry.depth = 3
-        entry.extra = entry.left
         self.scale = maximum(error, 1.0)
         self.hits = 0
         self.turns += 1
@@ -269,4 +268,28 @@ pub fn step(rules: Policy, state: State, ledger: &var budget.Budget) -> Option<S
     const level = score(rules, state.entries, state.loss)
     early !pair.bounded(level) => Option.none
     Option.some(Summary { level, ratio, counts })
+}
+
+pub fn couple(entries: &var [pocket.Entry], errors: &[f32], columns: usize, limit: f32) -> usize {
+    early columns < 3 || limit <= 0.0 || !pair.bounded(limit) => 0
+    early errors.len() < columns => 0
+    for column in 0..columns {
+        early !pair.bounded(errors[column]) => 0
+    }
+    let changed: usize = 0
+    for index in 0..entries.len() {
+        let item = entries[index]
+        early item.depth > 1 => continue
+        const column = index % columns
+        const first = errors[column].abs()
+        const before = errors[(column + columns - 1) % columns].abs()
+        const after = errors[(column + 1) % columns].abs()
+        early first <= limit || (before <= limit * 0.5 && after <= limit * 0.5) => continue
+        const candidate = (column + 2) % columns
+        const partner: usize = pick(candidate % 26 == column % 26, (column + 1) % columns, candidate)
+        item.extra = partner
+        entries[index] = item
+        changed += 1
+    }
+    changed
 }
