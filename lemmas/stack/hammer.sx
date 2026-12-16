@@ -1,5 +1,6 @@
 import emlearn.form
 import kernel.budget
+import stack.route
 import tensor.{pair, pocket}
 
 pub struct Policy {
@@ -69,14 +70,10 @@ pub fn policy(tube: f32) -> Policy {
     Policy { promote: 6.0, limit: 1.5, cost: 0.02, tax: 0.05, window: 2, tube: floor }
 }
 
-fn leaf(column: usize) -> u8 {
-    (0x61 + column % 26).as<u8>()
-}
-
 fn parse(entry: pocket.Entry, nodes: &var [form.Node]) -> Option<form.Expression> {
-    const left = leaf(entry.left)
-    const right = leaf(entry.right)
-    const extra = leaf(entry.extra)
+    const left: u8 = 0x61
+    const right: u8 = pick(entry.right == entry.left, left, 0x62)
+    const extra: u8 = pick(entry.extra == entry.left, left, pick(entry.extra == entry.right, right, 0x63))
     const root: u8 = 0x45
     const open: u8 = 0x28
     const comma: u8 = 0x2c
@@ -208,6 +205,10 @@ Site : Self {
             }
         }
     }
+    fn reset(self: &var Self, rules: Policy, entry: &var pocket.Entry, error: f32) -> bool {
+        entry.extra = entry.left
+        self.reduce(rules, entry, error)
+    }
     fn advance(self: &var Self, rules: Policy, entry: &var pocket.Entry, error: f32) -> bool {
         early self.frozen => self.guard(rules, error)
         const rewrite = self.prepare(rules, entry, error)
@@ -225,6 +226,22 @@ Site : Self {
     }
 }
 
+State : Self {
+    fn stale(self: &Self, index: usize, columns: usize, gate: f32) -> bool {
+        const entry = self.entries[index]
+        early entry.depth != 3 || self.sites[index].frozen => false
+        early self.errors[index].abs() <= gate => false
+        early entry.extra == entry.left => entry.grade == 0
+        const start = index - index % columns
+        self.errors[start + entry.extra].abs() <= gate
+    }
+    fn value(self: &Self, index: usize, gate: f32) -> f32 {
+        const error = self.errors[index].abs()
+        early self.entries[index].grade == 0 && error <= gate => 0.0
+        error
+    }
+}
+
 fn reserve(ledger: &var budget.Budget, prior: usize, changes: usize) -> bool {
     early prior > 0 && !ledger.tax(prior * 4) => false
     for index in 0..changes {
@@ -239,16 +256,25 @@ pub fn step(rules: Policy, state: State, ledger: &var budget.Budget) -> Option<S
     early total == 0 || !pair.bounded(state.loss) => Option.none
     early state.sites.len() < total || state.errors.len() < total => Option.none
     early !ledger.charge(total) => Option.none
+    const columns = route.width(state.entries)
+    const layers = total / columns
+    let gates = List.filled(layers, rules.promote)
+    for level in 0..layers {
+        const start = level * columns
+        gates[level] = route.gate(&state.errors[start..(start + columns)], rules.promote)?
+    }
     let prior: usize = 0
     let changes: usize = 0
+    const source = &state
     for index in 0..total {
         let entry = state.entries[index]
         let mark = state.sites[index]
-        const error = state.errors[index].abs()
-        early !valid(entry) || !pair.bounded(error) => Option.none
+        early !valid(entry) || entry.extra >= columns => Option.none
+        const gate = gates[index / columns]
+        const error = source.value(index, gate)
         early !pair.bounded(mark.scale) || !pair.bounded(mark.ratio) => Option.none
         prior += count(entry.grade > 0)
-        changes += count(mark.prepare(rules, &var entry, error))
+        changes += count(source.stale(index, columns, gate) || mark.prepare(rules, &var entry, error))
     }
     early !reserve(ledger, prior, changes) => Option.none
     let counts = Counts { active: 0, total, nodes: 0, shifts: 0, faults: 0, rewrites: changes }
@@ -257,7 +283,10 @@ pub fn step(rules: Policy, state: State, ledger: &var budget.Budget) -> Option<S
         let entry = state.entries[index]
         let mark = state.sites[index]
         const frozen = mark.frozen
-        early !mark.advance(rules, &var entry, state.errors[index].abs()) => Option.none
+        const gate = gates[index / columns]
+        const error = source.value(index, gate)
+        early source.stale(index, columns, gate) && !mark.reset(rules, &var entry, state.errors[index].abs()) => Option.none
+        early !mark.advance(rules, &var entry, error) => Option.none
         counts.shifts += count(frozen && !mark.frozen)
         counts.active += count(entry.grade > 0)
         counts.nodes += entry.depth
@@ -271,25 +300,12 @@ pub fn step(rules: Policy, state: State, ledger: &var budget.Budget) -> Option<S
 }
 
 pub fn couple(entries: &var [pocket.Entry], errors: &[f32], columns: usize, limit: f32) -> usize {
-    early columns < 3 || limit <= 0.0 || !pair.bounded(limit) => 0
-    early errors.len() < columns => 0
-    for column in 0..columns {
-        early !pair.bounded(errors[column]) => 0
+    early columns < 2 || errors.len() < columns => 0
+    const matrix = route.Matrix { errors: &errors[..columns], columns, limit }
+    const slots = route.quota(columns)
+    let ledger = budget.create(entries.len() + columns + slots * slots)
+    switch route.discover(entries, matrix, &var ledger) {
+        Option.some(changed) => changed
+        Option.none => 0
     }
-    let changed: usize = 0
-    for index in 0..entries.len() {
-        let item = entries[index]
-        early item.depth > 1 => continue
-        const column = index % columns
-        const first = errors[column].abs()
-        const before = errors[(column + columns - 1) % columns].abs()
-        const after = errors[(column + 1) % columns].abs()
-        early first <= limit || (before <= limit * 0.5 && after <= limit * 0.5) => continue
-        const candidate = (column + 2) % columns
-        const partner: usize = pick(candidate % 26 == column % 26, (column + 1) % columns, candidate)
-        item.extra = partner
-        entries[index] = item
-        changed += 1
-    }
-    changed
 }
