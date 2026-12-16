@@ -162,8 +162,12 @@ pub fn fit(session: &Session, batch: Batch, space: Store, ledger: &var budget.Bu
     early size + count > capacity || capacity / shape.depth < total * 6 + shape.rows => Option.none
     early space.sites.len() < count || session.limit / shape.depth < total * 6 + shape.rows => Option.none
     early ledger.remaining() < size || !bounded(space.weights, size) => Option.none
-    early !bounded(batch.inputs, total) || !bounded(batch.targets, total) => Option.none
-    for index in 0..total {
+    const batches = batch.inputs.len() / total
+    const length = batches * total
+    early batches == 0 || batch.deltas.len() < length => Option.none
+    early !ledger.charge(length - total) => Option.none
+    early !bounded(batch.inputs, length) || !bounded(batch.targets, length) => Option.none
+    for index in 0..length {
         early !pair.bounded(batch.deltas[index]) || batch.deltas[index] <= zero => Option.none
     }
     let pool = Pool.new<pair.Carry>()
@@ -191,11 +195,14 @@ pub fn fit(session: &Session, batch: Batch, space: Store, ledger: &var budget.Bu
     let errors = List.filled(count, zero)
     for step in 0..plan.steps {
         const before = ledger.used
-        early !machine.forward(layer.Pass { inputs: batch.inputs, weights: space.weights, deltas: batch.deltas, entries: space.entries, outputs: &var outputs }, &var arena, ledger) => Option.none
-        early !measure(&outputs, batch.targets, &var seeds, &var scores) => Option.none
+        const offset = (step % batches) * total
+        const end = offset + total
+        const deltas = &batch.deltas[offset..end]
+        early !machine.forward(layer.Pass { inputs: &batch.inputs[offset..end], weights: space.weights, deltas, entries: space.entries, outputs: &var outputs }, &var arena, ledger) => Option.none
+        early !measure(&outputs, &batch.targets[offset..end], &var seeds, &var scores) => Option.none
         scores.initial = pick(step == 0, scores.loss, scores.initial)
         early !ledger.charge(shape.depth * (total * 2 + shape.columns * shape.columns)) => Option.none
-        early !machine.backward(layer.Model { weights: space.weights, deltas: batch.deltas, entries: space.entries }, &arena, layer.Reverse { seeds: &seeds, inputs: &var down, main: &var slopes[..size], steps: &var steps, extra: &var slopes[size..] }) => Option.none
+        early !machine.backward(layer.Model { weights: space.weights, deltas, entries: space.entries }, &arena, layer.Reverse { seeds: &seeds, inputs: &var down, main: &var slopes[..size], steps: &var steps, extra: &var slopes[size..] }) => Option.none
         arena.reset()
         limits.peak = arena.status().peak
         early arena.status().used != 0 || limits.peak > session.limit => Option.none
@@ -208,19 +215,23 @@ pub fn fit(session: &Session, batch: Batch, space: Store, ledger: &var budget.Bu
         early !plan.active => continue
         const busy = limits.active > 0
         const base: f32 = pick(scores.initial > zero, scores.initial, 1.0)
-        const factor: f32 = pick(step >= plan.steps / 2 && scores.initial > zero, scores.loss / base, 1.0)
+        const search = step < plan.steps / 2
+        const frozen = step >= (plan.steps / 4) * 3 + (plan.steps % 4) * 3 / 4
+        const factor: f32 = pick(frozen, 0.05, pick(search || scores.initial <= zero, 1.0, scores.loss / base))
         spread(shape.columns, &var errors, &seeds, factor)
+        early search && hammer.couple(&var space.entries[..count], &errors[..shape.columns], shape.columns, rules.promote) > count => Option.none
         const result = hammer.step(rules, hammer.State { entries: &var space.entries[..count], sites: space.sites, errors: &errors, loss: scores.loss }, ledger)?
         limits.active = result.counts.active
         limits.high = pick(limits.active > limits.high, limits.active, limits.high)
         scores.level = result.level
         scores.ratio = pick(result.ratio > scores.ratio, result.ratio, scores.ratio)
-        status.shifts += result.counts.shifts
+        status.shifts += pick(frozen, result.counts.shifts, 0)
         status.faults += result.counts.faults
         early !adjust(plan, Store { weights: &var space.weights[..size], entries: space.entries, sites: space.sites }, carry, &slopes) => Option.none
         limits.cost = ledger.used - before
         limits.early = pick((busy || limits.active > 0) && limits.cost > limits.early, limits.cost, limits.early)
     }
+    status.clean = status.shifts == 0 && status.faults == 0 && limits.active == 0
     Option.some(train.Report { scores, limits, status })
 }
 

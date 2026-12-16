@@ -12,13 +12,13 @@ Emlearn 拥有分层隔离的三层纯 Simplex 工作区：
 
 - 第零层（`lemmas/emlearn/`）拥有实数 EML 原式、符号消解及定义条件的零浮点代数表示，核心对象为有序节点、原式根、结果根和正性要求。
 - 第一层（`lemmas/kernel/`、`lemmas/evolve/`）拥有确定性线性预算（`Budget`）、有界标量与 4×4 分块 Cholesky 代数（`kernel`），以及三通道 2×2 阻尼谐振异步汇流、4×4 耦合变量投影逆伴随、双命中护盾与正锥迟滞冻结演化（`evolve`）。
-- 第二层（`lemmas/tensor/`、`lemmas/stack/`、`lemmas/stream/`、`lemmas/archive/`、`lemmas/device/`）拥有零权能 `Carry` 软双精度、正锥光滑拼接稀疏 EML 口袋树、四大融合算子与纯 `.sx` PTX / Metal MSL 生成器（`tensor`），基于 `Pool<T>` 容量硬顶的有界反向磁带、多层残差伴随、第零层符号重整化锤与双尺度优化器（`stack`），零权能 WAV PCM / PGM·PPM / 严格 UTF-8 流式解码与异步收缩批次对齐（`stream`），零权能 `EMLC v1` 固化编解码、零磁带纯推理与异常值 X 光报告（`archive`），并由 `device` 仅经原生 `gpu` 与 `thread` 权能承接三端同语义前向、伴随、训练与零磁带加速推理。
-- 边缘应用端（`apps/emlearn/`）唯一持有宿主 CLI 与分块文件读写（`fs`），驱动符号消解及多模态流式 `train`、`infer`、`inspect` 三态分离。
+- 第二层（`lemmas/tensor/`、`lemmas/stack/`、`lemmas/stream/`、`lemmas/archive/`、`lemmas/device/`、`lemmas/bench/`）拥有零权能 `Carry` 软双精度、正锥光滑拼接稀疏 EML 口袋树、四大融合算子与纯 `.sx` PTX / Metal MSL 生成器（`tensor`），基于 `Pool<T>` 容量硬顶的有界反向磁带、多层残差伴随、跨模态极值耦合与第零层符号重整化锤（`stack`），零权能 WAV PCM / PGM·PPM / 严格 UTF-8 流式解码与异步收缩批次对齐（`stream`），零权能 `EMLC v1` 固化编解码、零磁带纯推理与异常值 X 光显影对齐报告（`archive`），由 `device` 仅经原生 `gpu` 与 `thread` 权能承接三端同语义多批次训练与零磁带加速推理，并由零权能 `bench` 提供同参数量 `LinearSSM`、`GRU`、`Micro-Transformer` 与同预算四模型盲测对决。
+- 边缘应用端（`apps/emlearn/`）唯一持有宿主 CLI 与分块文件读写（`fs`），驱动符号消解及多模态流式 `train`、`scale`、`infer`、`inspect`、`map`、`bench` 分离运行。
 
 ## Invariants
 
 - 第零层零浮点与符号隔离：`lemmas/emlearn/` 零外部依赖、零 `f32`/`f64` 记号。每个 E 的右操作数严格为正；仅已知为正的 1 或指数免记自身正性条件；内层要求不得因外层化简而删除，正性冲突显式标记空域；相同子项共享编号且条件按并集合并；解析失败返回 `Option.none`；禁用浮点采样替代等价证明。
-- 正交无环依赖拓扑：`emlearn` 与 `kernel` 独立无依赖，`evolve` 依赖 `kernel`，`tensor` 依赖 `kernel`（零权能），`stream` 依赖 `kernel`、`tensor`（零权能），`stack` 依赖 `emlearn`、`kernel`、`tensor`（零权能），`archive` 依赖 `emlearn`、`kernel`、`tensor`、`stack`（零权能），`device` 依赖 `kernel`、`tensor`、`stack` 并最小化声明 `gpu`、`thread`；`fs` 仅驻留于 `apps/emlearn/`；禁止反向或环状耦合。
+- 正交无环依赖拓扑：`emlearn` 与 `kernel` 独立无依赖，`evolve` 依赖 `kernel`，`tensor` 依赖 `kernel`（零权能），`stream` 依赖 `kernel`、`tensor`（零权能），`stack` 依赖 `emlearn`、`kernel`、`tensor`（零权能），`archive` 依赖 `emlearn`、`kernel`、`tensor`、`stack`（零权能），`device` 依赖 `kernel`、`tensor`、`stack` 并最小化声明 `gpu`、`thread`，`bench` 依赖 `kernel`、`tensor`、`stack`、`archive`、`device`（自身零权能声明）；`fs` 仅驻留于 `apps/emlearn/`；禁止反向或环状耦合。
 - 预算、正性管、有界磁带、固化完整性与三端同语义律：数值、流式摄取、微分、固化编解码与设备调度显式扣减 `&var Budget`，预算耗尽、越界、畸形媒体/UTF-8 字节或非有限值立即闭锁拒绝（`Option.none`）；`EMLC v1` 携带 64 位校验封印，任意单比特篡改、截断或冗余尾字节立即拒绝且零部分写回。训练态磁带基于 `Pool<T>` 容量硬顶游标复用；纯推理态（`archive.infer`、`device.infer.forward`）与检视态（`archive.report`）完全剥离 `tape.Arena` 分配，毕业口袋走低精度快速旁路，固化前后同后端纯推零位漂移（`0` ULP）且跨三端 `.emlc` 档案双向直读兼容。受保护 EML 基元维持 `>= tube > 0` 与光滑对数拼接；罕见极值经双命中升维、第零层符号消解重整化放缩与单调迟滞降档毕业；2×2 阻尼谐振传输严格范数收缩。
 - 纯 Simplex、零逆向与单字命名：工作区只使用 Simplex，`lemmas/` 下零 `Host`、零 `fs`、零 FFI、零第三方算子或媒体库且严禁二进制逆向；遵循 No Magic、原子单字命名与结构配额，禁用浮点复合赋值。
 
@@ -28,17 +28,17 @@ Emlearn 拥有分层隔离的三层纯 Simplex 工作区：
 
 ## Authorities
 
-- 第零层符号契约由 `lemmas/emlearn/form.sx` 定义，CLI 与分块文件读写由 `apps/emlearn/{main,mode,file,pure}.sx` 消费。
+- 第零层符号契约由 `lemmas/emlearn/form.sx` 定义，CLI 与分块文件读写由 `apps/emlearn/{main,mode,file,pure,corpus,bench}.sx` 消费。
 - 第一层契约由 `lemmas/kernel/{budget,scalar,wave,tile}.sx` 与 `lemmas/evolve/{flow,frame,pool,evolve}.sx` 定义。
-- 第二层契约由 `lemmas/tensor/{pair,pocket,matrix,driver,metal}.sx`、`lemmas/stack/{tape,layer,hammer,train}.sx`、`lemmas/stream/{audio,image,symbol,batch}.sx`、`lemmas/archive/{format,infer,report}.sx` 与 `lemmas/device/{worker,engine,runner,infer}.sx` 定义。
-- 工作区与最小权能由两级 `simplex.toml` 声明；布局与发布 Lemma 清单（`["emlearn", "kernel", "evolve", "tensor", "stack", "device", "stream", "archive"]`）见 `plumb.toml`。
+- 第二层契约由 `lemmas/tensor/{pair,pocket,matrix,driver,metal}.sx`、`lemmas/stack/{tape,layer,hammer,train}.sx`、`lemmas/stream/{audio,image,symbol,batch}.sx`、`lemmas/archive/{format,infer,report,map}.sx`、`lemmas/device/{worker,engine,runner,infer}.sx` 与 `lemmas/bench/{linear,gate,focus,trial}.sx` 定义。
+- 工作区与最小权能由两级 `simplex.toml` 声明；布局与发布 Lemma 清单（`["emlearn", "kernel", "evolve", "tensor", "stack", "device", "stream", "archive", "bench"]`）见 `plumb.toml`。
 - 组织登记归 PerishLab/.github。产品决策、章程演进、进度和验收归 PerishLab/emlearn 原生 Issue。
 
 ## Verification
 
-执行 `simplex format --check`、`simplex build --verify`、`simplex specs <目录>` 与 `simplex entropy --json`。规格覆盖第零层原式重建、受保护抵消、正性保留、空域冲突与零浮点链接，第一层预算记账、耦合逆伴随有限差分（`< 1e-8`）、谐振收缩与迟滞冻结，以及第二层 `Carry` 防吞没、正锥光滑拼接、四算子对齐、多层有界磁带零泄漏、极值符号重整化降档毕业、WAV PCM / PGM·PPM / 严格 UTF-8 摄取与畸形闭锁拒绝、`EMLC v1` 往返 `0` ULP 纯推一致性与单比特篡改拒绝、异常值 X 光报告及三端（Windows PTX、macOS Metal、Linux 多线程 SIMD）真机对齐与 `.emlc` 双向互读。交付前执行 `ectropy`、`plumb doctor` 与受管 Guard。
+执行 `simplex format --check`、`simplex build --verify`、`simplex specs <目录>` 与 `simplex entropy --json`。规格覆盖第零层原式重建、受保护抵消、正性保留、空域冲突与零浮点链接，第一层预算记账、耦合逆伴随有限差分（`< 1e-8`）、谐振收缩与迟滞冻结，以及第二层 `Carry` 防吞没、正锥光滑拼接、四算子对齐、多层有界磁带零泄漏、单模态极值符号重整化回落（`3->1`）与跨模态突变残留大树（`3->3`）迟滞冻结（`chat=0`）、WAV PCM / PGM·PPM / 严格 UTF-8 摄取与畸形闭锁拒绝、`EMLC v1` 百万参数级往返 `0` ULP 纯推一致性与单比特篡改拒绝、异常值 X 光显影对齐度（`archive.map`）、同预算四模型盲测对照（`bench.trial`）及三端（Windows PTX、macOS Metal、Linux 多线程 SIMD）真机对齐与 `.emlc` 双向互读。交付前执行 `ectropy`、`plumb doctor` 与受管 Guard。
 
 ## Exit
 
-- 孵化引理拆分（Split）判据：`lemmas/{tensor,stack,stream,archive,device}` 当前作为内部引理孵化；当出现不少于两个外部封域消费方，且 `Carry`、有界磁带、四算子 ABI、纯 `.sx` PTX/MSL 代码生成及通用流式/存盘契约跨连续稳定版本收敛且无专属符号耦合时，拆分为独立封域并改为经 Wharf 版本依赖消费。
+- 孵化引理拆分（Split）判据：`lemmas/{tensor,stack,stream,archive,device,bench}` 当前作为内部引理孵化；当出现不少于两个外部封域消费方，且 `Carry`、有界磁带、四算子 ABI、纯 `.sx` PTX/MSL 代码生成及通用流式/存盘/评测契约跨连续稳定版本收敛且无专属符号耦合时，拆分为独立封域并改为经 Wharf 版本依赖消费。
 - 合并或退役判据：若其他封域以唯一公开接口完整承接实数 EML 符号代数与有界多模态演化契约且消费者完成回验，合并或退役；若未来需突破零宿主纯 Simplex 边界、引入第三方库或触及第零层零浮点隔离，须先单独审议章程。
