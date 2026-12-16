@@ -1,0 +1,229 @@
+import kernel.budget
+import tensor.pair
+
+pub const words: usize = 6
+
+pub struct Entry {
+    pub left: usize
+    pub right: usize
+    pub extra: usize
+    pub depth: usize
+    pub grade: usize
+    pub weight: f32
+}
+
+Entry : Copy {}
+
+pub struct Frame {
+    pub rows: usize
+    pub columns: usize
+    pub count: usize
+    pub tube: f32
+}
+
+Frame : Copy {}
+
+pub struct Node {
+    pub value: f32
+    pub left: f32
+    pub right: f32
+    pub extra: f32
+}
+
+Node : Copy {}
+
+pub struct Summary {
+    pub peak: f32
+    pub nodes: usize
+    pub promoted: usize
+}
+
+Summary : Copy {}
+
+pub struct Span {
+    pub start: usize
+    pub stop: usize
+}
+
+Span : Copy {}
+
+pub view Pack {
+    pub inputs: &[f32]
+    pub seeds: &[f32]
+    pub entries: &[Entry]
+    pub values: &var [f32]
+    pub slopes: &var [f32]
+}
+
+Entry : Self {
+    fn fits(self: &Self, columns: usize) -> bool {
+        early self.left >= columns || self.right >= columns => false
+        early self.extra >= columns => false
+        early self.depth < 1 || self.depth > 3 => false
+        pair.bounded(self.weight)
+    }
+    fn promote(self: &Self, value: f32) -> bool {
+        value.abs() > 20.0 || self.depth > 1 || self.grade > 0
+    }
+}
+
+Frame : Self {
+    pub fn valid(self: &Self, entries: &[Entry]) -> bool {
+        early self.rows == 0 || self.columns == 0 => false
+        early self.columns >= 16777216 || self.count == 0 => false
+        early entries.len() < self.count => false
+        early !pair.bounded(self.tube) => false
+        early self.tube <= 0.0 => false
+        for index in 0..self.count {
+            early !entries[index].fits(self.columns) => false
+        }
+        true
+    }
+    pub fn band(self: &Self, pack: Pack, span: Span) -> bool {
+        early !self.valid(pack.entries) => false
+        early span.stop > self.rows || span.start > span.stop => false
+        const size = self.rows * self.count
+        early pack.values.len() < size || pack.slopes.len() < size * 3 => false
+        early pack.inputs.len() < self.rows * self.columns => false
+        early pack.seeds.len() < size => false
+        for row in span.start..span.stop {
+            const start = row * self.columns
+            const inputs = &pack.inputs[start..(start + self.columns)]
+            early !bounded(inputs) => false
+            for index in 0..self.count {
+                const slot = row * self.count + index
+                early !pair.bounded(pack.seeds[slot]) => false
+                const node = step(pack.entries[index], inputs, pack.seeds[slot], self.tube)
+                pack.values[slot] = node.value
+                pack.slopes[slot * 3] = node.left
+                pack.slopes[slot * 3 + 1] = node.right
+                pack.slopes[slot * 3 + 2] = node.extra
+            }
+        }
+        true
+    }
+    pub fn run(self: &Self, pack: Pack, ledger: &var budget.Budget) -> bool {
+        early !ledger.charge(self.rows * self.count) => false
+        self.band(pack, Span { start: 0, stop: self.rows })
+    }
+    pub fn scatter(self: &Self, entries: &[Entry], slopes: &[f32], target: &var [f32]) -> bool {
+        early !self.valid(entries) => false
+        const size = self.rows * self.count * 3
+        early slopes.len() < size || target.len() < self.rows * self.columns => false
+        early !bounded(&slopes[..size]) => false
+        const zero: f32 = 0.0
+        let storage = List.filled(self.columns, zero)
+        early storage.len() != self.columns => false
+        for row in 0..self.rows {
+            const start = row * self.columns
+            const high = &var target[start..(start + self.columns)]
+            const low = &var storage[..self.columns]
+            for column in 0..self.columns {
+                high[column] = zero
+                low[column] = zero
+            }
+            for index in 0..self.count {
+                const base = (row * self.count + index) * 3
+                const entry = entries[index]
+                fold(high, low, entry.left, slopes[base])
+                fold(high, low, entry.right, slopes[base + 1])
+                early entry.depth < 2 => continue
+                fold(high, low, entry.extra, slopes[base + 2])
+            }
+            for column in 0..self.columns {
+                high[column] = high[column] + low[column]
+            }
+        }
+        true
+    }
+    pub fn inspect(self: &Self, entries: &[Entry], inputs: &[f32], values: &[f32]) -> Option<Summary> {
+        early !self.valid(entries) => Option.none
+        early inputs.len() < self.rows * self.columns || values.len() < self.rows * self.count => Option.none
+        early !bounded(&inputs[..(self.rows * self.columns)]) => Option.none
+        let result = Summary { peak: 0.0, nodes: 0, promoted: 0 }
+        for row in 0..self.rows {
+            for index in 0..self.count {
+                const entry = entries[index]
+                const size = values[row * self.count + index].abs()
+                early !pair.bounded(size) => Option.none
+                result.nodes = result.nodes + entry.depth
+                result.peak = maximum(result.peak, size)
+                early !entry.promote(inputs[row * self.columns + entry.left]) => continue
+                result.promoted = result.promoted + 1
+            }
+        }
+        Option.some(result)
+    }
+}
+
+fn fold(high: &var [f32], low: &var [f32], index: usize, delta: f32) {
+    const prior = pair.Carry { high: high[index], low: low[index] }
+    const total = prior.add(pair.lift(delta))
+    high[index] = total.high
+    low[index] = total.low
+}
+
+fn maximum(left: f32, right: f32) -> f32 {
+    early left > right => left
+    right
+}
+
+fn bounded(values: &[f32]) -> bool {
+    for index in 0..values.len() {
+        early !pair.bounded(values[index]) => false
+    }
+    true
+}
+
+pub fn encode(entries: &[Entry], count: usize, table: &var [f32]) -> bool {
+    early entries.len() < count || table.len() < count * words => false
+    for index in 0..count {
+        const base = index * words
+        table[base] = entries[index].left.as<f32>()
+        table[base + 1] = entries[index].right.as<f32>()
+        table[base + 2] = entries[index].extra.as<f32>()
+        table[base + 3] = entries[index].depth.as<f32>()
+        table[base + 4] = entries[index].grade.as<f32>()
+        table[base + 5] = entries[index].weight
+    }
+    true
+}
+
+pub fn step(entry: Entry, row: &[f32], seed: f32, tube: f32) -> Node {
+    const operands = pair.Operands { left: row[entry.left], right: row[entry.right] }
+    const sample = pair.operator(operands, tube)
+    const scaled = seed * entry.weight
+    early entry.depth == 1 => Node {
+        value: entry.weight * sample.value,
+        left: scaled * sample.left,
+        right: scaled * sample.right,
+        extra: 0.0,
+    }
+    early entry.depth == 2 => branch(entry, sample, row[entry.extra], Seed { scaled, tube })
+    const other = pair.operator(pair.Operands { left: row[entry.extra], right: operands.left }, tube)
+    const root = pair.operator(pair.Operands { left: sample.value, right: other.value }, tube)
+    const left = scaled * root.left
+    const right = scaled * root.right
+    Node {
+        value: entry.weight * root.value,
+        left: left * sample.left + right * other.right,
+        right: left * sample.right,
+        extra: right * other.left,
+    }
+}
+
+struct Seed {
+    scaled: f32
+    tube: f32
+}
+
+fn branch(entry: Entry, sample: pair.Sample, extra: f32, seed: Seed) -> Node {
+    const root = pair.operator(pair.Operands { left: sample.value, right: extra }, seed.tube)
+    const scaled = seed.scaled * root.left
+    Node {
+        value: entry.weight * root.value,
+        left: scaled * sample.left,
+        right: scaled * sample.right,
+        extra: seed.scaled * root.right,
+    }
+}

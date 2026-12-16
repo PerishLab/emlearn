@@ -1,0 +1,316 @@
+import kernel.budget
+import tensor.pair
+
+pub struct Range {
+    pub start: usize
+    pub stop: usize
+}
+
+Range : Copy {}
+
+pub struct Grid {
+    pub batches: usize
+    pub rows: usize
+    pub inner: usize
+    pub columns: usize
+}
+
+Grid : Copy {}
+
+pub view Product {
+    pub left: &[f32]
+    pub right: &[f32]
+    pub output: &var [f32]
+}
+
+pub struct Wave {
+    pub channels: usize
+    pub steps: usize
+}
+
+Wave : Copy {}
+
+pub view Signal {
+    pub rates: &[f32]
+    pub deltas: &[f32]
+    pub drive: &[f32]
+    pub drift: &[f32]
+}
+
+pub view Stream {
+    pub rates: &[f32]
+    pub deltas: &[f32]
+    pub drive: &[f32]
+    pub drift: &[f32]
+    pub position: &var [f32]
+    pub speed: &var [f32]
+}
+
+pub struct Extent {
+    pub rows: usize
+    pub columns: usize
+    pub floor: f32
+}
+
+Extent : Copy {}
+
+pub view Norm {
+    pub inputs: &[f32]
+    pub weights: &[f32]
+    pub outputs: &var [f32]
+    pub scales: &var [f32]
+}
+
+fn fits(left: &[f32], right: &[f32], grid: Grid) -> bool {
+    early grid.rows == 0 || grid.batches == 0 => false
+    early grid.columns == 0 || grid.inner == 0 => false
+    early left.len() < grid.batches * grid.rows * grid.inner => false
+    right.len() >= grid.batches * grid.inner * grid.columns
+}
+
+pub fn dot(grid: Grid, left: &[f32], right: &[f32], index: usize) -> f32 {
+    early !fits(left, right, grid) => 0.0
+    early index >= grid.batches * grid.rows * grid.columns => 0.0
+    const line = index / grid.columns
+    const base = line / grid.rows * grid.inner * grid.columns + index % grid.columns
+    let total: f32 = 0.0
+    for inner in 0..grid.inner {
+        total = total + left[line * grid.inner + inner] * right[base + inner * grid.columns]
+    }
+    total
+}
+
+fn valid(values: &[f32], range: Range) -> bool {
+    for index in range.start..range.stop {
+        early !pair.bounded(values[index]) => false
+    }
+    true
+}
+
+pub fn slice(grid: Grid, product: Product, range: Range) -> bool {
+    const total = grid.batches * grid.rows
+    early range.start > range.stop || range.stop > total => false
+    early !fits(product.left, product.right, grid) => false
+    early product.output.len() < total * grid.columns => false
+    early !valid(product.left, Range { start: range.start * grid.inner, stop: range.stop * grid.inner }) => false
+    early !valid(product.right, Range { start: 0, stop: grid.batches * grid.inner * grid.columns }) => false
+    const chunks = grid.columns / 8
+    const zero: f32 = 0.0
+    for line in range.start..range.stop {
+        const base = line / grid.rows * grid.inner
+        const start = line * grid.columns
+        for chunk in 0..chunks {
+            let sum = f32x8.splat(zero)
+            for inner in 0..grid.inner {
+                const left = f32x8.splat(product.left[line * grid.inner + inner])
+                const right = f32x8.load(product.right, (base + inner) * grid.columns + chunk * 8)
+                sum = left.fma(right, sum)
+            }
+            sum.store(product.output, start + chunk * 8)
+        }
+        for column in (chunks * 8)..grid.columns {
+            product.output[start + column] = dot(grid, product.left, product.right, start + column)
+        }
+    }
+    true
+}
+
+pub fn multiply(grid: Grid, product: Product, ledger: &var budget.Budget) -> bool {
+    const total = grid.batches * grid.rows
+    early !ledger.charge(total * grid.columns) => false
+    slice(grid, product, Range { start: 0, stop: total })
+}
+
+struct State {
+    loss: f32
+    angle: f32
+    position: f32
+    speed: f32
+}
+
+State : Copy {}
+
+const bias: f64 = 6755399441055744.0
+
+fn wrap(angle: f32) -> f32 {
+    const value = angle.as<f64>()
+    const turns = (value * 0.15915494309189535 + bias) - bias
+    (value - turns * 6.283185307179586).as<f32>()
+}
+
+fn positive(value: f32) -> f32 {
+    early value > 0.0 => value
+    0.0
+}
+
+fn compose(left: State, right: State) -> State {
+    const scale = pair.power(right.loss)
+    const sine = pair.sine(right.angle)
+    const turn = pair.turn(right.angle)
+    State {
+        loss: right.loss + left.loss,
+        angle: wrap(right.angle + left.angle),
+        position: scale * (left.position * turn - left.speed * sine) + right.position,
+        speed: scale * (left.position * sine + left.speed * turn) + right.speed,
+    }
+}
+
+fn prefix(tile: &var [State], count: usize) {
+    for level in 0..8 {
+        const stride: usize = 1 << level
+        early stride >= count => break
+        for step in stride..count {
+            const lane = count - 1 - (step - stride)
+            tile[lane] = compose(tile[lane - stride], tile[lane])
+        }
+    }
+}
+
+fn width(remaining: usize) -> usize {
+    early remaining > 256 => 256
+    remaining
+}
+
+Signal : Self {
+    fn fits(self: &Self, wave: Wave) -> bool {
+        const total = wave.channels * wave.steps
+        early wave.channels == 0 || wave.steps == 0 => false
+        early self.rates.len() < wave.channels * 2 || self.deltas.len() < total => false
+        early self.drive.len() < total => false
+        self.drift.len() >= total
+    }
+    fn block(self: &Self, wave: Wave, start: usize, tile: &var [State]) -> bool {
+        const channel = start / wave.steps
+        const loss = positive(self.rates[channel * 2])
+        const rate = self.rates[channel * 2 + 1]
+        early !pair.bounded(self.rates[channel * 2]) || !pair.bounded(rate) => false
+        const prior = tile[0]
+        for lane in 0..tile.len() {
+            const index = start + lane
+            early !pair.bounded(self.deltas[index]) => false
+            early !pair.bounded(self.drive[index]) || !pair.bounded(self.drift[index]) => false
+            const delta = positive(self.deltas[index])
+            tile[lane] = State {
+                loss: 0.0 - loss * delta,
+                angle: wrap(0.0 - rate * delta),
+                position: self.drive[index],
+                speed: self.drift[index],
+            }
+        }
+        tile[0] = compose(prior, tile[0])
+        prefix(tile, tile.len())
+        true
+    }
+}
+
+fn carry(value: State) -> State {
+    State { loss: 0.0, angle: 0.0, ..value }
+}
+
+pub fn trace(wave: Wave, signal: Signal, index: usize, target: &var [f32]) -> bool {
+    early index >= wave.channels || target.len() < wave.steps * 2 => false
+    const source = &signal
+    early !source.fits(wave) => false
+    const origin = State { loss: 0.0, angle: 0.0, position: 0.0, speed: 0.0 }
+    let tile: [State; 256] = [origin; 256]
+    for block in 0..((wave.steps + 255) / 256) {
+        const base = block * 256
+        const count = width(wave.steps - base)
+        early !source.block(wave, index * wave.steps + base, &var tile[..count]) => false
+        for lane in 0..count {
+            target[base + lane] = tile[lane].position
+            target[wave.steps + base + lane] = tile[lane].speed
+        }
+        tile[0] = carry(tile[count - 1])
+    }
+    true
+}
+
+pub fn sweep(wave: Wave, stream: Stream, range: Range) -> bool {
+    const total = wave.channels * wave.steps
+    early range.start > range.stop || range.stop > wave.channels => false
+    early stream.position.len() < total || stream.speed.len() < total => false
+    const signal = Signal { rates: stream.rates, deltas: stream.deltas, drive: stream.drive, drift: stream.drift }
+    const source = &signal
+    early !source.fits(wave) => false
+    const origin = State { loss: 0.0, angle: 0.0, position: 0.0, speed: 0.0 }
+    let tile: [State; 256] = [origin; 256]
+    for index in range.start..range.stop {
+        tile[0] = origin
+        for block in 0..((wave.steps + 255) / 256) {
+            const base = block * 256
+            const start = index * wave.steps + base
+            const count = width(wave.steps - base)
+            early !source.block(wave, start, &var tile[..count]) => false
+            for lane in 0..count {
+                stream.position[start + lane] = tile[lane].position
+                stream.speed[start + lane] = tile[lane].speed
+            }
+            tile[0] = carry(tile[count - 1])
+        }
+    }
+    true
+}
+
+pub fn scan(wave: Wave, stream: Stream, ledger: &var budget.Budget) -> bool {
+    early !ledger.charge(wave.channels * wave.steps) => false
+    sweep(wave, stream, Range { start: 0, stop: wave.channels })
+}
+
+pub fn row(extent: Extent, inputs: &[f32], index: usize) -> f32 {
+    early extent.columns == 0 || index >= extent.rows => 0.0
+    early inputs.len() < extent.rows * extent.columns || !pair.bounded(extent.floor) => 0.0
+    const zero = pair.lift(0.0)
+    let lanes: [pair.Carry; 256] = [zero; 256]
+    for column in 0..extent.columns {
+        const lane = column & 255
+        const value = inputs[index * extent.columns + column]
+        early !pair.bounded(value) => 0.0
+        lanes[lane] = lanes[lane].add(pair.product(value, value))
+    }
+    let tree: [f32; 256] = [0.0; 256]
+    for lane in 0..256 {
+        tree[lane] = lanes[lane].collapse()
+    }
+    for level in 0..8 {
+        const stride: usize = 128 >> level
+        for lane in 0..stride {
+            tree[lane] = tree[lane] + tree[lane + stride]
+        }
+    }
+    const minimum: f32 = 1.0e-12
+    const floor = pick(extent.floor > minimum, extent.floor, minimum)
+    1.0 / (tree[0] / extent.columns.as<f32>() + floor).sqrt()
+}
+
+pub fn band(extent: Extent, norm: Norm, range: Range) -> bool {
+    const total = extent.rows * extent.columns
+    early range.start > range.stop || range.stop > extent.rows => false
+    early norm.inputs.len() < total || norm.weights.len() < extent.columns => false
+    early norm.outputs.len() < total => false
+    early norm.scales.len() < extent.rows => false
+    early extent.rows == 0 => false
+    early !valid(norm.weights, Range { start: 0, stop: extent.columns }) => false
+    const chunks = extent.columns / 8
+    for index in range.start..range.stop {
+        const scale = row(extent, norm.inputs, index)
+        early scale == 0.0 => false
+        norm.scales[index] = scale
+        const base = index * extent.columns
+        for chunk in 0..chunks {
+            const value = f32x8.load(norm.inputs, base + chunk * 8)
+            const weight = f32x8.load(norm.weights, chunk * 8)
+            const output = value * f32x8.splat(scale) * weight
+            output.store(norm.outputs, base + chunk * 8)
+        }
+        for column in (chunks * 8)..extent.columns {
+            norm.outputs[base + column] = norm.inputs[base + column] * scale * norm.weights[column]
+        }
+    }
+    true
+}
+
+pub fn reduce(extent: Extent, norm: Norm, ledger: &var budget.Budget) -> bool {
+    early !ledger.charge(extent.rows * extent.columns) => false
+    band(extent, norm, Range { start: 0, stop: extent.rows })
+}

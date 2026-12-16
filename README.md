@@ -67,3 +67,13 @@ simplex run emlearn 'E(E(E(1,E(E(1,E(y,y)),1)),E(E(y,x),1)),1)'
 - `evolve.flow`：三通道 2×2 阻尼谐振异步状态传输、精度门控观测汇流与跨静默区间收缩不变量。
 - `evolve.frame`：4×4 分块变量投影（Cholesky VarPro）与耦合逆伴随梯度（`Batch.coupled`）。
 - `evolve.pool` / `evolve.evolve`：正性管裕度（`>= tube`）守卫的受保护 EML 池、双命中影子晋升护盾、单调能量下降与迟滞冻结闭环（`Stage`）。
+
+### 第二层：张量并行底座与纯 `.sx` PTX / MSL 生成（`lemmas/tensor`、`lemmas/device`）
+
+第二层遵循“低精度连续主干 + 稀疏软双精度 EML 活跃口袋”与零第三方算子库约束（`tensor` 零权能仅依赖 `kernel`；`device` 仅使用 Simplex 原生 `gpu` 与 `thread` 权能）：
+
+- `tensor.pair`：`Carry { high, low }` 软双精度（Knuth TwoSum、Veltkamp-Dekker 12 位尾数切分 TwoProd、微小残差防吞没累加）、对数尺度分离（`separate`）与正锥一阶光滑拼接受保护 EML 基元（`operator`）及数学锤子放缩（`hammer`）。
+- `tensor.pocket`：按拓扑深度齐次编码（每项 6 词）消除 Warp 发散的稀疏 EML 活跃口袋前向/伴随融合求值（`Frame.run`）、`Carry` 确定性梯度归并（`Frame.scatter`）与局部树异常值可视化摘要（`Frame.inspect`）。
+- `tensor.matrix`：`f32x8` SIMD 加速融合分块矩阵乘（`multiply`）、2×2 阻尼旋转结合律并行扫描（`scan`）与 `Carry` 树归约层归一化（`reduce`）。
+- `tensor.driver` / `tensor.metal`：零 FFI 从零生成的四算子（`multiply`、`scan`、`pocket`、`reduce`）NVIDIA PTX 7.5（`sm_70`）与 Apple Metal MSL 内核模块文本及结构完备性校验。
+- `device.worker` / `device.engine`：主线程 SIMD 与工作线程无锁分片并发回退（`worker`），以及自动识别独立显存 PTX、统一内存 Metal 与 Linux VM 多线程 CPU 的三端同语义常驻/切片调度引擎（`Engine`）。

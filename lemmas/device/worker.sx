@@ -1,0 +1,337 @@
+import kernel.budget
+import tensor.{matrix, pocket}
+import thread
+
+const blank: u64 = 0
+
+fn launch(task: &thread.Task) -> Result<thread.Handle, Fault> {
+    thread.spawn(task)
+}
+
+fn send(pipe: &thread.Lock<u64>, word: u64) {
+    loop {
+        let guard = thread.acquire<u64>(pipe)
+        const empty = guard.slot[0] == 0
+        guard.slot[0] = choose(guard.slot[0], word)
+        thread.release<u64>(guard)
+        early empty => break
+    }
+}
+
+fn write(value: f32, pipe: &thread.Lock<u64>) {
+    send(pipe, (value.bits<u32>().as<u64>() << 8) | 1)
+}
+
+fn read(pipe: &thread.Lock<u64>) -> f32 {
+    let word: u64 = 0
+    loop {
+        let guard = thread.acquire<u64>(pipe)
+        word = guard.slot[0]
+        guard.slot[0] = word & 2
+        thread.release<u64>(guard)
+        early word != 0 => break
+    }
+    (word >> 8).as<u32>().bits<f32>()
+}
+
+fn finish(handle: thread.Handle, valid: bool) -> bool {
+    switch thread.join(handle) {
+        Result.ok(code) => valid && code == 0
+        Result.err(kind) => kind != Fault.fault && false
+    }
+}
+
+struct Split {
+    total: usize
+    count: usize
+}
+
+Split : Copy {}
+
+fn part(split: Split, index: usize) -> matrix.Range {
+    matrix.Range { start: split.total * index / split.count, stop: split.total * (index + 1) / split.count }
+}
+
+fn divide(total: usize, count: usize) -> Split {
+    early count == 0 => Split { total, count: 1 }
+    early count > 4 => divide(total, 4)
+    early total < count => Split { total, count: total }
+    Split { total, count }
+}
+
+view Sheet {
+    grid: matrix.Grid
+    left: &[f32]
+    right: &[f32]
+}
+
+view Tile {
+    pipe: &thread.Lock<u64>
+    range: matrix.Range
+    source: &Sheet
+}
+
+Tile : thread.Task {
+    fn run(self: &Tile) -> i64 {
+        const source = self.source
+        const grid = source.grid
+        for index in (self.range.start * grid.columns)..(self.range.stop * grid.columns) {
+            write(matrix.dot(grid, source.left, source.right, index), self.pipe)
+        }
+        send(self.pipe, 2)
+        0
+    }
+}
+
+fn collect(job: &Tile, output: &var [f32]) {
+    const source = job.source
+    for row in job.range.start..job.range.stop {
+        for column in 0..source.grid.columns {
+            const slot = row * source.grid.columns + column
+            output[slot] = read(job.pipe)
+        }
+    }
+}
+
+fn tile(source: Sheet, output: &var [f32], split: Split, index: usize) -> Result<bool, Fault> {
+    const range = part(split, index)
+    early index == 0 => Result.ok(matrix.slice(source.grid, matrix.Product { left: source.left, right: source.right, output }, range))
+    let channel = thread.lock<u64>(blank)?
+    const job = Tile { pipe: &channel, range, source: &source }
+    const handle = launch(&job)?
+    const valid = tile(Sheet { grid: source.grid, left: source.left, right: source.right }, output, split, index - 1)
+    collect(&job, output)
+    Result.ok(finish(handle, check(valid)))
+}
+
+pub fn multiply(grid: matrix.Grid, product: matrix.Product, workers: usize, ledger: &var budget.Budget) -> bool {
+    const split = divide(grid.rows * grid.batches, workers)
+    early split.count < 2 => matrix.multiply(grid, product, ledger)
+    early !ledger.charge(split.total * grid.columns) => false
+    early !matrix.slice(grid, matrix.Product { left: product.left, right: product.right, output: product.output }, matrix.Range { start: 0, stop: 0 }) => false
+    early !bounded(product.left, split.total * grid.inner) => false
+    check(tile(Sheet { grid, left: product.left, right: product.right }, product.output, split, split.count - 1))
+}
+
+view Sound {
+    wave: matrix.Wave
+    rates: &[f32]
+    deltas: &[f32]
+    drive: &[f32]
+    drift: &[f32]
+}
+
+view Pulse {
+    pipe: &thread.Lock<u64>
+    range: matrix.Range
+    source: &Sound
+}
+
+Pulse : thread.Task {
+    fn run(self: &Pulse) -> i64 {
+        const source = self.source
+        const wave = source.wave
+        const zero: f32 = 0.0
+        let target = List.filled(wave.steps * 2, zero)
+        for channel in self.range.start..self.range.stop {
+            early !matrix.trace(wave, matrix.Signal { rates: source.rates, deltas: source.deltas, drive: source.drive, drift: source.drift }, channel, &var target[..(wave.steps * 2)]) => fail(self.pipe)
+            for index in 0..wave.steps {
+                write(target[index], self.pipe)
+                write(target[index + wave.steps], self.pipe)
+            }
+        }
+        send(self.pipe, 2)
+        0
+    }
+}
+
+fn flow(job: &Pulse, target: Target) {
+    const source = job.source
+    for row in job.range.start..job.range.stop {
+        for column in 0..source.wave.steps {
+            const slot = row * source.wave.steps + column
+            target.main[slot] = read(job.pipe)
+            target.side[slot] = read(job.pipe)
+        }
+    }
+}
+
+fn pulse(source: Sound, target: Target, split: Split, index: usize) -> Result<bool, Fault> {
+    const range = part(split, index)
+    early index == 0 => Result.ok(matrix.sweep(source.wave, matrix.Stream { rates: source.rates, deltas: source.deltas, drive: source.drive, drift: source.drift, position: target.main, speed: target.side }, range))
+    let channel = thread.lock<u64>(blank)?
+    const job = Pulse { pipe: &channel, range, source: &source }
+    const handle = launch(&job)?
+    const valid = pulse(Sound { wave: source.wave, rates: source.rates, deltas: source.deltas, drive: source.drive, drift: source.drift }, target, split, index - 1)
+    flow(&job, target)
+    Result.ok(finish(handle, check(valid)))
+}
+
+pub fn scan(wave: matrix.Wave, stream: matrix.Stream, workers: usize, ledger: &var budget.Budget) -> bool {
+    const split = divide(wave.channels, workers)
+    early split.count < 2 => matrix.scan(wave, stream, ledger)
+    early !ledger.charge(split.total * wave.steps) => false
+    early !matrix.sweep(wave, matrix.Stream { rates: stream.rates, deltas: stream.deltas, drive: stream.drive, drift: stream.drift, position: stream.position, speed: stream.speed }, matrix.Range { start: 0, stop: 0 }) => false
+    check(pulse(Sound { wave, rates: stream.rates, deltas: stream.deltas, drive: stream.drive, drift: stream.drift }, Target { main: stream.position, side: stream.speed }, split, split.count - 1))
+}
+
+view Seed {
+    frame: pocket.Frame
+    inputs: &[f32]
+    seeds: &[f32]
+    entries: &[pocket.Entry]
+}
+
+view Branch {
+    pipe: &thread.Lock<u64>
+    range: matrix.Range
+    source: &Seed
+}
+
+Branch : thread.Task {
+    fn run(self: &Branch) -> i64 {
+        const source = self.source
+        const frame = source.frame
+        for row in self.range.start..self.range.stop {
+            const start = row * frame.columns
+            for key in 0..frame.count {
+                const node = pocket.step(source.entries[key], &source.inputs[start..(start + frame.columns)], source.seeds[row * frame.count + key], frame.tube)
+                write(node.value, self.pipe)
+                write(node.left, self.pipe)
+                write(node.right, self.pipe)
+                write(node.extra, self.pipe)
+            }
+        }
+        send(self.pipe, 2)
+        0
+    }
+}
+
+fn fold(job: &Branch, target: Target) {
+    const source = job.source
+    for row in job.range.start..job.range.stop {
+        for column in 0..source.frame.count {
+            const slot = row * source.frame.count + column
+            target.main[slot] = read(job.pipe)
+            for key in 0..3 {
+                target.side[slot * 3 + key] = read(job.pipe)
+            }
+        }
+    }
+}
+
+fn branch(source: Seed, target: Target, split: Split, index: usize) -> Result<bool, Fault> {
+    const local = source.frame
+    const range = part(split, index)
+    early index == 0 => Result.ok(local.band(pocket.Pack { inputs: source.inputs, seeds: source.seeds, entries: source.entries, values: target.main, slopes: target.side }, pocket.Span { start: range.start, stop: range.stop }))
+    let channel = thread.lock<u64>(blank)?
+    const job = Branch { pipe: &channel, range, source: &source }
+    const handle = launch(&job)?
+    const valid = branch(Seed { frame: source.frame, inputs: source.inputs, seeds: source.seeds, entries: source.entries }, target, split, index - 1)
+    fold(&job, target)
+    Result.ok(finish(handle, check(valid)))
+}
+
+pub fn evaluate(frame: pocket.Frame, pack: pocket.Pack, workers: usize, ledger: &var budget.Budget) -> bool {
+    const local = frame
+    const split = divide(frame.rows, workers)
+    early split.count < 2 => local.run(pack, ledger)
+    early !ledger.charge(split.total * frame.count) => false
+    early !local.band(pocket.Pack { inputs: pack.inputs, seeds: pack.seeds, entries: pack.entries, values: pack.values, slopes: pack.slopes }, pocket.Span { start: 0, stop: 0 }) => false
+    early !bounded(pack.inputs, frame.rows * frame.columns) => false
+    early !bounded(pack.seeds, frame.rows * frame.count) => false
+    check(branch(Seed { frame, inputs: pack.inputs, seeds: pack.seeds, entries: pack.entries }, Target { main: pack.values, side: pack.slopes }, split, split.count - 1))
+}
+
+view Line {
+    extent: matrix.Extent
+    inputs: &[f32]
+    weights: &[f32]
+}
+
+view Scale {
+    pipe: &thread.Lock<u64>
+    range: matrix.Range
+    source: &Line
+}
+
+Scale : thread.Task {
+    fn run(self: &Scale) -> i64 {
+        const source = self.source
+        const extent = source.extent
+        for row in self.range.start..self.range.stop {
+            const factor = matrix.row(extent, source.inputs, row)
+            early factor == 0.0 => fail(self.pipe)
+            write(factor, self.pipe)
+            for column in 0..extent.columns {
+                write(source.inputs[row * extent.columns + column] * factor * source.weights[column], self.pipe)
+            }
+        }
+        send(self.pipe, 2)
+        0
+    }
+}
+
+fn apply(job: &Scale, target: Plane) {
+    const source = job.source
+    for row in job.range.start..job.range.stop {
+        target.side[row] = read(job.pipe)
+        for column in 0..source.extent.columns {
+            const slot = row * source.extent.columns + column
+            target.main[slot] = read(job.pipe)
+        }
+    }
+}
+
+fn scale(target: Plane, source: Line, split: Split, index: usize) -> Result<bool, Fault> {
+    const range = part(split, index)
+    early index == 0 => Result.ok(matrix.band(source.extent, matrix.Norm { inputs: source.inputs, weights: source.weights, outputs: target.main, scales: target.side }, range))
+    let channel = thread.lock<u64>(blank)?
+    const job = Scale { pipe: &channel, range, source: &source }
+    const handle = launch(&job)?
+    const valid = scale(target, Line { extent: source.extent, inputs: source.inputs, weights: source.weights }, split, index - 1)
+    apply(&job, target)
+    Result.ok(finish(handle, check(valid)))
+}
+
+pub fn reduce(extent: matrix.Extent, norm: matrix.Norm, workers: usize, ledger: &var budget.Budget) -> bool {
+    const split = divide(extent.rows, workers)
+    early split.count < 2 => matrix.reduce(extent, norm, ledger)
+    early !ledger.charge(split.total * extent.columns) => false
+    early !matrix.band(extent, matrix.Norm { inputs: norm.inputs, weights: norm.weights, outputs: norm.outputs, scales: norm.scales }, matrix.Range { start: 0, stop: 0 }) => false
+    check(scale(Plane { main: norm.outputs, side: norm.scales }, Line { extent, inputs: norm.inputs, weights: norm.weights }, split, split.count - 1))
+}
+
+fn fail(pipe: &thread.Lock<u64>) -> i64 {
+    send(pipe, 2)
+    1
+}
+
+fn bounded(values: &[f32], count: usize) -> bool {
+    for index in 0..count {
+        early (values[index].bits<u32>() & 2139095040) == 2139095040 => false
+    }
+    true
+}
+
+fn check(result: Result<bool, Fault>) -> bool {
+    switch result {
+        Result.ok(valid) => valid
+        Result.err(kind) => kind != Fault.fault && false
+    }
+}
+
+fn choose(prior: u64, word: u64) -> u64 {
+    early prior == 0 => word
+    prior
+}
+
+view Target {
+    main: &var [f32]
+    side: &var [f32]
+}
+
+view Plane {
+    main: &var [f32]
+    side: &var [f32]
+}
