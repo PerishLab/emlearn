@@ -49,14 +49,16 @@ Script : Self {
     }
     fn product(self: &var Self) {
         self.put("\nkernel void multiply(\n")
-        self.put("    device const float* left [[buffer(0)]],\n")
-        self.put("    device const float* right [[buffer(1)]],\n")
+        self.put("    device const float* left [[buffer(0)]], device const float* right [[buffer(1)]],\n")
         self.put("    device float* output [[buffer(2)]],\n")
         self.put("    constant ulong& batches [[buffer(3)]],\n")
         self.put("    constant ulong& rows [[buffer(4)]],\n")
         self.put("    constant ulong& inner [[buffer(5)]],\n")
         self.put("    constant ulong& columns [[buffer(6)]],\n")
+        self.put("    constant ulong& off0 [[buffer(7)]], constant ulong& off1 [[buffer(8)]],\n")
+        self.put("    constant ulong& off2 [[buffer(9)]],\n")
         self.group()
+        self.put("    left += off0; right += off1; output += off2;\n")
         self.put("    ulong batch = bid.z;\n")
         self.put("    if (batch >= batches) return;\n")
         self.put("    ulong row = ulong(bid.y) * 16 + tid.y;\n")
@@ -95,15 +97,16 @@ Script : Self {
     }
     fn scan(self: &var Self) {
         self.put("\nkernel void scan(\n")
-        self.put("    device const float* rates [[buffer(0)]],\n")
-        self.put("    device const float* deltas [[buffer(1)]],\n")
-        self.put("    device const float* drive [[buffer(2)]],\n")
-        self.put("    device const float* drift [[buffer(3)]],\n")
+        self.put("    device const float* rates [[buffer(0)]], device const float* deltas [[buffer(1)]],\n")
+        self.put("    device const float* drive [[buffer(2)]], device const float* drift [[buffer(3)]],\n")
         self.put("    device float* position [[buffer(4)]],\n")
         self.put("    device float* speed [[buffer(5)]],\n")
         self.put("    constant ulong& channels [[buffer(6)]],\n")
         self.put("    constant ulong& steps [[buffer(7)]],\n")
+        self.put("    constant ulong& off0 [[buffer(8)]], constant ulong& off1 [[buffer(9)]],\n")
+        self.put("    constant ulong& off2 [[buffer(10)]],\n")
         self.group()
+        self.put("    rates += off0; position += off1; speed += off2;\n")
         self.put("    ulong ch = bid.x;\n")
         self.put("    if (ch >= channels) return;\n")
         self.put("    uint lane = tid.x;\n")
@@ -177,8 +180,7 @@ Script : Self {
     }
     fn pocket(self: &var Self) {
         self.put("\nkernel void pocket(\n")
-        self.put("    device const float* inputs [[buffer(0)]],\n")
-        self.put("    device const float* seeds [[buffer(1)]],\n")
+        self.put("    device const float* inputs [[buffer(0)]], device const float* seeds [[buffer(1)]],\n")
         self.put("    device const float* table [[buffer(2)]],\n")
         self.put("    device float* values [[buffer(3)]],\n")
         self.put("    device float* slopes [[buffer(4)]],\n")
@@ -186,7 +188,9 @@ Script : Self {
         self.put("    constant ulong& columns [[buffer(6)]],\n")
         self.put("    constant ulong& count [[buffer(7)]],\n")
         self.put("    constant ulong& tube [[buffer(8)]],\n")
+        self.put("    constant ulong& off0 [[buffer(9)]], constant ulong& off1 [[buffer(10)]],\n")
         self.group()
+        self.put("    inputs += off0; table += off1;\n")
         self.put("    ulong row = ulong(bid.x) * 256 + tid.x, k = bid.y;\n")
         self.put("    if (row >= rows || k >= count) return;\n")
         self.put("    ulong base = 6 * k, index = row * count + k;\n")
@@ -228,14 +232,16 @@ Script : Self {
         self.put("    return Carry{high, tail - (high - base.high)};\n")
         self.put("}\n")
         self.put("\nkernel void reduce(\n")
-        self.put("    device const float* inputs [[buffer(0)]],\n")
-        self.put("    device const float* weights [[buffer(1)]],\n")
+        self.put("    device const float* inputs [[buffer(0)]], device const float* weights [[buffer(1)]],\n")
         self.put("    device float* outputs [[buffer(2)]],\n")
         self.put("    device float* scales [[buffer(3)]],\n")
         self.put("    constant ulong& rows [[buffer(4)]],\n")
         self.put("    constant ulong& columns [[buffer(5)]],\n")
         self.put("    constant ulong& floor [[buffer(6)]],\n")
+        self.put("    constant ulong& off0 [[buffer(7)]], constant ulong& off1 [[buffer(8)]],\n")
+        self.put("    constant ulong& off2 [[buffer(9)]],\n")
         self.group()
+        self.put("    inputs += off0; weights += off1; scales += off2;\n")
         self.put("    ulong row = bid.x;\n")
         self.put("    if (row >= rows || columns == 0) return;\n")
         self.put("    uint lane = tid.x;\n")
@@ -256,6 +262,16 @@ Script : Self {
         self.put("        outputs[base + c] = inputs[base + c] * scale * weights[c];\n")
         self.put("}\n")
     }
+    fn blend(self: &var Self) {
+        self.put("\nkernel void blend(\n")
+        self.put("    device const float* base [[buffer(0)]], device const float* drive [[buffer(1)]], device const float* branch [[buffer(2)]], device float* output [[buffer(3)]],\n")
+        self.put("    constant ulong& count [[buffer(4)]], constant ulong& scale [[buffer(5)]],\n")
+        self.put("    constant ulong& live [[buffer(6)]], constant ulong& src [[buffer(7)]],\n")
+        self.put("    constant ulong& mid [[buffer(8)]], constant ulong& dst [[buffer(9)]],\n")
+        self.put("    uint i [[thread_position_in_grid]]) {\n")
+        self.put("    if (i < count) output[dst+i] = base[src+i] + as_type<float>(uint(scale)) * (drive[mid+i] + (live ? branch[i] : 0.0f));\n")
+        self.put("}\n")
+    }
     fn run(self: &var Self) -> usize {
         self.sum()
         self.product()
@@ -264,6 +280,7 @@ Script : Self {
         self.operator()
         self.pocket()
         self.reduce()
+        self.blend()
         early self.cursor > capacity => 0
         self.cursor
     }

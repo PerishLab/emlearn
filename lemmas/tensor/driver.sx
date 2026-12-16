@@ -1,3 +1,5 @@
+import tensor.{matrix, pair, pocket}
+
 pub const capacity: usize = 65536
 
 view Page {
@@ -49,8 +51,8 @@ Page : Self {
         self.write("call (%f15), f_ln, (%f14);\nadd.rn.f32 vy, a, %f15;\ndiv.rn.f32 vl, 0f3F800000, %f18;\nmul.rn.f32 %f20, %f9, %f10;\ndiv.rn.f32 vr, %f20, %f18;\nret;\n}\n\n")
     }
     fn multiply(self: &var Self) {
-        self.write(".visible .entry multiply(\n.param .u64 p_left, .param .u64 p_right, .param .u64 p_out,\n.param .u64 p_batches, .param .u64 p_rows, .param .u64 p_inner, .param .u64 p_cols) {\n")
-        self.write(".reg .pred %p<7>;\n.reg .u32 %r<15>;\n.reg .u64 %rd<20>;\n.reg .f32 %f<4>;\nld.param.u64 %rd0, [p_left];\nld.param.u64 %rd1, [p_right];\nld.param.u64 %rd2, [p_out];\n")
+        self.write(".visible .entry multiply(\n.param .u64 p_left, .param .u64 p_right, .param .u64 p_out,\n.param .u64 p_batches, .param .u64 p_rows, .param .u64 p_inner, .param .u64 p_cols, .param .u64 off0, .param .u64 off1, .param .u64 off2) {\n")
+        self.write(".reg .pred %p<7>;\n.reg .u32 %r<15>;\n.reg .u64 %rd<20>;\n.reg .f32 %f<4>;\nld.param.u64 %rd0, [p_left];\nld.param.u64 %rd1, [p_right];\nld.param.u64 %rd2, [p_out];\n.reg .u64 %off;\nld.param.u64 %off, [off0];\nshl.b64 %off, %off, 2;\nadd.u64 %rd0, %rd0, %off;\nld.param.u64 %off, [off1];\nshl.b64 %off, %off, 2;\nadd.u64 %rd1, %rd1, %off;\nld.param.u64 %off, [off2];\nshl.b64 %off, %off, 2;\nadd.u64 %rd2, %rd2, %off;\n")
         self.write("ld.param.u64 %rd3, [p_batches];\nld.param.u64 %rd4, [p_rows];\nld.param.u64 %rd5, [p_inner];\nld.param.u64 %rd6, [p_cols];\nmov.u32 %r0, %tid.x;\nmov.u32 %r1, %tid.y;\nmov.u32 %r2, %ctaid.x;\nmov.u32 %r3, %ctaid.y;\nmov.u32 %r4, %ctaid.z;\n")
         self.write("cvt.u64.u32 %rd7, %r4;\nsetp.ge.u64 %p0, %rd7, %rd3;\n@%p0 bra L_mul_end;\ncvt.u64.u32 %rd8, %r3;\nshl.b64 %rd8, %rd8, 4;\ncvt.u64.u32 %rd10, %r1;\nadd.u64 %rd8, %rd8, %rd10;\n")
         self.write("cvt.u64.u32 %rd9, %r2;\nshl.b64 %rd9, %rd9, 4;\ncvt.u64.u32 %rd11, %r0;\nadd.u64 %rd9, %rd9, %rd11;\nmov.u32 %r5, smem;\nshl.b32 %r6, %r1, 4;\nadd.u32 %r7, %r6, %r0;\nshl.b32 %r7, %r7, 2;\nadd.u32 %r8, %r5, %r7;\nadd.u32 %r9, %r8, 1024;\n")
@@ -63,9 +65,9 @@ Page : Self {
         self.write("L_mul_k_done:\nbar.sync 0;\nadd.u64 %rd14, %rd14, 16;\nbra L_mul_tile;\nL_mul_done:\nand.pred %p4, %p1, %p2;\n@!%p4 bra L_mul_end;\nmul.lo.u64 %rd17, %rd7, %rd4;\nadd.u64 %rd17, %rd17, %rd8;\nmul.lo.u64 %rd17, %rd17, %rd6;\nadd.u64 %rd17, %rd17, %rd9;\nshl.b64 %rd17, %rd17, 2;\nadd.u64 %rd17, %rd2, %rd17;\nst.global.f32 [%rd17], %f0;\nL_mul_end:\nret;\n}\n\n")
     }
     fn scan(self: &var Self) {
-        self.write(".visible .entry scan(\n.param .u64 p_rates, .param .u64 p_deltas, .param .u64 p_drive,\n.param .u64 p_drift, .param .u64 p_pos, .param .u64 p_spd, .param .u64 p_chans, .param .u64 p_steps) {\n")
+        self.write(".visible .entry scan(\n.param .u64 p_rates, .param .u64 p_deltas, .param .u64 p_drive,\n.param .u64 p_drift, .param .u64 p_pos, .param .u64 p_spd, .param .u64 p_chans, .param .u64 p_steps, .param .u64 off0, .param .u64 off1, .param .u64 off2) {\n")
         self.write(".reg .pred %p<6>;\n.reg .u32 %r<14>;\n.reg .u64 %rd<16>;\n.reg .f32 %f<26>;\n.reg .f64 %fd<4>;\nld.param.u64 %rd0, [p_rates];\nld.param.u64 %rd1, [p_deltas];\nld.param.u64 %rd2, [p_drive];\nld.param.u64 %rd3, [p_drift];\n")
-        self.write("ld.param.u64 %rd4, [p_pos];\nld.param.u64 %rd5, [p_spd];\nld.param.u64 %rd6, [p_chans];\nld.param.u64 %rd7, [p_steps];\nmov.u32 %r0, %tid.x;\nmov.u32 %r1, %ctaid.x;\ncvt.u64.u32 %rd8, %r1;\nsetp.ge.u64 %p0, %rd8, %rd6;\n@%p0 bra L_scn_end;\n")
+        self.write("ld.param.u64 %rd4, [p_pos];\nld.param.u64 %rd5, [p_spd];\n.reg .u64 %off;\nld.param.u64 %off, [off0];\nshl.b64 %off, %off, 2;\nadd.u64 %rd0, %rd0, %off;\nld.param.u64 %off, [off1];\nshl.b64 %off, %off, 2;\nadd.u64 %rd4, %rd4, %off;\nld.param.u64 %off, [off2];\nshl.b64 %off, %off, 2;\nadd.u64 %rd5, %rd5, %off;\nld.param.u64 %rd6, [p_chans];\nld.param.u64 %rd7, [p_steps];\nmov.u32 %r0, %tid.x;\nmov.u32 %r1, %ctaid.x;\ncvt.u64.u32 %rd8, %r1;\nsetp.ge.u64 %p0, %rd8, %rd6;\n@%p0 bra L_scn_end;\n")
         self.write("shl.b64 %rd9, %rd8, 3;\nadd.u64 %rd9, %rd0, %rd9;\nld.global.f32 %f0, [%rd9];\nmax.f32 %f0, %f0, 0f00000000;\nld.global.f32 %f1, [%rd9+4];\nmov.f32 %f2, 0f00000000;\nmov.f32 %f3, 0f00000000;\n")
         self.write("mul.lo.u64 %rd10, %rd8, %rd7;\nmov.u32 %r2, smem;\nshl.b32 %r3, %r0, 2;\nadd.u32 %r4, %r2, %r3;\nadd.u32 %r5, %r4, 1024;\nadd.u32 %r6, %r4, 2048;\nadd.u32 %r7, %r4, 3072;\ncvt.u64.u32 %rd11, %r0;\nmov.u64 %rd12, 0;\n")
         self.write("L_scn_blk:\nsetp.ge.u64 %p1, %rd12, %rd7;\n@%p1 bra L_scn_end;\nadd.u64 %rd13, %rd12, %rd11;\nsetp.lt.u64 %p2, %rd13, %rd7;\nmov.f32 %f4, 0f00000000;\nmov.f32 %f5, 0f00000000;\nmov.f32 %f6, 0f00000000;\nmov.f32 %f7, 0f00000000;\n@!%p2 bra L_scn_ld_done;\n")
@@ -82,7 +84,7 @@ Page : Self {
         self.write("ld.shared.f32 %f2, [%r2+3068];\nld.shared.f32 %f3, [%r2+4092];\nbar.sync 0;\nadd.u64 %rd12, %rd12, 256;\nbra L_scn_blk;\nL_scn_end:\nret;\n}\n\n")
     }
     fn pocket(self: &var Self) {
-        self.write(".visible .entry pocket(\n.param .u64 p_in, .param .u64 p_seed, .param .u64 p_tab,\n.param .u64 p_val, .param .u64 p_slp, .param .u64 p_rows, .param .u64 p_cols, .param .u64 p_cnt, .param .u64 p_tube) {\n.reg .pred %p<5>;\n.reg .u32 %r<8>;\n.reg .u64 %rd<22>;\n.reg .f32 %f<26>;\nld.param.u64 %rd0, [p_in];\nld.param.u64 %rd1, [p_seed];\nld.param.u64 %rd2, [p_tab];\nld.param.u64 %rd3, [p_val];\nld.param.u64 %rd4, [p_slp];\n")
+        self.write(".visible .entry pocket(\n.param .u64 p_in, .param .u64 p_seed, .param .u64 p_tab,\n.param .u64 p_val, .param .u64 p_slp, .param .u64 p_rows, .param .u64 p_cols, .param .u64 p_cnt, .param .u64 p_tube, .param .u64 off0, .param .u64 off1) {\n.reg .pred %p<5>;\n.reg .u32 %r<8>;\n.reg .u64 %rd<22>;\n.reg .f32 %f<26>;\nld.param.u64 %rd0, [p_in];\nld.param.u64 %rd1, [p_seed];\nld.param.u64 %rd2, [p_tab];\nld.param.u64 %rd3, [p_val];\nld.param.u64 %rd4, [p_slp];\n.reg .u64 %off;\nld.param.u64 %off, [off0];\nshl.b64 %off, %off, 2;\nadd.u64 %rd0, %rd0, %off;\nld.param.u64 %off, [off1];\nshl.b64 %off, %off, 2;\nadd.u64 %rd2, %rd2, %off;\n")
         self.write("ld.param.u64 %rd5, [p_rows];\nld.param.u64 %rd6, [p_cols];\nld.param.u64 %rd7, [p_cnt];\nld.param.u64 %rd8, [p_tube];\nmov.u32 %r0, %tid.x;\nmov.u32 %r1, %ctaid.x;\nmov.u32 %r2, %ctaid.y;\ncvt.u64.u32 %rd9, %r2;\nsetp.ge.u64 %p0, %rd9, %rd7;\n@%p0 bra L_pkt_end;\nmov.u32 %r3, smem;\nsetp.lt.u32 %p1, %r0, 6;\n@!%p1 bra L_pkt_tab_done;\nmul.lo.u64 %rd10, %rd9, 6;\ncvt.u64.u32 %rd11, %r0;\nadd.u64 %rd10, %rd10, %rd11;\nshl.b64 %rd10, %rd10, 2;\nadd.u64 %rd10, %rd2, %rd10;\nld.global.f32 %f0, [%rd10];\n")
         self.write("shl.b32 %r4, %r0, 2;\nadd.u32 %r4, %r3, %r4;\nst.shared.f32 [%r4], %f0;\nL_pkt_tab_done:\nbar.sync 0;\ncvt.u64.u32 %rd12, %r1;\nshl.b64 %rd12, %rd12, 8;\ncvt.u64.u32 %rd11, %r0;\nadd.u64 %rd12, %rd12, %rd11;\nsetp.ge.u64 %p2, %rd12, %rd5;\n@%p2 bra L_pkt_end;\nld.shared.f32 %f0, [%r3];\nld.shared.f32 %f1, [%r3+4];\nld.shared.f32 %f2, [%r3+8];\nld.shared.f32 %f3, [%r3+12];\nld.shared.f32 %f4, [%r3+20];\ncvt.rni.u64.f32 %rd13, %f0;\ncvt.rni.u64.f32 %rd14, %f1;\ncvt.rni.u64.f32 %rd15, %f2;\ncvt.rni.u32.f32 %r5, %f3;\ncvt.u32.u64 %r6, %rd8;\nmov.b32 %f5, %r6;\n")
         self.write("mul.lo.u64 %rd16, %rd12, %rd6;\nadd.u64 %rd17, %rd16, %rd13;\nshl.b64 %rd17, %rd17, 2;\nadd.u64 %rd17, %rd0, %rd17;\nld.global.f32 %f6, [%rd17];\nadd.u64 %rd17, %rd16, %rd14;\nshl.b64 %rd17, %rd17, 2;\nadd.u64 %rd17, %rd0, %rd17;\nld.global.f32 %f7, [%rd17];\n")
@@ -92,9 +94,17 @@ Page : Self {
         self.write("L_pkt_d3:\ncall (%f14, %f15, %f16), f_op, (%f8, %f6, %f5);\ncall (%f17, %f18, %f19), f_op, (%f11, %f14, %f5);\nmul.rn.f32 %f24, %f10, %f18;\nmul.rn.f32 %f25, %f10, %f19;\nmul.rn.f32 %f20, %f4, %f17;\nmul.rn.f32 %f21, %f25, %f16;\nfma.rn.f32 %f21, %f24, %f12, %f21;\nmul.rn.f32 %f22, %f24, %f13;\nmul.rn.f32 %f23, %f25, %f15;\n")
         self.write("L_pkt_wr:\nadd.u64 %rd17, %rd3, %rd19;\nst.global.f32 [%rd17], %f20;\nmul.lo.u64 %rd20, %rd18, 12;\nadd.u64 %rd20, %rd4, %rd20;\nst.global.f32 [%rd20], %f21;\nst.global.f32 [%rd20+4], %f22;\nst.global.f32 [%rd20+8], %f23;\nL_pkt_end:\nret;\n}\n\n")
     }
+    fn blend(self: &var Self) {
+        self.write(".visible .entry blend(\n.param .u64 base, .param .u64 drive, .param .u64 branch, .param .u64 output,\n.param .u64 count, .param .u64 scale, .param .u64 live, .param .u64 src, .param .u64 mid, .param .u64 dst) {\n")
+        self.write(".reg .pred %p;\n.reg .u32 %r<3>;\n.reg .u64 %d<9>;\n.reg .f32 %f<5>;\nmov.u32 %r0, %ctaid.x;\nmov.u32 %r1, %tid.x;\nmad.lo.u32 %r0, %r0, 256, %r1;\ncvt.u64.u32 %d0, %r0;\nld.param.u64 %d1, [count];\nsetp.ge.u64 %p, %d0, %d1;\n@%p ret;\n")
+        self.write("ld.param.u64 %d1, [base];\nld.param.u64 %d2, [drive];\nld.param.u64 %d3, [branch];\nld.param.u64 %d4, [output];\nld.param.u64 %d5, [src];\nld.param.u64 %d6, [mid];\nld.param.u64 %d7, [dst];\n")
+        self.write("add.u64 %d5, %d5, %d0;\nadd.u64 %d6, %d6, %d0;\nadd.u64 %d7, %d7, %d0;\nshl.b64 %d5, %d5, 2;\nshl.b64 %d6, %d6, 2;\nshl.b64 %d7, %d7, 2;\nshl.b64 %d0, %d0, 2;\n")
+        self.write("add.u64 %d1, %d1, %d5;\nadd.u64 %d2, %d2, %d6;\nadd.u64 %d3, %d3, %d0;\nadd.u64 %d4, %d4, %d7;\nld.param.u64 %d8, [live];\nsetp.ne.u64 %p, %d8, 0;\nld.param.u64 %d8, [scale];\ncvt.u32.u64 %r2, %d8;\nmov.b32 %f3, %r2;\n")
+        self.write("ld.global.f32 %f0, [%d1];\nld.global.f32 %f1, [%d2];\nmov.f32 %f2, 0f00000000;\n@%p ld.global.f32 %f2, [%d3];\nadd.rn.f32 %f4, %f1, %f2;\nmul.rn.f32 %f4, %f3, %f4;\nadd.rn.f32 %f4, %f0, %f4;\nst.global.f32 [%d4], %f4;\nret;\n}\n")
+    }
     fn reduce(self: &var Self) {
-        self.write(".visible .entry reduce(\n.param .u64 p_in, .param .u64 p_w, .param .u64 p_out,\n.param .u64 p_scl, .param .u64 p_rows, .param .u64 p_cols, .param .u64 p_flr) {\n")
-        self.write(".reg .pred %p<6>;\n.reg .u32 %r<9>;\n.reg .u64 %rd<14>;\n.reg .f32 %f<18>;\nld.param.u64 %rd0, [p_in];\nld.param.u64 %rd1, [p_w];\nld.param.u64 %rd2, [p_out];\nld.param.u64 %rd3, [p_scl];\nld.param.u64 %rd4, [p_rows];\nld.param.u64 %rd5, [p_cols];\nld.param.u64 %rd6, [p_flr];\n")
+        self.write(".visible .entry reduce(\n.param .u64 p_in, .param .u64 p_w, .param .u64 p_out,\n.param .u64 p_scl, .param .u64 p_rows, .param .u64 p_cols, .param .u64 p_flr, .param .u64 off0, .param .u64 off1, .param .u64 off2) {\n")
+        self.write(".reg .pred %p<6>;\n.reg .u32 %r<9>;\n.reg .u64 %rd<14>;\n.reg .f32 %f<18>;\nld.param.u64 %rd0, [p_in];\nld.param.u64 %rd1, [p_w];\nld.param.u64 %rd2, [p_out];\nld.param.u64 %rd3, [p_scl];\nld.param.u64 %rd4, [p_rows];\nld.param.u64 %rd5, [p_cols];\nld.param.u64 %rd6, [p_flr];\n.reg .u64 %off;\nld.param.u64 %off, [off0];\nshl.b64 %off, %off, 2;\nadd.u64 %rd0, %rd0, %off;\nld.param.u64 %off, [off1];\nshl.b64 %off, %off, 2;\nadd.u64 %rd1, %rd1, %off;\nld.param.u64 %off, [off2];\nshl.b64 %off, %off, 2;\nadd.u64 %rd3, %rd3, %off;\n")
         self.write("mov.u32 %r0, %tid.x;\nmov.u32 %r1, %ctaid.x;\ncvt.u64.u32 %rd7, %r1;\nsetp.ge.u64 %p0, %rd7, %rd4;\n@%p0 bra L_red_end;\nsetp.eq.u64 %p1, %rd5, 0;\n@%p1 bra L_red_end;\nmul.lo.u64 %rd8, %rd7, %rd5;\nmov.f32 %f0, 0f00000000;\nmov.f32 %f1, 0f00000000;\n")
         self.write("cvt.u64.u32 %rd9, %r0;\nL_red_sum:\nsetp.ge.u64 %p2, %rd9, %rd5;\n@%p2 bra L_red_sum_done;\nadd.u64 %rd10, %rd8, %rd9;\nshl.b64 %rd10, %rd10, 2;\nadd.u64 %rd10, %rd0, %rd10;\nld.global.f32 %f2, [%rd10];\n")
         self.write("mul.rn.f32 %f3, %f2, %f2;\nneg.f32 %f4, %f3;\nfma.rn.f32 %f5, %f2, %f2, %f4;\nadd.rn.f32 %f6, %f0, %f3;\nsub.rn.f32 %f7, %f6, %f0;\nsub.rn.f32 %f8, %f6, %f7;\nsub.rn.f32 %f8, %f0, %f8;\nsub.rn.f32 %f9, %f3, %f7;\n")
@@ -115,6 +125,7 @@ pub fn emit(target: &var [u8]) -> usize {
     page.scan()
     page.pocket()
     page.reduce()
+    page.blend()
     early page.failed => 0
     page.cursor
 }
@@ -145,5 +156,119 @@ pub fn valid(source: &[u8]) -> bool {
     early !contains(source, ".visible .entry multiply(") => false
     early !contains(source, ".visible .entry scan(") => false
     early !contains(source, ".visible .entry pocket(") => false
-    contains(source, ".visible .entry reduce(")
+    early !contains(source, ".visible .entry reduce(") => false
+    contains(source, ".visible .entry blend(")
+}
+
+pub view Data {
+    pub left: &[f32]
+    pub right: &[f32]
+    pub drive: &[f32]
+    pub drift: &[f32]
+    pub main: &var [f32]
+    pub side: &var [f32]
+}
+
+pub fn bound(handles: [u64; 6], count: usize) -> bool {
+    for index in 0..count {
+        early handles[index] == 0 => false
+    }
+    true
+}
+
+pub fn decode(bytes: &[u8], values: &var [f32]) -> bool {
+    early bytes.len() < values.len() * 4 => false
+    for index in 0..values.len() {
+        let word: u32 = 0
+        for lane in 0..4 {
+            word = word | (bytes[index * 4 + lane].as<u32>() << (lane * 8).as<u32>())
+        }
+        values[index] = word.bits<f32>()
+    }
+    true
+}
+
+pub fn slot(index: usize, count: usize) -> usize {
+    early index < count => index
+    index + 4 - count
+}
+
+pub fn encode(values: &[f32], bytes: &var [u8]) -> bool {
+    early bytes.len() < values.len() * 4 => false
+    for index in 0..values.len() {
+        const word = values[index].bits<u32>()
+        for lane in 0..4 {
+            bytes[index * 4 + lane] = (word >> (lane * 8).as<u32>()).as<u8>()
+        }
+    }
+    true
+}
+
+pub struct Offset {
+    pub left: usize
+    pub right: usize
+    pub output: usize
+}
+
+pub fn offset(left: usize, right: usize, output: usize) -> Offset {
+    Offset { left, right, output }
+}
+
+pub fn bounded(values: &[f32], size: usize) -> bool {
+    early size == 0 || values.len() < size => false
+    for index in 0..size {
+        early !pair.bounded(values[index]) => false
+    }
+    true
+}
+
+pub fn active(entries: &[pocket.Entry]) -> bool {
+    for index in 0..entries.len() {
+        early entries[index].weight != 0.0 => true
+    }
+    false
+}
+
+pub struct Blend {
+    pub count: usize
+    pub scale: f32
+    pub live: bool
+    pub source: usize
+    pub offset: usize
+    pub target: usize
+}
+
+pub struct Plan {
+    pub size: usize
+    pub grid: matrix.Grid
+    pub value: f32
+    pub slots: [u64; 6]
+}
+
+Plan : Copy {}
+
+pub fn plan(size: usize, grid: matrix.Grid, value: f32) -> Plan {
+    Plan { size, grid, value, slots: [0; 6] }
+}
+
+pub fn ready(result: Option<bool>) -> bool {
+    switch result {
+        Option.some(value) => value
+        Option.none => false
+    }
+}
+
+pub fn derive(frame: pocket.Frame, entries: &[pocket.Entry], step: matrix.Product) -> bool {
+    const local = frame
+    early !local.valid(entries) || step.output.len() < frame.count => false
+    early step.left.len() < frame.rows * frame.columns || step.right.len() < frame.rows * frame.count => false
+    for index in 0..frame.count {
+        let dot = pair.lift(0.0)
+        for row in 0..frame.rows {
+            const node = pocket.step(pocket.Entry { weight: 1.0, ..entries[index] }, &step.left[(row * frame.columns)..((row + 1) * frame.columns)], 1.0, frame.tube)
+            dot = dot.add(pair.product(step.right[row * frame.count + index], node.value))
+        }
+        step.output[index] = dot.collapse()
+    }
+    bounded(step.output, frame.count)
 }
