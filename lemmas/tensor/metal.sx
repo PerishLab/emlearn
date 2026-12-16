@@ -1,0 +1,283 @@
+pub const capacity: usize = 65536
+const width: usize = 256
+const blank: u8 = 0
+
+view Script {
+    target: &var [u8]
+    source: &[u8]
+    cursor: usize
+}
+
+Script : Self {
+    fn write(self: &var Self, text: Text) -> usize {
+        let bytes: [u8; width] = [blank; width]
+        const size = text.write(&var bytes, 0)
+        const end = self.cursor + size
+        early size == width || end > capacity => capacity + 1
+        early self.source.len() > 0 => self.check(text, end)
+        early end > self.target.len() => capacity + 1
+        for index in 0..size {
+            self.target[self.cursor + index] = bytes[index]
+        }
+        end
+    }
+    fn check(self: &Self, text: Text, end: usize) -> usize {
+        early end > self.source.len() => capacity + 1
+        early &self.source[self.cursor..end] != text => capacity + 1
+        end
+    }
+    fn put(self: &var Self, text: Text) {
+        self.cursor = self.write(text)
+    }
+    fn group(self: &var Self) {
+        self.put("    uint3 bid [[threadgroup_position_in_grid]],\n")
+        self.put("    uint3 tid [[thread_position_in_threadgroup]],\n")
+        self.put("    threadgroup float* smem [[threadgroup(0)]]) {\n")
+    }
+    fn sum(self: &var Self) {
+        self.put("#include <metal_stdlib>\n")
+        self.put("using namespace metal;\n")
+        self.put("#pragma METAL fp math_mode(safe)\n")
+        self.put("#pragma METAL fp contract(off)\n")
+        self.put("\nstruct Carry { float high, low; };\n")
+        self.put("\ninline Carry twoSum(float left, float right) {\n")
+        self.put("    float high = left + right;\n")
+        self.put("    float pivot = high - left;\n")
+        self.put("    float low = (left - (high - pivot)) + (right - pivot);\n")
+        self.put("    return Carry{high, isfinite(low) ? low : 0.0f};\n")
+        self.put("}\n")
+    }
+    fn product(self: &var Self) {
+        self.put("\nkernel void multiply(\n")
+        self.put("    device const float* left [[buffer(0)]],\n")
+        self.put("    device const float* right [[buffer(1)]],\n")
+        self.put("    device float* output [[buffer(2)]],\n")
+        self.put("    constant ulong& batches [[buffer(3)]],\n")
+        self.put("    constant ulong& rows [[buffer(4)]],\n")
+        self.put("    constant ulong& inner [[buffer(5)]],\n")
+        self.put("    constant ulong& columns [[buffer(6)]],\n")
+        self.group()
+        self.put("    ulong batch = bid.z;\n")
+        self.put("    if (batch >= batches) return;\n")
+        self.put("    ulong row = ulong(bid.y) * 16 + tid.y;\n")
+        self.put("    ulong col = ulong(bid.x) * 16 + tid.x;\n")
+        self.put("    uint lane = tid.y * 16 + tid.x;\n")
+        self.put("    float value = 0.0f;\n")
+        self.put("    for (ulong k = 0; k < inner; k += 16) {\n")
+        self.put("        smem[lane] = row < rows && k + tid.x < inner\n")
+        self.put("            ? left[(batch * rows + row) * inner + k + tid.x] : 0.0f;\n")
+        self.put("        smem[256 + lane] = col < columns && k + tid.y < inner\n")
+        self.put("            ? right[(batch * inner + k + tid.y) * columns + col] : 0.0f;\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("        for (uint i = 0; i < 16; ++i)\n")
+        self.put("            value = fma(smem[tid.y * 16 + i], smem[256 + i * 16 + tid.x], value);\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("    }\n")
+        self.put("    if (row < rows && col < columns)\n")
+        self.put("        output[(batch * rows + row) * columns + col] = value;\n")
+        self.put("}\n")
+    }
+    fn wave(self: &var Self) {
+        self.put("\nstruct Pulse { float loss, phase, x, y; };\n")
+        self.put("\ninline float wrapPhase(float angle) {\n")
+        self.put("    float p = fmod(angle, 6.283185307179586f);\n")
+        self.put("    if (p > 3.141592653589793f) p -= 6.283185307179586f;\n")
+        self.put("    if (p < -3.141592653589793f) p += 6.283185307179586f;\n")
+        self.put("    return p;\n")
+        self.put("}\n")
+        self.put("\ninline Pulse composePulse(Pulse next, Pulse prev) {\n")
+        self.put("    float c = precise::cos(next.phase), s = precise::sin(next.phase);\n")
+        self.put("    float gain = precise::exp(next.loss);\n")
+        self.put("    return Pulse{next.loss + prev.loss, wrapPhase(next.phase + prev.phase),\n")
+        self.put("                 gain * (prev.x * c - prev.y * s) + next.x,\n")
+        self.put("                 gain * (prev.x * s + prev.y * c) + next.y};\n")
+        self.put("}\n")
+    }
+    fn scan(self: &var Self) {
+        self.put("\nkernel void scan(\n")
+        self.put("    device const float* rates [[buffer(0)]],\n")
+        self.put("    device const float* deltas [[buffer(1)]],\n")
+        self.put("    device const float* drive [[buffer(2)]],\n")
+        self.put("    device const float* drift [[buffer(3)]],\n")
+        self.put("    device float* position [[buffer(4)]],\n")
+        self.put("    device float* speed [[buffer(5)]],\n")
+        self.put("    constant ulong& channels [[buffer(6)]],\n")
+        self.put("    constant ulong& steps [[buffer(7)]],\n")
+        self.group()
+        self.put("    ulong ch = bid.x;\n")
+        self.put("    if (ch >= channels) return;\n")
+        self.put("    uint lane = tid.x;\n")
+        self.put("    float damping = max(0.0f, rates[2 * ch]), freq = rates[2 * ch + 1];\n")
+        self.put("    Pulse carry = {0.0f, 0.0f, 0.0f, 0.0f};\n")
+        self.put("    for (ulong base = 0; base < steps; base += 256) {\n")
+        self.put("        ulong t = base + lane, index = ch * steps + t;\n")
+        self.put("        Pulse state = {0.0f, 0.0f, 0.0f, 0.0f};\n")
+        self.put("        if (t < steps) {\n")
+        self.put("            float dt = max(0.0f, deltas[index]);\n")
+        self.put("            state = Pulse{-damping * dt, wrapPhase(-freq * dt), drive[index], drift[index]};\n")
+        self.put("            if (lane == 0 && base != 0) state = composePulse(state, carry);\n")
+        self.put("        }\n")
+        self.put("        for (uint stride = 1; stride < 256; stride <<= 1) {\n")
+        self.put("            smem[lane] = state.loss;\n")
+        self.put("            smem[256 + lane] = state.phase;\n")
+        self.put("            smem[512 + lane] = state.x;\n")
+        self.put("            smem[768 + lane] = state.y;\n")
+        self.put("            threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("            if (lane >= stride) {\n")
+        self.put("                uint i = lane - stride;\n")
+        self.put("                Pulse prev = {smem[i], smem[256 + i], smem[512 + i], smem[768 + i]};\n")
+        self.put("                state = composePulse(state, prev);\n")
+        self.put("            }\n")
+        self.put("            threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("        }\n")
+        self.put("        if (t < steps) {\n")
+        self.put("            position[index] = state.x;\n")
+        self.put("            speed[index] = state.y;\n")
+        self.put("        }\n")
+        self.put("        if (lane == 255) {\n")
+        self.put("            smem[0] = state.x;\n")
+        self.put("            smem[1] = state.y;\n")
+        self.put("        }\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("        if (lane == 0) carry = Pulse{0.0f, 0.0f, smem[0], smem[1]};\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("    }\n")
+        self.put("}\n")
+    }
+    fn operator(self: &var Self) {
+        self.put("\ninline float margin(float x) {\n")
+        self.put("    Carry s = twoSum(1.0f, x);\n")
+        self.put("    float v = min(x, 0.25f);\n")
+        self.put("    float t = fma(-v, 0.16666667f, 0.2f);\n")
+        self.put("    t = fma(-v, t, 0.25f);\n")
+        self.put("    t = fma(-v, t, 0.33333334f);\n")
+        self.put("    t = fma(-v, t, 0.5f);\n")
+        self.put("    return select(precise::log(s.high) + s.low / s.high, v * fma(-v, t, 1.0f), x < 0.25f);\n")
+        self.put("}\n")
+        self.put("\nstruct Sample { float value, left, right; };\n")
+        self.put("\ninline Sample evaluate(float a, float b, float tube) {\n")
+        self.put("    float e = select(precise::exp(-fabs(b)), 0.0f, b < -88.0f);\n")
+        self.put("    float soft = max(b, 0.0f) + margin(e);\n")
+        self.put("    float slope = select(e, 1.0f, b > 0.0f) / (1.0f + e);\n")
+        self.put("    soft = select(soft, select(e, b, b > 0.0f), fabs(b) > 32.0f);\n")
+        self.put("    slope = select(slope, select(e, 1.0f, b > 0.0f), fabs(b) > 32.0f);\n")
+        self.put("    float u = tube + soft, term = -precise::log(u), g = -slope / u;\n")
+        self.put("    bool large = a > 20.0f;\n")
+        self.put("    float power = select(precise::exp(select(a, -a, large)), 0.0f, fabs(a) > 88.0f);\n")
+        self.put("    Carry total = twoSum(power, term);\n")
+        self.put("    float z = total.high + total.low, mag = fabs(z);\n")
+        self.put("    float root = precise::sqrt(1.0f + z * z);\n")
+        self.put("    float h = margin(mag + mag * mag / (1.0f + root));\n")
+        self.put("    h = select(h, precise::log(max(mag, 1.0f)) + 0.6931471805599453f, mag > 65536.0f);\n")
+        self.put("    float w = select(0.0f, power, large);\n")
+        self.put("    float q = 1.0f + term * w, r = precise::sqrt(q * q + w * w);\n")
+        self.put("    return Sample{select(copysign(h, z), a + precise::log(q + r), large),\n")
+        self.put("                  select(power / root, 1.0f / r, large), select(g / root, (g * w) / r, large)};\n")
+        self.put("}\n")
+    }
+    fn pocket(self: &var Self) {
+        self.put("\nkernel void pocket(\n")
+        self.put("    device const float* inputs [[buffer(0)]],\n")
+        self.put("    device const float* seeds [[buffer(1)]],\n")
+        self.put("    device const float* table [[buffer(2)]],\n")
+        self.put("    device float* values [[buffer(3)]],\n")
+        self.put("    device float* slopes [[buffer(4)]],\n")
+        self.put("    constant ulong& rows [[buffer(5)]],\n")
+        self.put("    constant ulong& columns [[buffer(6)]],\n")
+        self.put("    constant ulong& count [[buffer(7)]],\n")
+        self.put("    constant ulong& tube [[buffer(8)]],\n")
+        self.group()
+        self.put("    ulong row = ulong(bid.x) * 256 + tid.x, k = bid.y;\n")
+        self.put("    if (row >= rows || k >= count) return;\n")
+        self.put("    ulong base = 6 * k, index = row * count + k;\n")
+        self.put("    float a = inputs[row * columns + uint(table[base])];\n")
+        self.put("    float b = inputs[row * columns + uint(table[base + 1])];\n")
+        self.put("    float extra = inputs[row * columns + uint(table[base + 2])];\n")
+        self.put("    uint depth = uint(table[base + 3]);\n")
+        self.put("    float weight = table[base + 5], seed = seeds[index] * weight;\n")
+        self.put("    float tau = max(as_type<float>(uint(tube)), 0.0001f);\n")
+        self.put("    Sample leaf = evaluate(a, b, tau);\n")
+        self.put("    float value = leaf.value, other = 0.0f, cross = 0.0f;\n")
+        self.put("    if (depth == 2) {\n")
+        self.put("        Sample top = evaluate(value, extra, tau);\n")
+        self.put("        value = top.value;\n")
+        self.put("        other = seed * top.right;\n")
+        self.put("        seed = seed * top.left;\n")
+        self.put("    } else if (depth == 3) {\n")
+        self.put("        Sample branch = evaluate(extra, a, tau);\n")
+        self.put("        Sample top = evaluate(value, branch.value, tau);\n")
+        self.put("        value = top.value;\n")
+        self.put("        float gain = seed * top.right;\n")
+        self.put("        other = gain * branch.left;\n")
+        self.put("        cross = gain * branch.right;\n")
+        self.put("        seed = seed * top.left;\n")
+        self.put("    }\n")
+        self.put("    values[index] = weight * value;\n")
+        self.put("    slopes[3 * index] = seed * leaf.left + cross;\n")
+        self.put("    slopes[3 * index + 1] = seed * leaf.right;\n")
+        self.put("    slopes[3 * index + 2] = other;\n")
+        self.put("}\n")
+    }
+    fn reduce(self: &var Self) {
+        self.put("\ninline Carry accumulateSquare(Carry prior, float x) {\n")
+        self.put("    float square = x * x;\n")
+        self.put("    float error = fma(x, x, -square);\n")
+        self.put("    Carry base = twoSum(prior.high, square);\n")
+        self.put("    float tail = (base.low + prior.low) + (isfinite(error) ? error : 0.0f);\n")
+        self.put("    float high = base.high + tail;\n")
+        self.put("    return Carry{high, tail - (high - base.high)};\n")
+        self.put("}\n")
+        self.put("\nkernel void reduce(\n")
+        self.put("    device const float* inputs [[buffer(0)]],\n")
+        self.put("    device const float* weights [[buffer(1)]],\n")
+        self.put("    device float* outputs [[buffer(2)]],\n")
+        self.put("    device float* scales [[buffer(3)]],\n")
+        self.put("    constant ulong& rows [[buffer(4)]],\n")
+        self.put("    constant ulong& columns [[buffer(5)]],\n")
+        self.put("    constant ulong& floor [[buffer(6)]],\n")
+        self.group()
+        self.put("    ulong row = bid.x;\n")
+        self.put("    if (row >= rows || columns == 0) return;\n")
+        self.put("    uint lane = tid.x;\n")
+        self.put("    ulong base = row * columns;\n")
+        self.put("    Carry sum = {0.0f, 0.0f};\n")
+        self.put("    for (ulong c = lane; c < columns; c += 256)\n")
+        self.put("        sum = accumulateSquare(sum, inputs[base + c]);\n")
+        self.put("    smem[lane] = sum.high + sum.low;\n")
+        self.put("    threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("    for (uint stride = 128; stride > 0; stride >>= 1) {\n")
+        self.put("        if (lane < stride) smem[lane] = smem[lane] + smem[lane + stride];\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("    }\n")
+        self.put("    float eps = max(as_type<float>(uint(floor)), 1.0e-12f);\n")
+        self.put("    float scale = 1.0f / precise::sqrt(smem[0] / float(columns) + eps);\n")
+        self.put("    if (lane == 0) scales[row] = scale;\n")
+        self.put("    for (ulong c = lane; c < columns; c += 256)\n")
+        self.put("        outputs[base + c] = inputs[base + c] * scale * weights[c];\n")
+        self.put("}\n")
+    }
+    fn run(self: &var Self) -> usize {
+        self.sum()
+        self.product()
+        self.wave()
+        self.scan()
+        self.operator()
+        self.pocket()
+        self.reduce()
+        early self.cursor > capacity => 0
+        self.cursor
+    }
+}
+
+pub fn emit(target: &var [u8]) -> usize {
+    let empty: [u8; 1] = [blank; 1]
+    let script = Script { target, source: &empty[..0], cursor: 0 }
+    script.run()
+}
+
+pub fn valid(source: &[u8]) -> bool {
+    early source.len() == 0 || source.len() > capacity => false
+    let empty: [u8; 1] = [blank; 1]
+    let script = Script { target: &var empty, source, cursor: 0 }
+    script.run() == source.len()
+}
