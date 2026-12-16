@@ -8,7 +8,7 @@ note = "Pure symbolic EML algebra and bounded zero-host numerical evolution lemm
 [[layout.seat]]
 path = "apps/*"
 anchor = ["main.sx"]
-note = "Command line display of a source term, its conditions and its reduced form."
+note = "Command line display of reduced EML terms and multimodal stream training, EMLC checkpointing, pure inference and Outlier X-Ray inspection."
 
 [[layout.file]]
 name = ["simplex.toml"]
@@ -33,4 +33,4 @@ skill = true
 
 [release.simplex]
 registry = "perish"
-lemmas = ["emlearn", "kernel", "evolve", "tensor", "stack", "device"]
+lemmas = ["emlearn", "kernel", "evolve", "tensor", "stack", "device", "stream", "archive"]

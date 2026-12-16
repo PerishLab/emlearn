@@ -1,0 +1,144 @@
+import kernel.budget
+import stack.layer
+import tensor.{matrix, pair, pocket}
+
+const zero: f32 = 0.0
+
+fn bounded(values: &[f32], count: usize) -> bool {
+    early count == 0 || values.len() < count => false
+    for index in 0..count {
+        early !pair.bounded(values[index]) => false
+    }
+    true
+}
+
+fn entry(item: pocket.Entry, columns: usize) -> bool {
+    early item.left >= columns || item.right >= columns => false
+    early item.extra >= columns => false
+    early item.depth < 1 || item.depth > 3 => false
+    pair.bounded(item.weight)
+}
+
+fn active(entries: &[pocket.Entry], count: usize, columns: usize) -> Option<usize> {
+    early entries.len() < count => Option.none
+    let total: usize = 0
+    for index in 0..count {
+        const item = entries[index]
+        early !entry(item, columns) => Option.none
+        total = total + pick(item.weight == zero, 0, 1)
+    }
+    Option.some(total)
+}
+
+fn decay(value: f32) -> f32 {
+    const floor: f32 = -88.0
+    early value < floor => zero
+    pair.power(value)
+}
+
+fn gate(value: f32) -> f32 {
+    const high: f32 = 32.0
+    const low: f32 = -32.0
+    early value > high => value
+    const rate = decay(zero - value.abs())
+    early value < low => rate
+    early value > zero => value + pair.margin(rate)
+    pair.margin(rate)
+}
+
+fn upper(left: f32, offset: f32) -> f32 {
+    const one: f32 = 1.0
+    const weight = decay(zero - left)
+    const scaled = offset * weight + one
+    const root = (scaled * scaled + weight * weight).sqrt()
+    left + pair.log(scaled + root)
+}
+
+fn leaf(left: f32, right: f32, tube: f32) -> f32 {
+    const minimum: f32 = 0.0001
+    const limit: f32 = 20.0
+    const width: f32 = pick(tube > minimum, tube, minimum) + gate(right)
+    const offset = zero - pair.log(width)
+    early left > limit => upper(left, offset)
+    const rate = decay(left)
+    const total = pair.sum(rate, offset).collapse()
+    pair.hammer(total)
+}
+
+fn evaluate(item: pocket.Entry, row: &[f32], tube: f32) -> f32 {
+    const one: f32 = 1.0
+    early item.weight == zero => zero
+    early item.depth == 1 && item.grade == 0 => item.weight * leaf(row[item.left], row[item.right], tube)
+    pocket.step(item, row, one, tube).value
+}
+
+fn branch(frame: pocket.Frame, inputs: &[f32], entries: &[pocket.Entry], outputs: &var [f32]) {
+    for row in 0..frame.rows {
+        const start = row * frame.columns
+        const slice = &inputs[start..(start + frame.columns)]
+        for column in 0..frame.columns {
+            outputs[start + column] = evaluate(entries[column], slice, frame.tube)
+        }
+    }
+}
+
+fn drain(ledger: &var budget.Budget) -> bool {
+    ledger.exhausted = true
+    false
+}
+
+fn bill(ledger: &var budget.Budget, shape: layer.Shape, live: usize) -> bool {
+    const avail = ledger.remaining()
+    const size = shape.rows * shape.columns
+    const third = avail / 3
+    early shape.depth > third / size => drain(ledger)
+    const trunk = shape.depth * size * 3
+    const spare = avail - trunk
+    early live > spare / shape.rows => drain(ledger)
+    ledger.charge(trunk + live * shape.rows)
+}
+
+pub fn run(shape: layer.Shape, pass: layer.Pass, ledger: &var budget.Budget) -> bool {
+    const local = shape
+    early !local.valid() => false
+    early shape.rows > pass.outputs.len() / shape.columns => false
+    const size = shape.rows * shape.columns
+    const bound = pass.weights.len() / shape.depth
+    early shape.columns > bound => false
+    const left = bound - shape.columns
+    early shape.rows > left / 2 => false
+    const rest = left - shape.rows * 2
+    early shape.columns > rest / shape.columns => false
+    const stride = shape.columns + shape.rows * 2 + shape.columns * shape.columns
+    const weights = shape.depth * stride
+    early shape.depth > pass.entries.len() / shape.columns => false
+    const sites = shape.depth * shape.columns
+    early !bounded(pass.inputs, size) || !bounded(pass.deltas, size) || !bounded(pass.weights, weights) => false
+    const live = switch active(pass.entries, sites, shape.columns) {
+        Option.some(value) => value
+        Option.none => pass.entries.len() + 1
+    }
+    early live > sites || !bill(ledger, shape, live) => false
+    let scales = List.filled(shape.rows, zero)
+    let drive = List.filled(size, zero)
+    const drift = List.filled(size, zero)
+    let position = List.filled(size, zero)
+    let speed = List.filled(size, zero)
+    pass.outputs[..size].copy(&pass.inputs[..size])
+    const rows = matrix.Range { start: 0, stop: shape.rows }
+    const scale = local.scale()
+    for step in 0..shape.depth {
+        const base = step * stride
+        const stop = base + shape.columns + shape.rows * 2
+        const head = step * shape.columns
+        early !matrix.band(matrix.Extent { rows: shape.rows, columns: shape.columns, floor: shape.floor }, matrix.Norm { inputs: &pass.outputs[..size], weights: &pass.weights[base..(base + shape.columns)], outputs: &var drive, scales: &var scales }, rows) => false
+        early !matrix.sweep(matrix.Wave { channels: shape.rows, steps: shape.columns }, matrix.Stream { rates: &pass.weights[(base + shape.columns)..stop], deltas: &pass.deltas[..size], drive: &drive, drift: &drift, position: &var position, speed: &var speed }, rows) => false
+        early !matrix.slice(matrix.Grid { batches: 1, rows: shape.rows, inner: shape.columns, columns: shape.columns }, matrix.Product { left: &position, right: &pass.weights[stop..(base + stride)], output: &var drive }, rows) => false
+        branch(pocket.Frame { rows: shape.rows, columns: shape.columns, count: shape.columns, tube: shape.tube }, &drive, &pass.entries[head..(head + shape.columns)], &var position)
+        for index in 0..size {
+            pass.outputs[index] = pass.outputs[index] + scale * (drive[index] + position[index])
+            early !pair.bounded(pass.outputs[index]) => false
+        }
+    }
+    true
+}

@@ -1,0 +1,13 @@
+schema = "simplex.lemma/v1"
+
+[lemma]
+scope = "perish"
+name = "archive"
+version = "0.1.0"
+channel = "stable"
+
+[deps]
+emlearn = { workspace = true }
+kernel = { workspace = true }
+tensor = { workspace = true }
+stack = { workspace = true }

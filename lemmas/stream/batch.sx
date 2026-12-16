@@ -1,0 +1,185 @@
+import kernel.{budget, scalar}
+import stream.{audio, image, symbol}
+import tensor.pair
+
+pub view Source {
+    pub audio: &[audio.Slice]
+    pub image: &[image.Patch]
+    pub symbol: &[symbol.Event]
+}
+
+pub struct Policy {
+    pub rows: usize
+    pub columns: usize
+    pub decay: f32
+    pub rate: f32
+    pub floor: f32
+}
+
+Policy : Copy {}
+
+pub view Frame {
+    pub inputs: &var [f32]
+    pub deltas: &var [f32]
+    pub mask: &var [usize]
+}
+
+struct Sample {
+    time: f32
+    lanes: [f32; 4]
+}
+
+Sample : Copy {}
+
+fn sound(item: audio.Slice) -> Sample {
+    Sample { time: item.time, lanes: [item.mean, item.power, item.flux, item.peak] }
+}
+
+fn light(item: image.Patch) -> Sample {
+    Sample { time: item.time, lanes: [item.level, item.edges, item.slopes, item.spread] }
+}
+
+fn bounded(item: Sample) -> bool {
+    for lane in 0..4 {
+        early !pair.bounded(item.lanes[lane]) => false
+    }
+    pair.bounded(item.time)
+}
+
+Source : Self {
+    fn size(self: &Self, channel: usize) -> usize {
+        early channel == 0 => self.audio.len()
+        early channel == 1 => self.image.len()
+        self.symbol.len()
+    }
+    fn read(self: &Self, channel: usize, index: usize) -> Sample {
+        early channel == 0 => sound(self.audio[index])
+        early channel == 1 => light(self.image[index])
+        const item = self.symbol[index]
+        Sample { time: item.time, lanes: item.lanes }
+    }
+    fn valid(self: &Self, ledger: &var budget.Budget) -> bool {
+        for channel in 0..3 {
+            const count = self.size(channel)
+            early !ledger.charge(count) => false
+            let last: f32 = 0.0
+            for index in 0..count {
+                const item = self.read(channel, index)
+                early !bounded(item) || item.time < last => false
+                last = item.time
+            }
+        }
+        true
+    }
+    fn choose(self: &Self, cursor: [usize; 3]) -> usize {
+        let result: usize = 3
+        let first: f32 = 0.0
+        for channel in 0..3 {
+            early cursor[channel] == self.size(channel) => continue
+            const item = self.read(channel, cursor[channel])
+            early result < 3 && item.time >= first => continue
+            first = item.time
+            result = channel
+        }
+        result
+    }
+}
+
+fn valid(rules: Policy) -> bool {
+    early rules.rows == 0 || rules.columns < 3 => false
+    early !pair.bounded(rules.decay) || rules.decay <= 0.0 => false
+    const rate = pair.bounded(rules.rate) && rules.rate >= 0.0
+    early !rate => false
+    pair.bounded(rules.floor) && rules.floor > 0.0
+}
+
+fn phase(value: f64) -> f64 {
+    const circle = 6.283185307179586
+    let angle = value
+    let count: usize = 0
+    loop {
+        early angle < circle => break
+        angle = angle * 0.5
+        count += 1
+    }
+    loop {
+        early count == 0 => break
+        count -= 1
+        angle = angle * 2.0
+        angle = pick(angle >= circle, angle - circle, angle)
+    }
+    angle
+}
+
+struct State {
+    position: [f64; 12]
+    speed: [f64; 12]
+    time: f32
+}
+
+State : Self {
+    fn transport(self: &var Self, rules: Policy, delta: f32) {
+        early delta == 0.0
+        const step = delta.as<f64>()
+        const angle = phase(rules.rate.as<f64>() * step).as<f32>()
+        const turn = pair.turn(angle).as<f64>()
+        const sine = pair.sine(angle).as<f64>()
+        const norm = scalar.root(turn * turn + sine * sine)
+        const loss = (0.0 - rules.decay.as<f64>() * step).as<f32>()
+        const scale = pair.power(loss).as<f64>() / scalar.maximum(1.0, norm)
+        for index in 0..12 {
+            const position = self.position[index]
+            const speed = self.speed[index]
+            self.position[index] = scale * (turn * position + sine * speed)
+            self.speed[index] = scale * (turn * speed - sine * position)
+        }
+    }
+    fn inject(self: &var Self, item: Sample, channel: usize) {
+        self.time = item.time
+        for lane in 0..4 {
+            const index = lane * 3 + channel
+            self.position[index] = self.position[index] + item.lanes[lane].as<f64>()
+        }
+    }
+}
+
+Frame : Self {
+    fn emit(self: &var Self, state: &State, row: usize, rules: Policy) -> bool {
+        for column in 0..rules.columns {
+            const value = state.position[column % 12].as<f32>()
+            early !pair.bounded(value) => false
+            self.inputs[row * rules.columns + column] = value
+        }
+        true
+    }
+    fn fill(self: &var Self, source: &Source, rules: Policy) -> Option<usize> {
+        let cursor: [usize; 3] = [0; 3]
+        let state = State { position: [0.0; 12], speed: [0.0; 12], time: 0.0 }
+        for row in 0..rules.rows {
+            const channel = source.choose(cursor)
+            early channel >= 3 => Option.none
+            const item = source.read(channel, cursor[channel])
+            const delta = item.time - state.time
+            state.transport(rules, delta)
+            state.inject(item, channel)
+            early !self.emit(&state, row, rules) => Option.none
+            for column in 0..rules.columns {
+                self.deltas[row * rules.columns + column] = pick(delta > rules.floor, delta, rules.floor)
+            }
+            self.mask[row] = channel
+            cursor[channel] += 1
+        }
+        Option.some(rules.rows)
+    }
+}
+
+pub fn align(rules: Policy, source: Source, frame: Frame, ledger: &var budget.Budget) -> Option<usize> {
+    early !valid(rules) || frame.mask.len() < rules.rows => Option.none
+    early frame.inputs.len() / rules.columns < rules.rows || frame.deltas.len() / rules.columns < rules.rows => Option.none
+    const total = source.audio.len() + source.image.len() + source.symbol.len()
+    early total < rules.rows || !ledger.charge(rules.rows * rules.columns) => Option.none
+    const streams = source
+    early !streams.valid(ledger) => Option.none
+    let output = frame
+    output.fill(&streams, rules)
+}

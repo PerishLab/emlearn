@@ -1,0 +1,320 @@
+import kernel.budget
+import stack.{hammer, layer}
+import tensor.{pair, pocket}
+
+pub struct Record {
+    pub scale: f32
+    pub ratio: f32
+    pub peak: usize
+    pub turns: usize
+    pub frozen: bool
+    pub channel: usize
+}
+
+Record : Copy {}
+
+pub view Model {
+    pub shape: layer.Shape
+    pub weights: &[f32]
+    pub deltas: &[f32]
+    pub entries: &[pocket.Entry]
+    pub records: &[Record]
+}
+
+pub view Target {
+    pub weights: &var [f32]
+    pub deltas: &var [f32]
+    pub entries: &var [pocket.Entry]
+    pub records: &var [Record]
+}
+
+struct Counts {
+    weights: usize
+    deltas: usize
+    sites: usize
+    total: usize
+}
+
+Counts : Copy {}
+
+view Page {
+    data: &var [u8]
+    cursor: usize
+}
+
+view Source {
+    bytes: &[u8]
+    cursor: usize
+}
+
+const magic: u32 = 0x434c4d45
+const version: u32 = 1
+const limit: usize = 4294967295
+const mask: u32 = 0xfffffcfe
+
+fn plan(depth: usize, rows: usize, columns: usize) -> Option<Counts> {
+    early depth == 0 || rows == 0 || columns == 0 => Option.none
+    early depth > limit || rows > limit || columns > limit => Option.none
+    early columns > limit / columns || rows > limit / 2 => Option.none
+    const band = rows * 2
+    const cell = columns * columns
+    early columns > limit - band || cell > limit - (columns + band) => Option.none
+    const stride = columns + band + cell
+    early depth > limit / stride || rows > limit / columns || depth > limit / columns => Option.none
+    const weights = depth * stride
+    const deltas = rows * columns
+    const sites = depth * columns
+    Option.some(Counts { weights, deltas, sites, total: 56 + 4 * (weights + deltas) + 44 * sites })
+}
+
+fn charge(ledger: &var budget.Budget, fee: usize) -> bool {
+    early fee <= ledger.remaining() => ledger.charge(fee)
+    ledger.exhausted = true
+    false
+}
+
+pub fn size(shape: layer.Shape) -> Option<usize> {
+    const local = shape
+    early !local.valid() || shape.floor <= 0.0 => Option.none
+    Option.some(plan(shape.depth, shape.rows, shape.columns)?.total)
+}
+
+fn entry(item: pocket.Entry, columns: usize) -> bool {
+    early item.left >= columns || item.right >= columns || item.extra >= columns => false
+    early item.grade > 2 || item.depth < 1 || item.depth > 3 => false
+    pair.bounded(item.weight)
+}
+
+fn mark(item: Record, depth: usize) -> bool {
+    const one: f32 = 1.0
+    early !pair.bounded(item.scale) || item.scale < one || item.channel >= 3 => false
+    early !pair.bounded(item.ratio) || item.ratio < one || item.turns > limit => false
+    item.peak >= depth && item.peak <= 7
+}
+
+fn bounded(values: &[f32], count: usize) -> bool {
+    early values.len() < count => false
+    for index in 0..count {
+        early !pair.bounded(values[index]) => false
+    }
+    true
+}
+
+fn site(item: hammer.Site) -> bool {
+    const one: f32 = 1.0
+    early !pair.bounded(item.scale) || item.scale < one || item.turns > limit => false
+    pair.bounded(item.ratio) && item.ratio >= one
+}
+
+pub fn capture(shape: layer.Shape, entries: &[pocket.Entry], sites: &[hammer.Site], records: &var [Record]) -> bool {
+    const local = shape
+    early !local.valid() || shape.floor <= 0.0 => false
+    const counts = switch plan(shape.depth, shape.rows, shape.columns) {
+        Option.some(value) => value
+        Option.none => Counts { weights: 0, deltas: 0, sites: 0, total: 0 }
+    }
+    early counts.total == 0 || entries.len() < counts.sites || sites.len() < counts.sites => false
+    early records.len() < counts.sites => false
+    for index in 0..counts.sites {
+        early !entry(entries[index], shape.columns) || !site(sites[index]) => false
+    }
+    for index in 0..counts.sites {
+        const current = entries[index]
+        const state = sites[index]
+        const peak: usize = pick(state.turns > 0 && current.depth < 3, 3, current.depth)
+        records[index] = Record { scale: state.scale, ratio: state.ratio, peak, turns: state.turns, frozen: state.frozen, channel: (index % shape.columns) % 3 }
+    }
+    true
+}
+
+fn seal(bytes: &[u8]) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325
+    const prime: u64 = 0x100000001b3
+    for index in 0..bytes.len() {
+        hash = (hash ^ bytes[index].as<u64>()) * prime
+    }
+    let mixed = (hash ^ (hash >> 30)) * 0xbf58476d1ce4e5b9
+    mixed = (mixed ^ (mixed >> 27)) * 0x94d049bb133111eb
+    mixed ^ (mixed >> 31)
+}
+
+Model : Self {
+    pub fn sites(self: &Self) -> Option<usize> {
+        const counts = plan(self.shape.depth, self.shape.rows, self.shape.columns)?
+        early !self.check(counts) => Option.none
+        Option.some(counts.sites)
+    }
+    pub fn pack(self: &Self, target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+        const counts = plan(self.shape.depth, self.shape.rows, self.shape.columns)?
+        early target.len() < counts.total || !self.check(counts) => Option.none
+        early !charge(ledger, counts.total / 4) => Option.none
+        let page = Page { data: target, cursor: 0 }
+        page.stamp(self.shape, counts)
+        for index in 0..counts.weights {
+            page.word(self.weights[index].bits<u32>())
+        }
+        for index in 0..counts.deltas {
+            page.word(self.deltas[index].bits<u32>())
+        }
+        for index in 0..counts.sites {
+            page.emit(self.entries[index], self.records[index])
+        }
+        page.wide(seal(&page.data[..page.cursor]))
+        Option.some(counts.total)
+    }
+    fn check(self: &Self, counts: Counts) -> bool {
+        const local = self.shape
+        early !local.valid() || self.shape.floor <= 0.0 => false
+        early !bounded(self.weights, counts.weights) || !bounded(self.deltas, counts.deltas) => false
+        early self.entries.len() < counts.sites || self.records.len() < counts.sites => false
+        for index in 0..counts.sites {
+            const current = self.entries[index]
+            early !entry(current, self.shape.columns) || !mark(self.records[index], current.depth) => false
+        }
+        true
+    }
+}
+
+Page : Self {
+    fn word(self: &var Self, value: u32) {
+        for lane in 0..4 {
+            self.data[self.cursor + lane] = (value >> (lane * 8).as<u32>()).as<u8>()
+        }
+        self.cursor = self.cursor + 4
+    }
+    fn wide(self: &var Self, value: u64) {
+        for lane in 0..8 {
+            self.data[self.cursor + lane] = (value >> (lane * 8).as<u64>()).as<u8>()
+        }
+        self.cursor = self.cursor + 8
+    }
+    fn stamp(self: &var Self, shape: layer.Shape, counts: Counts) {
+        self.word(magic)
+        self.word(version)
+        self.word(shape.depth.as<u32>())
+        self.word(shape.rows.as<u32>())
+        self.word(shape.columns.as<u32>())
+        self.word(shape.floor.bits<u32>())
+        self.word(shape.tube.bits<u32>())
+        self.word(shape.gain.bits<u32>())
+        self.word(counts.weights.as<u32>())
+        self.word(counts.deltas.as<u32>())
+        self.word(counts.sites.as<u32>())
+        self.word(0)
+    }
+    fn emit(self: &var Self, current: pocket.Entry, state: Record) {
+        self.word(current.left.as<u32>())
+        self.word(current.right.as<u32>())
+        self.word(current.extra.as<u32>())
+        self.word(current.depth.as<u32>())
+        self.word(current.grade.as<u32>())
+        self.word(current.weight.bits<u32>())
+        self.word(state.scale.bits<u32>())
+        self.word(state.ratio.bits<u32>())
+        self.word(state.peak.as<u32>())
+        self.word(state.turns.as<u32>())
+        const flag: u32 = pick(state.frozen, 1, 0)
+        self.word(flag | (state.channel.as<u32>() << 8))
+    }
+}
+
+Source : Self {
+    fn word(self: &var Self) -> u32 {
+        let value: u32 = 0
+        for lane in 0..4 {
+            value = value | (self.bytes[self.cursor + lane].as<u32>() << (lane * 8).as<u32>())
+        }
+        self.cursor = self.cursor + 4
+        value
+    }
+    fn quad(self: &var Self) -> u64 {
+        let value: u64 = 0
+        for lane in 0..8 {
+            value = value | (self.bytes[self.cursor + lane].as<u64>() << (lane * 8).as<u64>())
+        }
+        self.cursor = self.cursor + 8
+        value
+    }
+    fn verify(self: &var Self, count: usize) -> bool {
+        for index in 0..count {
+            early index >= count || !pair.bounded(self.word().bits<f32>()) => false
+        }
+        true
+    }
+    fn parse(self: &var Self, columns: usize) -> Option<pocket.Entry> {
+        const left = self.word().as<usize>()
+        const right = self.word().as<usize>()
+        const extra = self.word().as<usize>()
+        const depth = self.word().as<usize>()
+        const grade = self.word().as<usize>()
+        const item = pocket.Entry { left, right, extra, depth, grade, weight: self.word().bits<f32>() }
+        early !entry(item, columns) => Option.none
+        Option.some(item)
+    }
+    fn decode(self: &var Self, depth: usize) -> Option<Record> {
+        const scale = self.word().bits<f32>()
+        const ratio = self.word().bits<f32>()
+        const peak = self.word().as<usize>()
+        const turns = self.word().as<usize>()
+        const flags = self.word()
+        early (flags & mask) != 0 => Option.none
+        const item = Record { scale, ratio, peak, turns, frozen: (flags & 1) == 1, channel: (flags >> 8).as<usize>() }
+        early !mark(item, depth) => Option.none
+        Option.some(item)
+    }
+    fn validate(self: &var Self, shape: layer.Shape, counts: Counts) -> Option<bool> {
+        self.cursor = 48
+        early !self.verify(counts.weights) || !self.verify(counts.deltas) => Option.none
+        for index in 0..counts.sites {
+            early index >= counts.sites => Option.none
+            const item = self.parse(shape.columns)?
+            early self.decode(item.depth)?.channel >= 3 => Option.none
+        }
+        Option.some(true)
+    }
+}
+
+pub fn header(bytes: &[u8]) -> Option<layer.Shape> {
+    early bytes.len() < 56 => Option.none
+    let source = Source { bytes, cursor: 0 }
+    early source.word() != magic || source.word() != version => Option.none
+    const depth = source.word().as<usize>()
+    const rows = source.word().as<usize>()
+    const columns = source.word().as<usize>()
+    const floor = source.word().bits<f32>()
+    const tube = source.word().bits<f32>()
+    const shape = layer.Shape { depth, rows, columns, floor, tube, gain: source.word().bits<f32>() }
+    const weights = source.word().as<usize>()
+    const deltas = source.word().as<usize>()
+    const sites = source.word().as<usize>()
+    early source.word() != 0 || !shape.valid() || shape.floor <= 0.0 => Option.none
+    const counts = plan(shape.depth, shape.rows, shape.columns)?
+    early weights != counts.weights || deltas != counts.deltas => Option.none
+    early sites != counts.sites || bytes.len() != counts.total => Option.none
+    Option.some(shape)
+}
+
+pub fn unpack(bytes: &[u8], target: Target, ledger: &var budget.Budget) -> Option<layer.Shape> {
+    const shape = header(bytes)?
+    const counts = plan(shape.depth, shape.rows, shape.columns)?
+    early target.weights.len() < counts.weights || target.deltas.len() < counts.deltas => Option.none
+    early target.entries.len() < counts.sites || target.records.len() < counts.sites => Option.none
+    early !charge(ledger, counts.total / 4) => Option.none
+    const body = counts.total - 8
+    let source = Source { bytes, cursor: body }
+    early seal(&bytes[..body]) != source.quad() => Option.none
+    early !source.validate(shape, counts)? => Option.none
+    source.cursor = 48
+    for index in 0..counts.weights {
+        target.weights[index] = source.word().bits<f32>()
+    }
+    for index in 0..counts.deltas {
+        target.deltas[index] = source.word().bits<f32>()
+    }
+    for index in 0..counts.sites {
+        const item = source.parse(shape.columns)?
+        target.entries[index] = item
+        target.records[index] = source.decode(item.depth)?
+    }
+    Option.some(shape)
+}

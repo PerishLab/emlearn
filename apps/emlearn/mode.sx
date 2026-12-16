@@ -1,0 +1,240 @@
+import archive.{format, report}
+import device.{engine, infer}
+import file
+import kernel.budget
+import pure
+import stack.{hammer, layer, train}
+import stream.{audio, batch, image, symbol}
+import tensor.pocket
+
+const blank: u8 = 0
+const zero: f32 = 0.0
+const one: f32 = 1.0
+const standard: i64 = 1
+const limit: usize = 262144
+const slots: usize = 192
+
+fn empty() -> pocket.Entry {
+    pocket.Entry { left: 0, right: 0, extra: 0, depth: 1, grade: 0, weight: zero }
+}
+
+fn mark() -> format.Record {
+    format.Record { scale: one, ratio: one, peak: 1, turns: 0, frozen: false, channel: 0 }
+}
+
+pub view Paths {
+    pub archive: &[u8]
+    pub sound: &[u8]
+    pub picture: &[u8]
+    pub text: &[u8]
+}
+
+pub fn write(bytes: &[u8]) -> bool {
+    let offset: usize = 0
+    loop {
+        early offset == bytes.len() => break true
+        const count = Host.write(standard, &bytes[offset..])
+        early count <= 0 => break false
+        offset += count.as<usize>()
+    }
+}
+
+pub fn put(text: Text) -> bool {
+    let bytes: [u8; 512] = [blank; 512]
+    const size = text.write(&var bytes, 0)
+    size < bytes.len() && write(&bytes[..size])
+}
+
+fn number(value: usize) -> bool {
+    let bytes: [u8; 24] = [blank; 24]
+    early value == 0 => put("0")
+    let rest = value
+    let count: usize = 0
+    loop {
+        early rest == 0 || count == bytes.len() => break
+        bytes[count] = (0x30 + rest % 10).as<u8>()
+        rest = rest / 10
+        count += 1
+    }
+    let ordered: [u8; 24] = [blank; 24]
+    for index in 0..count {
+        ordered[index] = bytes[count - 1 - index]
+    }
+    write(&ordered[..count])
+}
+
+fn stamp(word: u32) -> bool {
+    let bytes: [u8; 8] = [blank; 8]
+    for index in 0..8 {
+        const shift = ((7 - index) * 4).as<u32>()
+        const lane = ((word >> shift) & 15).as<usize>()
+        bytes[index] = pick(lane < 10, (0x30 + lane).as<u8>(), (0x61 + lane - 10).as<u8>())
+    }
+    write(&bytes)
+}
+
+fn label(name: Text, value: usize) -> bool {
+    put(name) && number(value)
+}
+
+fn badge(name: Text, word: u32) -> bool {
+    put(name) && stamp(word)
+}
+
+fn digest(values: &[f32]) -> u32 {
+    let hash: u32 = 2166136261
+    for index in 0..values.len() {
+        hash = (hash ^ values[index].bits<u32>()) * 16777619
+    }
+    hash
+}
+
+fn exact(left: &[f32], right: &[f32]) -> bool {
+    early left.len() != right.len() => false
+    for index in 0..left.len() {
+        early left[index].bits<u32>() != right[index].bits<u32>() => false
+    }
+    true
+}
+
+fn ready(result: Option<bool>) -> i64 {
+    switch result {
+        Option.some(fine) => pick(fine, 0, 1)
+        Option.none => 2
+    }
+}
+
+fn ingest(paths: Paths, shape: layer.Shape, inputs: &var [f32], deltas: &var [f32]) -> Option<bool> {
+    let raw = List.filled(limit, blank)
+    let clips = [audio.Slice { time: zero, mean: zero, power: zero, flux: zero, peak: zero }; 128]
+    let patches = [image.Patch { time: zero, level: zero, edges: zero, slopes: zero, spread: zero }; 128]
+    let events = [symbol.Event { time: zero, code: 0, lanes: [zero; 4] }; 128]
+    const empty: usize = 0
+    let mask = List.filled(shape.rows, empty)
+    let ledger = budget.create(8000000)
+    const first = file.load(paths.sound, &var raw)?
+    const waves = audio.decode(&raw[..first], audio.Window { start: zero, width: 64, step: 64 }, &var clips, &var ledger)?
+    const second = file.load(paths.picture, &var raw)?
+    const tiles = image.decode(&raw[..second], image.Grid { rows: 2, columns: 2, start: 0.002, step: 0.008 }, &var patches, &var ledger)?
+    const third = file.load(paths.text, &var raw)?
+    const marks = symbol.decode(&raw[..third], symbol.Clock { start: 0.001, step: 0.003 }, &var events, &var ledger)?
+    const rules = batch.Policy { rows: shape.rows, columns: shape.columns, decay: 0.45, rate: 0.30, floor: 0.02 }
+    const rows = batch.align(rules, batch.Source { audio: &clips[..waves], image: &patches[..tiles], symbol: &events[..marks] }, batch.Frame { inputs, deltas, mask: &var mask }, &var ledger)?
+    Option.some(rows == shape.rows)
+}
+
+pub fn inspect(path: &[u8]) -> i64 {
+    ready(scan(path))
+}
+
+fn scan(path: &[u8]) -> Option<bool> {
+    let raw = List.filled(limit, blank)
+    const used = file.load(path, &var raw)?
+    const shape = format.header(&raw[..used])?
+    const count = shape.depth * shape.columns
+    early count > slots => Option.none
+    let weights = List.filled(shape.depth * shape.stride(), zero)
+    let deltas = List.filled(shape.rows * shape.columns, zero)
+    let entries: [pocket.Entry; slots] = [empty(); slots]
+    let records: [format.Record; slots] = [mark(); slots]
+    let ledger = budget.create(8000000)
+    const loaded = format.unpack(&raw[..used], format.Target { weights: &var weights, deltas: &var deltas, entries: &var entries[..count], records: &var records[..count] }, &var ledger)?
+    early loaded.depth != shape.depth => Option.none
+    let page = List.filled(65536, blank)
+    const length = report.render(format.Model { shape, weights: &weights, deltas: &deltas, entries: &entries[..count], records: &records[..count] }, &var page)?
+    Option.some(write(&page[..length]))
+}
+
+pub fn evaluate(paths: Paths) -> i64 {
+    const host = engine.open(2)
+    const result = forward(&host, paths)
+    const closed = engine.close(host)
+    early !closed => 1
+    ready(result)
+}
+
+fn forward(host: &engine.Engine, paths: Paths) -> Option<bool> {
+    let raw = List.filled(limit, blank)
+    const used = file.load(paths.archive, &var raw)?
+    const shape = format.header(&raw[..used])?
+    const total = shape.rows * shape.columns
+    const count = shape.depth * shape.columns
+    early count > slots => Option.none
+    let weights = List.filled(shape.depth * shape.stride(), zero)
+    let deltas = List.filled(total, zero)
+    let entries: [pocket.Entry; slots] = [empty(); slots]
+    let records: [format.Record; slots] = [mark(); slots]
+    let ledger = budget.create(8000000)
+    const loaded = format.unpack(&raw[..used], format.Target { weights: &var weights, deltas: &var deltas, entries: &var entries[..count], records: &var records[..count] }, &var ledger)?
+    early loaded.columns != shape.columns => Option.none
+    let inputs = List.filled(total, zero)
+    let steps = List.filled(total, zero)
+    early !ingest(paths, shape, &var inputs, &var steps)? => Option.none
+    let outputs = List.filled(total, zero)
+    let check = List.filled(total, zero)
+    const fast: usize = pick(host.accelerated(), 1, 0)
+    early !infer.forward(host, shape, layer.Pass { inputs: &inputs, weights: &weights, deltas: &steps, entries: &entries[..count], outputs: &var outputs }, &var ledger) => Option.none
+    early !pure.run(shape, layer.Pass { inputs: &inputs, weights: &weights, deltas: &steps, entries: &entries[..count], outputs: &var check }, &var ledger) => Option.none
+    early !label("infer accelerated=", fast) => Option.none
+    early !badge(" device=", digest(&outputs)) => Option.none
+    Option.some(badge(" pure=", digest(&check)) && put("\n"))
+}
+
+pub fn build(paths: Paths) -> i64 {
+    const host = engine.open(2)
+    const result = solidify(&host, paths)
+    const closed = engine.close(host)
+    early !closed => 1
+    ready(result)
+}
+
+fn solidify(host: &engine.Engine, paths: Paths) -> Option<bool> {
+    const shape = layer.Shape { depth: 8, rows: 4, columns: 6, floor: 0.00001, tube: 0.01, gain: 0.6 }
+    const total = shape.rows * shape.columns
+    const size = shape.depth * shape.stride()
+    let inputs = List.filled(total, zero)
+    let deltas = List.filled(total, zero)
+    early !ingest(paths, shape, &var inputs, &var deltas)? => Option.none
+    let targets = List.filled(total, zero)
+    for index in 0..total {
+        targets[index] = inputs[index] * 1.2 + 0.3
+    }
+    inputs[0] = zero + 4.2
+    inputs[total - 1] = zero - 3.6
+    targets[0] = zero + 48.0
+    targets[total - 1] = zero - 32.0
+    let weights = List.filled(size, zero)
+    let entries: [pocket.Entry; 48] = [empty(); 48]
+    let sites: [hammer.Site; 48] = [hammer.site(one); 48]
+    early !infer.seed(shape, infer.Store { weights: &var weights, entries: &var entries, sites: &var sites }) => Option.none
+    const fast: usize = pick(host.accelerated(), 1, 0)
+    let ledger = budget.create(64000000)
+    const session = infer.Session { host, shape, plan: train.Plan { steps: 192, rate: 0.035, clip: 0.5, active: true }, limit: 8192 }
+    const outcome = infer.fit(&session, infer.Batch { inputs: &inputs, deltas: &deltas, targets: &targets }, infer.Store { weights: &var weights, entries: &var entries, sites: &var sites }, &var ledger)?
+    let before = List.filled(total, zero)
+    let prior = List.filled(total, zero)
+    early !infer.forward(host, shape, layer.Pass { inputs: &inputs, weights: &weights, deltas: &deltas, entries: &entries, outputs: &var before }, &var ledger) => Option.none
+    early !pure.run(shape, layer.Pass { inputs: &inputs, weights: &weights, deltas: &deltas, entries: &entries, outputs: &var prior }, &var ledger) => Option.none
+    let records: [format.Record; 48] = [mark(); 48]
+    early !format.capture(shape, &entries, &sites, &var records) => Option.none
+    let raw = List.filled(limit, blank)
+    const model = format.Model { shape, weights: &weights, deltas: &deltas, entries: &entries, records: &records }
+    const bytes = model.pack(&var raw, &var ledger)?
+    early !file.save(paths.archive, &raw[..bytes]) => Option.none
+    let disk = List.filled(limit, blank)
+    const read = file.load(paths.archive, &var disk)?
+    early read != bytes => Option.none
+    let restored = List.filled(size, zero)
+    let steps = List.filled(total, zero)
+    let leaves: [pocket.Entry; 48] = [empty(); 48]
+    let marks: [format.Record; 48] = [mark(); 48]
+    const unpacked = format.unpack(&disk[..read], format.Target { weights: &var restored, deltas: &var steps, entries: &var leaves, records: &var marks }, &var ledger)?
+    let after = List.filled(total, zero)
+    let post = List.filled(total, zero)
+    early !infer.forward(host, unpacked, layer.Pass { inputs: &inputs, weights: &restored, deltas: &steps, entries: &leaves, outputs: &var after }, &var ledger) => Option.none
+    early !pure.run(unpacked, layer.Pass { inputs: &inputs, weights: &restored, deltas: &steps, entries: &leaves, outputs: &var post }, &var ledger) => Option.none
+    early !exact(&before, &after) || !exact(&prior, &post) => Option.none
+    early !label("train accelerated=", fast) || !label(" bytes=", bytes) => Option.none
+    early !label(" high=", outcome.limits.high) || !label(" active=", outcome.limits.active) => Option.none
+    Option.some(badge(" seal=", digest(&after)) && put(" drift=0\n"))
+}

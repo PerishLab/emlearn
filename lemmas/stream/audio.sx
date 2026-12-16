@@ -1,0 +1,154 @@
+import kernel.{budget, scalar}
+import tensor.pair
+
+pub struct Header {
+    pub channels: usize
+    pub rate: usize
+    pub bits: usize
+    pub frames: usize
+    pub offset: usize
+    pub length: usize
+}
+
+Header : Copy {}
+
+pub struct Slice {
+    pub time: f32
+    pub mean: f32
+    pub power: f32
+    pub flux: f32
+    pub peak: f32
+}
+
+Slice : Copy {}
+
+pub struct Window {
+    pub start: f32
+    pub width: usize
+    pub step: usize
+}
+
+Window : Copy {}
+
+fn word(bytes: &[u8]) -> usize {
+    bytes[0].as<usize>() + bytes[1].as<usize>() * 256
+}
+
+fn number(bytes: &[u8]) -> usize {
+    word(bytes) + word(&bytes[2..]) * 65536
+}
+
+fn format(bytes: &[u8], header: &var Header) -> bool {
+    early header.channels != 0 || bytes.len() < 16 || word(bytes) != 1 => false
+    header.channels = word(&bytes[2..])
+    header.rate = number(&bytes[4..])
+    header.bits = word(&bytes[14..])
+    const valid = header.channels > 0 && header.channels <= 8
+    early !valid || header.rate == 0 || header.rate > 384000 => false
+    early header.bits == 0 || header.bits > 32 || header.bits % 8 != 0 => false
+    word(&bytes[12..]) == header.channels * (header.bits / 8)
+}
+
+fn data(at: usize, size: usize, header: &var Header) -> bool {
+    const stride = header.channels * (header.bits / 8)
+    early header.frames != 0 || stride == 0 => false
+    early size == 0 || size % stride != 0 => false
+    header.offset = at
+    header.length = size
+    header.frames = size / stride
+    true
+}
+
+pub fn inspect(bytes: &[u8]) -> Option<Header> {
+    early bytes.len() < 12 || number(bytes) != 0x46464952 || number(&bytes[8..]) != 0x45564157 => Option.none
+    const size = number(&bytes[4..])
+    early size < 4 || size > bytes.len() - 8 => Option.none
+    const end = size + 8
+    let at: usize = 12
+    let header = Header { channels: 0, rate: 0, bits: 0, frames: 0, offset: 0, length: 0 }
+    loop {
+        early at == end => break
+        early end - at < 8 => Option.none
+        const tag = number(&bytes[at..])
+        const length = number(&bytes[at + 4..])
+        at += 8
+        early length > end - at => Option.none
+        const stop = at + length
+        early tag == 0x20746d66 && !format(&bytes[at..stop], &var header) => Option.none
+        early tag == 0x61746164 && !data(at, length, &var header) => Option.none
+        at = stop
+        early at == end => break
+        at += length % 2
+    }
+    early header.frames == 0 => Option.none
+    Option.some(header)
+}
+
+fn sample(bytes: &[u8]) -> f64 {
+    const width = bytes.len()
+    early width == 1 => (bytes[0].as<f64>() - 128.0) / 128.0
+    let raw = (bytes[width - 1] ^ 128).as<f64>() - 128.0
+    let scale = 128.0
+    for index in 1..width {
+        raw = raw * 256.0 + bytes[width - 1 - index].as<f64>()
+        scale = scale * 256.0
+    }
+    raw / scale
+}
+
+Header : Self {
+    fn mix(self: &Self, bytes: &[u8], index: usize) -> f32 {
+        const header = *self
+        const width = header.bits / 8
+        let sum = 0.0
+        for channel in 0..header.channels {
+            const at = header.offset + (index * header.channels + channel) * width
+            sum = sum + sample(&bytes[at..at + width])
+        }
+        (sum / header.channels.as<f64>()).as<f32>()
+    }
+    fn measure(self: &Self, bytes: &[u8], window: Window, first: usize) -> Slice {
+        const header = *self
+        let mean = pair.lift(0.0)
+        let power = pair.lift(0.0)
+        let flux = pair.lift(0.0)
+        let peak = 0.0
+        let last: f32 = 0.0
+        for index in 0..window.width {
+            const value = header.mix(bytes, first + index)
+            mean = mean.add(pair.lift(value))
+            power = power.add(pair.product(value, value))
+            peak = scalar.maximum(peak, scalar.absolute(value.as<f64>()))
+            const delta = (value - last) * 0.5
+            last = value
+            early index == 0 => continue
+            flux = flux.add(pair.product(delta, delta))
+        }
+        Slice {
+            time: window.start + first.as<f32>() / header.rate.as<f32>(),
+            mean: mean.collapse() / window.width.as<f32>(),
+            power: root(power.collapse(), window.width),
+            flux: root(flux.collapse(), window.width - 1),
+            peak: peak.as<f32>(),
+        }
+    }
+}
+
+fn root(total: f32, count: usize) -> f32 {
+    early count == 0 => 0.0
+    const average = total / count.as<f32>()
+    average.sqrt()
+}
+
+pub fn decode(bytes: &[u8], window: Window, target: &var [Slice], ledger: &var budget.Budget) -> Option<usize> {
+    early window.width == 0 || window.step == 0 => Option.none
+    early !pair.bounded(window.start) || window.start < 0.0 => Option.none
+    const header = inspect(bytes)?
+    early window.width > header.frames => Option.none
+    const count = 1 + (header.frames - window.width) / window.step
+    early count > target.len() || !ledger.charge(count * window.width * header.channels) => Option.none
+    for index in 0..count {
+        target[index] = header.measure(bytes, window, index * window.step)
+    }
+    Option.some(count)
+}
