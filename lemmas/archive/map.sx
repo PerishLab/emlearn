@@ -161,6 +161,7 @@ Lens : Self {
             layer(&var page, self.model, level)
         }
         const sites = self.model.shape.depth * self.model.shape.columns
+        page.edges(self.model, sites)
         page.highlights(self.model, sites, true)
         early page.failed => Option.none
         Option.some(page.cursor)

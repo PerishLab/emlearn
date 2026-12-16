@@ -195,6 +195,29 @@ Page : Self {
         early grade > 0 => self.put(" active\n")
         self.put(" live\n")
     }
+    fn partner(self: &var Self, column: usize, extra: usize) {
+        early column == extra => self.put("")
+        self.put("<->C")
+        self.number(extra.as<u64>())
+    }
+    pub fn edges(self: &var Self, model: format.Model, sites: usize) {
+        const columns = model.shape.columns
+        early columns == 0 || sites > model.entries.len() => self.fail()
+        for index in 0..sites {
+            const column = index % columns
+            const entry = model.entries[index]
+            early entry.extra >= columns => self.fail()
+            early entry.depth < 2 || entry.extra == column || entry.extra == entry.left => continue
+            const other = index - column + entry.extra
+            early entry.extra < column && model.entries[other].depth >= 2 && model.entries[other].extra == column => continue
+            self.put("EDGE L")
+            self.number((index / columns).as<u64>())
+            self.put(" C")
+            self.number(column.as<u64>())
+            self.partner(column, entry.extra)
+            self.put("\n")
+        }
+    }
     fn row(self: &var Self, model: format.Model, index: usize) {
         const layer = index / model.shape.columns
         const column = index % model.shape.columns
@@ -204,6 +227,7 @@ Page : Self {
         self.number(layer.as<u64>())
         self.put(" C")
         self.number(column.as<u64>())
+        self.partner(entry.left, pick(entry.depth >= 2, entry.extra, entry.left))
         self.channel(record.channel)
         self.put("tree ")
         self.number(record.peak.as<u64>())
@@ -247,6 +271,7 @@ pub fn render(model: format.Model, target: &var [u8]) -> Option<usize> {
     let page = Page { data: target, cursor: 0, failed: false }
     page.header(model, overview)
     page.summary(overview, counts)
+    page.edges(model, overview.sites)
     page.highlights(model, overview.sites, false)
     early page.failed => Option.none
     Option.some(page.cursor)

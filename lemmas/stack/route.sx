@@ -1,0 +1,183 @@
+import kernel.budget
+import tensor.{pair, pocket}
+
+const capacity: usize = 256
+const zero: f32 = 0.0
+
+pub view Matrix {
+    pub errors: &[f32]
+    pub columns: usize
+    pub limit: f32
+}
+
+struct Signal {
+    column: usize
+    mean: f64
+    norm: f64
+}
+
+Signal : Copy {}
+
+pub fn quota(columns: usize) -> usize {
+    early columns < 2 => columns
+    early columns > capacity * 20 / 3 => capacity
+    const amount = (columns * 3 - 1) / 20
+    pick(amount < 2, 2, amount)
+}
+
+pub fn width(entries: &[pocket.Entry]) -> usize {
+    for index in 1..entries.len() {
+        early entries[index].left == 0 && entries[index - 1].left == index - 1 && entries.len() % index == 0 => index
+    }
+    entries.len()
+}
+
+fn crowded(errors: &[f32], limit: u32, slots: usize) -> bool {
+    let count: usize = 0
+    for index in 0..errors.len() {
+        early errors[index].abs() <= limit.bits<f32>() => continue
+        count += 1
+        early count > slots => true
+    }
+    false
+}
+
+fn trim(low: f32, high: f32, errors: &[f32]) -> f32 {
+    const slots = quota(errors.len())
+    early !crowded(errors, low.bits<u32>(), slots) => low
+    let start = low.bits<u32>()
+    let stop = high.bits<u32>()
+    for bit in 0..31 {
+        early stop - start <= 1 => break
+        const middle = start + (stop - start) / 2
+        const dense = crowded(errors, middle, slots)
+        start = pick(dense, middle, start)
+        stop = pick(dense, stop, middle)
+    }
+    stop.bits<f32>()
+}
+
+pub fn gate(errors: &[f32], limit: f32) -> Option<f32> {
+    early errors.len() == 0 || limit <= zero || !pair.bounded(limit) => Option.none
+    let sum: f64 = 0.0
+    let peak = zero
+    for index in 0..errors.len() {
+        const value = errors[index].abs()
+        early !pair.bounded(value) => Option.none
+        sum = sum + value.as<f64>()
+        peak = pick(value > peak, value, peak)
+    }
+    early peak <= limit => Option.some(limit)
+    early errors.len() < 14 => Option.some(trim(limit, peak, errors))
+    const ceiling = sum * 2.0 / errors.len().as<f64>()
+    let base: f64 = 0.0
+    let count: usize = 0
+    for index in 0..errors.len() {
+        const value = errors[index].abs().as<f64>()
+        early value > ceiling => continue
+        base = base + value
+        count += 1
+    }
+    early count == 0 => Option.none
+    const floor = base * 2.5 / count.as<f64>()
+    early floor >= peak.as<f64>() => Option.some(peak)
+    Option.some(trim(pick(floor > limit.as<f64>(), floor.as<f32>(), limit), peak, errors))
+}
+
+fn prefer(left: usize, right: usize) -> bool {
+    left % 3 != right % 3 && (left + 1 < right || right + 1 < left)
+}
+
+Matrix : Self {
+    fn signal(self: &Self, column: usize, rows: usize) -> Signal {
+        let sum: f64 = 0.0
+        for row in 0..rows {
+            sum = sum + self.errors[row * self.columns + column].as<f64>()
+        }
+        const mean = sum / rows.as<f64>()
+        let square: f64 = 0.0
+        for row in 0..rows {
+            const delta = self.errors[row * self.columns + column].as<f64>() - mean
+            square = square + delta * delta
+        }
+        Signal { column, mean, norm: square.sqrt() }
+    }
+    fn score(self: &Self, left: Signal, right: Signal, rows: usize) -> f64 {
+        const first = left.mean.abs()
+        const last = right.mean.abs()
+        early rows == 1 => pick(first < last, first / last, last / first)
+        early left.norm == 0.0 || right.norm == 0.0 => 0.0
+        let sum: f64 = 0.0
+        for row in 0..rows {
+            const offset = row * self.columns
+            const one = self.errors[offset + left.column].as<f64>() - left.mean
+            const two = self.errors[offset + right.column].as<f64>() - right.mean
+            sum = sum + (one * two).abs()
+        }
+        const value = sum / (left.norm * right.norm)
+        pick(value >= 0.8, value, 0.0)
+    }
+    fn partner(self: &Self, source: Signal, signals: &[Signal], rows: usize) -> usize {
+        let best: f64 = 0.0
+        let target = source.column
+        for index in 0..signals.len() {
+            const other = signals[index]
+            early source.column == other.column => continue
+            const score = self.score(source, other, rows)
+            const bias: f64 = pick(prefer(source.column, other.column), 1.0, 0.0)
+            early score <= 0.0 || score + bias <= best => continue
+            best = score + bias
+            target = other.column
+        }
+        target
+    }
+    fn peaks(self: &Self, values: &var [f32]) -> bool {
+        for index in 0..self.errors.len() {
+            const value = self.errors[index].abs()
+            early !pair.bounded(value) => false
+            const column = index % self.columns
+            values[column] = pick(value > values[column], value, values[column])
+        }
+        true
+    }
+}
+
+pub fn discover(entries: &var [pocket.Entry], matrix: Matrix, ledger: &var budget.Budget) -> Option<usize> {
+    const columns = matrix.columns
+    early columns < 2 || matrix.errors.len() < columns || matrix.errors.len() % columns != 0 => Option.none
+    early entries.len() < columns || entries.len() % columns != 0 => Option.none
+    early !ledger.charge(matrix.errors.len()) || !ledger.charge(entries.len()) => Option.none
+    const rows = matrix.errors.len() / columns
+    const source = &matrix
+    let values = List.filled(columns, zero)
+    early !source.peaks(&var values) => Option.none
+    const limit = gate(&values, matrix.limit)?
+    const blank = Signal { column: 0, mean: 0.0, norm: 0.0 }
+    let signals: [Signal; capacity] = [blank; capacity]
+    let used: usize = 0
+    let targets = List.filled(columns, columns)
+    for column in 0..columns {
+        targets[column] = column
+        early values[column] <= limit => continue
+        early used >= capacity => Option.none
+        signals[used] = source.signal(column, rows)
+        used += 1
+    }
+    for index in 0..used {
+        early !ledger.charge(rows * used) => Option.none
+        const item = signals[index]
+        targets[item.column] = source.partner(item, &signals[..used], rows)
+    }
+    let changed: usize = 0
+    for index in 0..entries.len() {
+        let item = entries[index]
+        const column = index % columns
+        const target = pick(targets[column] == column, item.left, targets[column])
+        early rows == 1 && item.depth > 1 => continue
+        early item.extra == target => continue
+        item.extra = target
+        entries[index] = item
+        changed += 1
+    }
+    Option.some(changed)
+}
