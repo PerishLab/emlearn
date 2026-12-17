@@ -1,0 +1,162 @@
+import archive.{format, report}
+import bench.book
+import digest.history
+import kernel.budget
+import stack.layer
+
+const zero: f32 = 0.0
+
+pub struct Score {
+    pub blind: f32
+    pub rate: f32
+    pub short: f32
+    pub long: f32
+}
+
+Score : Copy {}
+
+pub view Test {
+    pub valid: &[u8]
+    pub blind: &[u8]
+    pub long: &[u8]
+}
+
+pub view Sheet {
+    pub net: book.Net
+    pub test: Test
+    pub gap: f32
+}
+
+fn name(kind: usize) -> Text {
+    const names: [Text; 4] = ["emlearn", "linear", "gate", "focus"]
+    names[kind]
+}
+
+fn fixed(page: &var report.Page, tag: Text, value: f32) {
+    page.put(tag)
+    const total = (value.abs().as<f64>() * 1000000.0 + 0.5).as<u64>()
+    page.put(pick(value < zero, "-", ""))
+    page.number(total / 1000000)
+    page.put(".")
+    let base: u64 = 100000
+    for index in 0..6 {
+        page.number(total / base % 10)
+        base = base / 10
+    }
+}
+
+fn stamp(page: &var report.Page, bytes: &[u8]) {
+    const digits: [Text; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    page.put(" seal=")
+    for offset in 0..8 {
+        const byte = bytes[bytes.len() - 1 - offset].as<usize>()
+        page.put(digits[byte / 16])
+        page.put(digits[byte % 16])
+    }
+}
+
+Score : Self {
+    pub fn exact(self: &Self, other: Score) -> bool {
+        early self.blind.bits<u32>() != other.blind.bits<u32>() || self.rate.bits<u32>() != other.rate.bits<u32>() => false
+        self.short.bits<u32>() == other.short.bits<u32>() && self.long.bits<u32>() == other.long.bits<u32>()
+    }
+    fn values(self: &Self, page: &var report.Page, train: bool) {
+        fixed(page, " blind_bpb=", self.blind)
+        for index in 0..pick(train, 1, 0) {
+            fixed(page, " blind_acc=", self.rate)
+        }
+        fixed(page, " long4x_bpb=", self.short)
+        fixed(page, " long8x_bpb=", self.long)
+    }
+    pub fn render(self: &Self, bytes: &[u8], train: bool, target: &var [u8]) -> Option<usize> {
+        let page = report.Page { data: target, cursor: 0, failed: false }
+        page.put(pick(train, "ARCHIVE bytes=", "INFER_READ bytes="))
+        page.number(bytes.len().as<u64>())
+        for index in 0..pick(train, 0, 1) {
+            self.values(&var page, false)
+        }
+        stamp(&var page, bytes)
+        page.put(pick(train, " drift=0\n", " sample="))
+        early page.failed => Option.none
+        Option.some(page.cursor)
+    }
+}
+
+pub fn restore(shape: layer.Shape, weights: &[f32], mass: &[f32], ledger: &var budget.Budget) -> Option<history.Tree> {
+    const base = book.size(0, shape)
+    early weights.len() <= base || mass.len() == 0 || mass[0] != 256.0 => Option.none
+    const size = weights[base].as<usize>()
+    early size < 2 || size > history.limit || size > mass.len() => Option.none
+    early (size + base + shape.columns - 1) / shape.columns != shape.rows => Option.none
+    let tree = history.create(size)
+    early !tree.load(&weights[base..], mass, ledger) => Option.none
+    Option.some(tree)
+}
+
+Sheet : Self {
+    pub fn pack(self: &Self, records: &[format.Record], target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+        const base = self.net.weights.len()
+        const width = self.net.shape.columns
+        const tree = self.net.tree
+        const rows = (base + tree.count() + width - 1) / width
+        const shape = layer.Shape { rows, ..self.net.shape }
+        let weights = List.filled(shape.depth * shape.stride(), zero)
+        let mass = List.filled(rows * width, zero)
+        weights[..base].copy(self.net.weights)
+        let keys = List.filled(tree.count(), zero)
+        const saved = tree.save(&var keys, &var mass)
+        early !saved => Option.none
+        weights[base..(base + keys.len())].copy(&keys)
+        mass[0] = zero + 256.0
+        const item = format.Model { shape, weights: &weights, deltas: &mass, entries: self.net.entries, records }
+        item.pack(target, ledger)
+    }
+    pub fn evaluate(self: &Self, ledger: &var budget.Budget) -> Option<Score> {
+        const blind = self.net.measure(self.test.blind, 64, ledger)?
+        const short = self.net.measure(self.test.long, 256, ledger)?
+        const long = self.net.measure(self.test.long, 512, ledger)?
+        Option.some(Score { blind: blind[0], rate: blind[1], short: short[0], long: long[0] })
+    }
+    fn state(self: &Self, page: &var report.Page) {
+        const start = self.net.bytes(64)
+        const end = self.net.bytes(512)
+        page.put("\nSTATE model=")
+        page.put(name(self.net.kind))
+        page.put(" t64=")
+        page.number(start.as<u64>())
+        page.put(" t256=")
+        const middle = self.net.bytes(256)
+        page.number(middle.as<u64>())
+        page.put(" t512=")
+        page.number(end.as<u64>())
+        page.put(" ratio=")
+        page.fixed(end.as<f32>() / start.as<f32>())
+        page.put("x\n")
+    }
+    pub fn show(self: &Self, target: &var [u8], ledger: &var budget.Budget) -> Option<Score> {
+        const check = self.net.probe(self.test.blind, ledger)?
+        early check[0] != 0 || check[1] != 0 || !(self.gap <= 0.00001) => Option.none
+        const valid = self.net.measure(self.test.valid, 64, ledger)?
+        const result = self.evaluate(ledger)?
+        let page = report.Page { data: target, cursor: 0, failed: false }
+        page.put("CAUSAL model=")
+        page.put(name(self.net.kind))
+        page.put(" leak=")
+        page.number(check[0].as<u64>())
+        page.put(" step_diff=")
+        page.number(check[1].as<u64>())
+        fixed(&var page, " gpu_diff=", self.gap)
+        self.state(&var page)
+        page.put("BPB model=")
+        page.put(name(self.net.kind))
+        page.put(" params=")
+        const total = self.net.total()
+        page.number(total.as<u64>())
+        fixed(&var page, " val_bpb=", valid[0])
+        result.values(&var page, true)
+        fixed(&var page, " deg8x=", result.long - result.blind)
+        page.put(" nan=0\n")
+        early page.failed => Option.none
+        Option.some(result)
+    }
+}

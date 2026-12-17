@@ -1,0 +1,14 @@
+pub fn encode(byte: u8, inputs: &var [f32], deltas: &var [f32]) -> bool {
+    early inputs.len() < 8 || inputs.len() != deltas.len() => false
+    const code = byte.as<usize>()
+    const edge = code == 10 || code == 123 || code == 125
+    const lead = code >= 194 && code <= 244
+    const gain: f32 = pick(edge || lead, 1.5, 0.5)
+    for lane in 0..inputs.len() {
+        const bit = (code >> (lane % 8)) & 1
+        const tag = pick(lane < 8, bit, pick(code % 8 == lane % 8, 1, 0))
+        inputs[lane] = (tag.as<f32>() * 2.0 - 1.0) * gain
+        deltas[lane] = (lane % 4 + 1).as<f32>() * 0.0625
+    }
+    true
+}

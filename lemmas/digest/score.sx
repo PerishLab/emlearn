@@ -1,0 +1,138 @@
+import digest.{echo, history}
+import kernel.budget
+import tensor.pair
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+const groups: usize = 16
+
+struct Blend {
+    prior: List<f32>
+    share: List<f32>
+    slot: usize
+}
+
+pub struct State {
+    blend: Blend
+    ring: echo.Ring
+    path: [usize; 13]
+    bytes: List<u8>
+    length: usize
+}
+
+pub fn create(native: bool, full: bool) -> State {
+    const blend = Blend { prior: List.filled(pick(native, 256, 0), zero), share: List.filled(pick(native, groups * 2, 0), zero), slot: groups }
+    State { blend, ring: echo.create(full), path: [0; 13], bytes: List.filled(pick(native, 512, 0), blank), length: 0 }
+}
+
+pub view Head {
+    pub tree: &history.Tree
+    pub weights: &[f32]
+    pub inputs: &[f32]
+    pub scores: &var [f32]
+}
+
+Blend : Self {
+    fn reset(self: &var Self) {
+        self.slot = groups
+        for index in 0..self.share.len() {
+            self.share[index] = zero
+        }
+    }
+    fn observe(self: &var Self, byte: u8, scores: &[f32]) {
+        early self.share.len() == 0
+        for index in 0..pick(self.slot < groups, 1, 0) {
+            self.share[self.slot] = self.share[self.slot] + self.prior[byte.as<usize>()]
+            self.share[self.slot + groups] = self.share[self.slot + groups] + 1.0
+        }
+        self.slot = byte.as<usize>() % groups
+        self.prior[..256].copy(scores)
+    }
+    fn mix(self: &var Self, scores: &var [f32], total: f32, local: f32) -> bool {
+        early !pair.bounded(local) || local <= zero => false
+        const rate = (self.share[self.slot] + 3.0) / (self.share[self.slot + groups] + 3.5)
+        for label in 0..256 {
+            const term = self.prior[label] / local
+            const other = scores[label] / total
+            const value = rate * term + (zero + 1.0 - rate) * other
+            early !pair.bounded(value) || value <= zero => false
+            scores[label] = value
+            self.prior[label] = term / (term + other)
+        }
+        true
+    }
+}
+
+State : Self {
+    pub fn size(self: &Self) -> usize {
+        self.bytes.len() + 15 * 8 + self.ring.size() + (self.blend.prior.len() + self.blend.share.len()) * 4
+    }
+    pub fn reset(self: &var Self) {
+        self.length = 0
+        self.blend.reset()
+    }
+    fn copy(self: &Self, scores: &var [f32]) -> bool {
+        const stop = self.length
+        early stop < 4 => true
+        let best: usize = 2
+        let mark: usize = 0
+        for row in 3..stop {
+            early self.bytes[row - 1] != self.bytes[stop - 1] => continue
+            let span: usize = 1
+            loop {
+                early span == row || span == 32 => break
+                early self.bytes[row - 1 - span] != self.bytes[stop - 1 - span] => break
+                span += 1
+            }
+            early span < best || span < 3 => continue
+            best = span
+            mark = row
+        }
+        early mark == 0 => true
+        const slot = self.bytes[mark].as<usize>()
+        const gain = pick(best > 11, 11, best) - 2
+        scores[slot] = scores[slot] + gain.as<f32>() * gain.as<f32>() * 0.0125
+        true
+    }
+    fn advance(self: &var Self, byte: u8, scores: &var [f32]) -> bool {
+        early self.bytes.len() == 0 => true
+        early self.length == self.bytes.len() => false
+        self.bytes[self.length] = byte
+        self.length += 1
+        self.copy(scores)
+    }
+    pub fn predict(self: &var Self, byte: u8, head: Head, ledger: &var budget.Budget) -> bool {
+        const width = head.inputs.len()
+        early width == 0 || head.weights.len() != width * 257 * 256 || head.scores.len() != 256 => false
+        early !ledger.charge(256 * (width * 2 + history.span) + self.length * 32) => false
+        early !head.tree.predict(&var self.path, byte, head.scores) => false
+        early !self.advance(byte, head.scores) => false
+        self.blend.observe(byte, head.scores)
+        early !self.ring.apply(byte, head.scores, ledger) => false
+        const base = (byte.as<usize>() + 1) * width * 256
+        let sum = zero
+        let local = zero
+        for label in 0..256 {
+            let value = zero
+            for lane in 0..width {
+                const index = lane * 256 + label
+                const weight = head.weights[index] + head.weights[base + index]
+                value = value + weight * head.inputs[lane]
+            }
+            const gain = pair.power(value * 0.125)
+            const mass = head.scores[label] * gain
+            early !pair.bounded(mass) || mass <= zero => false
+            head.scores[label] = mass
+            sum = sum + mass
+            early self.bytes.len() == 0 => continue
+            self.blend.prior[label] = self.blend.prior[label] * gain
+            local = local + self.blend.prior[label]
+        }
+        early !pair.bounded(sum) || sum <= zero => false
+        early self.bytes.len() != 0 => self.blend.mix(head.scores, sum, local)
+        for label in 0..256 {
+            head.scores[label] = head.scores[label] / sum
+        }
+        true
+    }
+}

@@ -1,6 +1,6 @@
 import digest.{gate, model}
 import kernel.budget
-import stack.{chain, layer, loss, step, train}
+import stack.{chain, layer, loss, project, step, train}
 import tensor.{matrix, pair, pocket}
 
 const zero: f32 = 0.0
@@ -87,7 +87,9 @@ pub fn valid(shape: layer.Shape, batch: chain.Batch) -> bool {
     early batch.inputs.len() < size || batch.inputs.len() % size != 0 => false
     const batches = batch.inputs.len() / size
     early batch.deltas.len() < batch.inputs.len() || batch.labels.len() < batches * shape.rows => false
-    early !(&batch.head).valid() || batch.head.columns != shape.columns || batch.head.rows > shape.rows => false
+    const wide = batch.head.columns == 256 && batch.head.count == 256
+    const aligned = wide || batch.head.columns == shape.columns
+    early !(&batch.head).valid() || !aligned || batch.head.rows > shape.rows => false
     const tail = shape.rows - batch.head.rows
     for item in 0..batches {
         for row in tail..shape.rows {
@@ -134,7 +136,7 @@ pub fn fit(task: chain.Task, batch: chain.Batch, store: chain.Store, ledger: &va
         const marks = model.record(&batch.inputs[start..(start + size)], run, &var cache)?
         early marks > shape.depth * shape.rows => Option.none
         early !step.clear(&var seeds, size) => Option.none
-        last = loss.entropy(batch.head, &batch.labels[(mark + tail)..(mark + shape.rows)], &outputs[(tail * width)..size], &var seeds[(tail * width)..size])?
+        last = project.grade(&batch.labels[(mark + tail)..(mark + shape.rows)], batch.head, project.Pass { inputs: &outputs[(tail * width)..size], seeds: &var seeds[(tail * width)..size], weights: &var store.weights[total..] }, step.schedule(turn, task.plan.steps, 0.25))?
         early !backward(chain.Trace { shape, weights: store.weights, deltas: &batch.deltas[start..(start + size)], entries: store.entries, seeds: &var seeds, slopes: &var slopes[..total] }, &cache, chain.Bank { extra: &var slopes[total..(total + extra)], steps: &var steps, ledger }) => Option.none
         early train.bound(&var slopes, 1.0) < zero => Option.none
         early !step.tune(turn, task.plan, loss.State { carry: &var carry[..total], weights: &var store.weights[..total], scales: &var scales[..total], slopes: &slopes[..total] }) => Option.none

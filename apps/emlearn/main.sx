@@ -1,8 +1,10 @@
 import bench
 import corpus
 import emlearn.form
+import file
 import mode
 import patch
+import read
 import recall
 import write
 
@@ -49,6 +51,7 @@ Page : Self {
 }
 
 fn help() -> i64 {
+    early !mode.put("emlearn read ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8 LONG_UTF8 [full|micro]\nemlearn read ARCHIVE BLIND_UTF8 LONG_UTF8\n") => 1
     early !mode.put("emlearn EXPR\nEXPR = 1 | a..z | E(EXPR,EXPR)\nE(a,b) = exp(a) - ln(b). Real expressions only. All requirements apply.\nMaximum depth 64, 4095 input bytes, 512 nodes. Try E(1,x).\nemlearn inspect ARCHIVE\nemlearn infer ARCHIVE AUDIO IMAGE SYMBOL\nemlearn train ARCHIVE AUDIO IMAGE SYMBOL\n") => 1
     early !mode.put("emlearn scale ARCHIVE WAV PGM TXT full|micro\nemlearn map ARCHIVE BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn bench ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT [MASKED_WAV MASKED_PGM MASKED_TXT] TRAP_WAV TRAP_PGM TRAP_TXT\n") => 1
     early !mode.put("emlearn write ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT\nemlearn recall ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT\nemlearn patch BASE PATCHED ST_WAV ST_PGM ST_TXT TE_WAV TE_PGM TE_TXT BL_WAV BL_PGM BL_TXT [shift|raw]\n") => 1
@@ -73,29 +76,23 @@ fn display(input: &[u8]) -> i64 {
     }
 }
 
-fn argument(index: i64, target: &var [u8]) -> Option<usize> {
-    early Host.span(index) >= target.len().as<i64>() => Option.none
-    const length = Host.load(index, target)
-    early length <= 0 || length >= target.len().as<i64>() => Option.none
-    Option.some(length.as<usize>())
-}
-
 fn command() -> Option<i64> {
     const count = Host.count()
     let verb = List.filled(capacity, blank)
     let first = List.filled(capacity, blank)
-    const head = argument(1, &var verb)?
-    const main = argument(2, &var first)?
+    const head = file.argument(1, &var verb)?
+    const main = file.argument(2, &var first)?
     const action = &verb[..head]
     const archive = &first[..main]
+    early action == "read" => read.run(archive, count)
     early count == 3 && action == "inspect" => Option.some(mode.inspect(archive))
     early count == 3 => Option.none
     let second = List.filled(capacity, blank)
     let third = List.filled(capacity, blank)
     let last = List.filled(capacity, blank)
-    const sound = argument(3, &var second)?
-    const picture = argument(4, &var third)?
-    const text = argument(5, &var last)?
+    const sound = file.argument(3, &var second)?
+    const picture = file.argument(4, &var third)?
+    const text = file.argument(5, &var last)?
     const paths = corpus.Paths { archive, sound: &second[..sound], picture: &third[..picture], text: &last[..text] }
     early count == 9 && action == "map" => compare(0, paths)
     early count == 9 && action == "write" => compare(3, paths)
@@ -112,7 +109,7 @@ fn command() -> Option<i64> {
 
 fn scale(paths: corpus.Paths) -> Option<i64> {
     let name = List.filled(capacity, blank)
-    const size = argument(6, &var name)?
+    const size = file.argument(6, &var name)?
     Option.some(bench.scale(&name[..size], paths))
 }
 
@@ -120,9 +117,9 @@ fn compare(kind: usize, paths: corpus.Paths) -> Option<i64> {
     let wave = List.filled(capacity, blank)
     let image = List.filled(capacity, blank)
     let text = List.filled(capacity, blank)
-    const a = argument(6, &var wave)?
-    const b = argument(7, &var image)?
-    const c = argument(8, &var text)?
+    const a = file.argument(6, &var wave)?
+    const b = file.argument(7, &var image)?
+    const c = file.argument(8, &var text)?
     let first = corpus.Paths { archive: paths.archive, sound: paths.sound, picture: paths.picture, text: paths.text }
     let second = corpus.Paths { archive: paths.archive, sound: paths.sound, picture: paths.picture, text: paths.text }
     let third = corpus.Paths { archive: paths.archive, sound: paths.sound, picture: paths.picture, text: paths.text }
@@ -133,18 +130,18 @@ fn compare(kind: usize, paths: corpus.Paths) -> Option<i64> {
     let sound = List.filled(capacity, blank)
     let picture = List.filled(capacity, blank)
     let symbol = List.filled(capacity, blank)
-    const d = argument(9, &var sound)?
-    const e = argument(10, &var picture)?
-    const f = argument(11, &var symbol)?
+    const d = file.argument(9, &var sound)?
+    const e = file.argument(10, &var picture)?
+    const f = file.argument(11, &var symbol)?
     let extra = corpus.Paths { archive: paths.archive, sound: &sound[..d], picture: &picture[..e], text: &symbol[..f] }
     let copy = corpus.Paths { archive: paths.archive, sound: &wave[..a], picture: &image[..b], text: &text[..c] }
     early kind == 1 => Option.some(bench.run(bench.Set { train: first, blind: next, masked: copy, trap: extra }, true))
     let tail = List.filled(capacity, blank)
     let frame = List.filled(capacity, blank)
     let note = List.filled(capacity, blank)
-    const g = argument(12, &var tail)?
-    const h = argument(13, &var frame)?
-    const i = argument(14, &var note)?
+    const g = file.argument(12, &var tail)?
+    const h = file.argument(13, &var frame)?
+    const i = file.argument(14, &var note)?
     let trap = corpus.Paths { archive: paths.archive, sound: &tail[..g], picture: &frame[..h], text: &note[..i] }
     Option.some(bench.run(bench.Set { train: first, blind: next, masked: extra, trap }, true))
 }
@@ -157,13 +154,13 @@ fn repair(base: &[u8], target: &[u8], wave: &[u8], image: &[u8]) -> Option<i64> 
     let d = List.filled(capacity, blank)
     let e = List.filled(capacity, blank)
     let f = List.filled(capacity, blank)
-    const t = argument(6, &var text)?
-    const g = argument(7, &var a)?
-    const h = argument(8, &var b)?
-    const i = argument(9, &var c)?
-    const j = argument(10, &var d)?
-    const k = argument(11, &var e)?
-    const l = argument(12, &var f)?
+    const t = file.argument(6, &var text)?
+    const g = file.argument(7, &var a)?
+    const h = file.argument(8, &var b)?
+    const i = file.argument(9, &var c)?
+    const j = file.argument(10, &var d)?
+    const k = file.argument(11, &var e)?
+    const l = file.argument(12, &var f)?
     let train = corpus.Paths { archive: base, sound: wave, picture: image, text: &text[..t] }
     let test = corpus.Paths { archive: target, sound: &a[..g], picture: &b[..h], text: &c[..i] }
     let blind = corpus.Paths { archive: target, sound: &d[..j], picture: &e[..k], text: &f[..l] }
@@ -174,7 +171,7 @@ fn repair(base: &[u8], target: &[u8], wave: &[u8], image: &[u8]) -> Option<i64> 
 fn shift(count: i64) -> Option<bool> {
     early count != 14 => Option.some(true)
     let flag = List.filled(capacity, blank)
-    const size = argument(13, &var flag)?
+    const size = file.argument(13, &var flag)?
     const text = &flag[..size]
     early text == "shift" => Option.some(true)
     early text == "raw" => Option.some(false)
@@ -190,13 +187,14 @@ fn dispatch() -> i64 {
 
 pub fn main() -> i64 {
     const count = Host.count()
+    early count == 5 || count == 8 => dispatch()
     early count == 3 || count == 6 => dispatch()
     early count == 7 || count == 9 => dispatch()
     early count == 12 || count == 13 || count == 14 => dispatch()
     early count == 15 => dispatch()
     early count != 2 => reject()
     let bytes = List.filled(capacity, blank)
-    switch argument(1, &var bytes) {
+    switch file.argument(1, &var bytes) {
         Option.none => reject()
         Option.some(length) => {
             const input = &bytes[..length]

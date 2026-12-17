@@ -1,0 +1,39 @@
+import kernel.budget
+import stream.symbol
+import tensor.code
+
+pub fn validate(bytes: &[u8], ledger: &var budget.Budget) -> Option<usize> {
+    early bytes.len() == 0 || !ledger.charge(bytes.len()) => Option.none
+    let offset: usize = 0
+    loop {
+        early offset == bytes.len() => break
+        const mark = symbol.next(bytes, offset)?
+        early mark[0] == 0 => Option.none
+        offset = mark[1]
+    }
+    Option.some(offset)
+}
+
+pub view Window {
+    pub inputs: &var [f32]
+    pub deltas: &var [f32]
+    pub labels: &var [usize]
+}
+
+pub fn encode(byte: u8, inputs: &var [f32], deltas: &var [f32]) -> bool {
+    code.encode(byte, inputs, deltas)
+}
+
+pub fn window(bytes: &[u8], offset: usize, target: Window, ledger: &var budget.Budget) -> Option<usize> {
+    const rows = target.labels.len()
+    early offset >= bytes.len() || rows == 0 || rows >= bytes.len() - offset => Option.none
+    const width = target.inputs.len() / rows
+    early width * rows != target.inputs.len() || target.deltas.len() != target.inputs.len() => Option.none
+    early !ledger.charge(target.inputs.len()) => Option.none
+    for row in 0..rows {
+        const base = row * width
+        early !encode(bytes[offset + row], &var target.inputs[base..(base + width)], &var target.deltas[base..(base + width)]) => Option.none
+        target.labels[row] = bytes[offset + row + 1].as<usize>()
+    }
+    Option.some(rows)
+}
