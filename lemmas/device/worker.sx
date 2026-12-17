@@ -138,13 +138,14 @@ view Tile {
 
 fn band(job: &Tile, output: &var [f32]) {
     for line in job.range.start..job.range.stop {
-        const base = line / job.grid.rows * job.grid.inner
-        const start = (line - job.range.start) * job.grid.columns
         for inner in 0..job.grid.inner {
             const scale = job.left[line * job.grid.inner + inner]
-            const offset = (base + inner) * job.grid.columns
-            for column in 0..job.grid.columns {
-                output[start + column] = output[start + column] + scale * job.right[offset + column]
+            const offset = (line / job.grid.rows * job.grid.inner + inner) * job.grid.columns
+            for column in 0..(job.grid.columns / 8 * 8) {
+                output[(line - job.range.start) * job.grid.columns + column] = (scale.as<f64>() * job.right[offset + column].as<f64>() + output[(line - job.range.start) * job.grid.columns + column].as<f64>()).as<f32>()
+            }
+            for column in (job.grid.columns / 8 * 8)..job.grid.columns {
+                output[(line - job.range.start) * job.grid.columns + column] = output[(line - job.range.start) * job.grid.columns + column] + scale * job.right[offset + column]
             }
         }
     }

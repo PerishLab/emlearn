@@ -1,0 +1,197 @@
+import device.engine
+import gpu
+import stack.{layer, loss}
+import tensor.{driver, pair, pocket}
+
+pub struct Carry {
+    pub base: usize
+    pub ready: bool
+}
+
+pub struct Trail {
+    pub inputs: gpu.Buffer
+    pub steps: gpu.Buffer
+    pub main: gpu.Buffer
+    pub pool: gpu.Buffer
+    pub carry: Carry
+    pub train: bool
+}
+
+pub view Frame {
+    pub weights: &gpu.Buffer
+    pub bytes: &var [u8]
+}
+
+pub view Task {
+    pub host: &engine.Engine
+    pub weights: &var [f32]
+    pub last: bool
+}
+
+pub struct Buffers {
+    pub even: u64
+    pub odd: u64
+    pub scales: u64
+    pub position: u64
+    pub speed: u64
+    pub product: u64
+}
+
+Buffers : Copy {}
+
+pub struct Bank {
+    pub weights: u64
+    pub table: u64
+    pub deltas: u64
+    pub drive: u64
+    pub branch: u64
+    pub slopes: u64
+}
+
+Bank : Copy {}
+
+struct Slots {
+    inputs: u64
+    steps: u64
+    main: u64
+    extra: u64
+}
+
+Slots : Copy {}
+
+pub view Plan {
+    pub host: &engine.Engine
+    pub shape: layer.Shape
+    pub state: Buffers
+    pub bank: Bank
+}
+
+pub fn create(train: bool, host: &engine.Engine, shape: layer.Shape, batch: &var engine.Batch) -> Option<Trail> {
+    const local = shape
+    const size = local.rows * local.columns
+    const span: usize = pick(train, size, 1)
+    const total: usize = pick(train, local.depth * local.stride(), 1)
+    const count: usize = pick(train, shape.depth * shape.columns, 1)
+    const inputs = host.acquire(span, batch)
+    const steps = host.acquire(span, batch)
+    const main = host.acquire(total, batch)
+    switch host.acquire(count + total * 3 + 1, batch) {
+        Option.none => {
+            const faults = host.discard(inputs) + host.discard(steps) + host.discard(main)
+            early faults > 0 => Option.none
+            Option.none
+        }
+        Option.some(pool) => Option.some(Trail { inputs: inputs?, steps: steps?, main: main?, pool, carry: Carry { base: count, ready: false }, train })
+    }
+}
+
+pub fn drop(item: Option<Trail>, host: &engine.Engine) -> usize {
+    switch item {
+        Option.none => 0
+        Option.some(trail) => trail.close(host)
+    }
+}
+
+Carry : Self {
+    pub fn mark(self: &var Self, ready: bool) {
+        self.ready = ready
+    }
+}
+
+Trail : Self {
+    pub fn close(self: Self, host: &engine.Engine) -> usize {
+        pick(host.release(self.inputs), 0, 1) + pick(host.release(self.steps), 0, 1) + pick(host.release(self.main), 0, 1) + pick(host.release(self.pool), 0, 1)
+    }
+    pub fn tune(self: &var Self, rate: loss.Rate, frame: Frame, task: Task) -> usize {
+        early !self.train => 2
+        const count = task.weights.len()
+        const zero: f32 = 0.0
+        early count == 0 || !pair.bounded(rate.step) || rate.step <= zero => 2
+        early (self.carry.base + count * 3 + 1).as<u64>() * 4 > self.pool.size() => 2
+        early !pair.bounded(rate.decay) || rate.decay < zero || rate.decay >= 1.0 => 2
+        early !pair.bounded(rate.floor) || rate.floor <= zero || !pair.bounded(rate.limit) => 2
+        early rate.limit < zero => 2
+        const term = pick(rate.decay == zero, zero, pair.log(rate.decay))
+        const power = (rate.turn + 1).as<f32>() * term
+        const factor: f32 = pick(rate.decay == zero || power < -88.0, zero, pair.power(power))
+        const bias: f32 = 1.0 - factor
+        early !pair.bounded(bias) || bias <= zero => 2
+        const first = !self.carry.ready
+        const mark = ((self.carry.base + count * 3) * 4).as<u64>()
+        const blank: [u8; 4] = [0; 4]
+        early first && !task.host.send(&var self.pool, mark, &blank) => 2
+        const slots: [u64; 3] = [frame.weights.raw(), self.main.raw(), self.pool.raw()]
+        const scalars: [u64; 8] = [count.as<u64>(), pick(first, 1, 0), rate.step.bits<u32>().as<u64>(), rate.decay.bits<u32>().as<u64>(), bias.bits<u32>().as<u64>(), rate.floor.bits<u32>().as<u64>(), rate.limit.bits<u32>().as<u64>(), self.carry.base.as<u64>()]
+        const width = ((count + 255) / 256).as<u32>()
+        early !task.host.invoke(10, gpu.Launch { grid: [width, 1, 1], block: [256, 1, 1], shared: 0 }, gpu.Bind { buffers: &slots, scalars: &scalars }) => 2
+        const more = !task.last
+        self.carry.mark(more)
+        early !task.last => 1
+        early frame.bytes.len() < 4 || !task.host.sync() => 2
+        early engine.tally(self.pool.read(mark, &var frame.bytes[..4])) != 1 => 2
+        for index in 0..4 {
+            early frame.bytes[index] != 0 => 2
+        }
+        early !download(frame.weights, task.weights, frame.bytes) => 2
+        1
+    }
+}
+
+fn download(buffer: &gpu.Buffer, values: &var [f32], bytes: &var [u8]) -> bool {
+    const size = values.len() * 4
+    early size > bytes.len() || engine.tally(buffer.read(0, &var bytes[..size])) != 1 => false
+    driver.decode(&bytes[..size], values) && driver.bounded(values, values.len())
+}
+
+Plan : Self {
+    pub fn run(self: &Self, trail: &var Trail, bytes: &var [u8], target: layer.Reverse) -> bool {
+        const shape = self.shape
+        const size = shape.rows * shape.columns
+        const total = shape.depth * shape.stride()
+        const count = shape.depth * shape.columns
+        early !driver.encode(&target.seeds[..size], bytes) => false
+        early !self.host.send(&var trail.inputs, 0, &bytes[..(size * 4)]) => false
+        const slots = Slots { inputs: trail.inputs.raw(), steps: trail.steps.raw(), main: trail.main.raw(), extra: trail.pool.raw() }
+        for offset in 0..shape.depth {
+            early !self.step(shape.depth - 1 - offset, offset > 0, slots) => false
+        }
+        early !self.host.sync() => false
+        early !trail.carry.ready && !download(&trail.main, &var target.main[..total], bytes) => false
+        early !download(&trail.pool, &var target.extra[..count], bytes) => false
+        early !download(&trail.inputs, &var target.inputs[..size], bytes) => false
+        download(&trail.steps, &var target.steps[..size], bytes)
+    }
+    fn step(self: &Self, level: usize, merge: bool, slots: Slots) -> bool {
+        const shape = self.shape
+        const rows = shape.rows
+        const columns = shape.columns
+        const size = rows * columns
+        const base = level * shape.stride()
+        const stop = base + columns + rows * 2
+        const span = level * size
+        const scale = shape.scale().bits<u32>().as<u64>()
+        const tube = shape.tube.bits<u32>().as<u64>()
+        const table = level * columns * pocket.words
+        const branch: [u64; 5] = [self.state.product, slots.inputs, self.bank.table, slots.extra, self.bank.slopes]
+        const first: [u64; 7] = [rows.as<u64>(), columns.as<u64>(), tube, scale, span.as<u64>(), table.as<u64>(), (level * columns).as<u64>()]
+        early !self.host.invoke(6, gpu.Launch { grid: [columns.as<u32>(), 1, 1], block: [256, 1, 1], shared: 2048 }, gpu.Bind { buffers: &branch, scalars: &first }) => false
+        const scatter: [u64; 4] = [slots.inputs, self.bank.slopes, self.bank.table, self.bank.drive]
+        const second: [u64; 4] = [rows.as<u64>(), columns.as<u64>(), scale, table.as<u64>()]
+        early !self.host.invoke(7, gpu.Launch { grid: [((columns + 255) / 256).as<u32>(), rows.as<u32>(), 1], block: [256, 1, 1], shared: 1024 }, gpu.Bind { buffers: &scatter, scalars: &second }) => false
+        const left: [u64; 3] = [self.bank.drive, self.bank.weights, self.bank.branch]
+        const third: [u64; 7] = [rows.as<u64>(), columns.as<u64>(), columns.as<u64>(), 1, 0, stop.as<u64>(), 0]
+        early !self.host.invoke(5, gpu.Launch { grid: [((columns + 15) / 16).as<u32>(), ((rows + 15) / 16).as<u32>(), 1], block: [16, 16, 1], shared: 2048 }, gpu.Bind { buffers: &left, scalars: &third }) => false
+        const right: [u64; 3] = [self.state.position, self.bank.drive, slots.main]
+        const fourth: [u64; 7] = [columns.as<u64>(), rows.as<u64>(), columns.as<u64>(), 2, span.as<u64>(), 0, stop.as<u64>()]
+        early !self.host.invoke(5, gpu.Launch { grid: [((columns + 15) / 16).as<u32>(), ((columns + 15) / 16).as<u32>(), 1], block: [16, 16, 1], shared: 2048 }, gpu.Bind { buffers: &right, scalars: &fourth }) => false
+        const wave: [u64; 7] = [self.bank.weights, self.bank.deltas, self.state.position, self.state.speed, self.bank.branch, slots.main, slots.steps]
+        const fifth: [u64; 5] = [rows.as<u64>(), columns.as<u64>(), pick(merge, 1, 0), (base + columns).as<u64>(), span.as<u64>()]
+        early !self.host.invoke(8, gpu.Launch { grid: [((rows + 31) / 32).as<u32>(), 1, 1], block: [32, 1, 1], shared: 0 }, gpu.Bind { buffers: &wave, scalars: &fifth }) => false
+        const source = pick(level % 2 == 0, self.state.even, self.state.odd)
+        const restore: [u64; 6] = [source, self.bank.weights, self.state.scales, self.bank.branch, slots.inputs, slots.main]
+        const head: [u64; 6] = [rows.as<u64>(), columns.as<u64>(), 0, (level / 2 * size).as<u64>(), base.as<u64>(), (level * rows).as<u64>()]
+        early !self.host.invoke(9, gpu.Launch { grid: [rows.as<u32>(), 1, 1], block: [256, 1, 1], shared: 2048 }, gpu.Bind { buffers: &restore, scalars: &head }) => false
+        const tail: [u64; 6] = [rows.as<u64>(), columns.as<u64>(), 1, (level / 2 * size).as<u64>(), base.as<u64>(), (level * rows).as<u64>()]
+        self.host.invoke(9, gpu.Launch { grid: [((columns + 255) / 256).as<u32>(), 1, 1], block: [256, 1, 1], shared: 16 }, gpu.Bind { buffers: &restore, scalars: &tail })
+    }
+}
