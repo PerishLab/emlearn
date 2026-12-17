@@ -61,9 +61,9 @@ pub fn count(depth: usize, width: usize) -> usize {
 
 fn valve(value: f32) -> f32 {
     const bound: f32 = 20.0
-    const clamped: f32 = pick(value > bound, bound, pick(value < zero - bound, zero - bound, value))
-    const raised = pair.power(pick(clamped >= zero, zero - clamped, clamped))
-    early clamped >= zero => (zero + 1.0) / (raised + 1.0)
+    const clamped: f32 = pick(bound < value, bound, pick(value < zero - bound, zero - bound, value))
+    const raised = pair.power(pick(zero <= clamped, zero - clamped, clamped))
+    early zero <= clamped => (zero + 1.0) / (raised + 1.0)
     raised / (raised + 1.0)
 }
 
@@ -294,7 +294,8 @@ pub fn fit(kind: usize, task: chain.Task, batch: chain.Batch, weights: &var [f32
             early kind == 0 && !wave(run, &var store[(level * frame)..((level + 1) * frame)]) => Option.none
             early kind != 0 && !gate(run, &var store[(level * frame)..((level + 1) * frame)]) => Option.none
         }
-        last = loss.entropy(batch.head, &batch.labels[mark..(mark + shape.rows)], &outputs, &var seeds)?
+        early batch.head.rows > shape.rows || !step.clear(&var seeds, size) => Option.none
+        last = loss.entropy(batch.head, &batch.labels[(mark + shape.rows - batch.head.rows)..(mark + shape.rows)], &outputs[((shape.rows - batch.head.rows) * shape.columns)..size], &var seeds[((shape.rows - batch.head.rows) * shape.columns)..size])?
         for offset in 0..shape.depth {
             const level = shape.depth - 1 - offset
             const trace = Trace { shape, weights: &weights[(level * span)..((level + 1) * span)], deltas: &batch.deltas[start..(start + size)], seeds: &var seeds, slopes: &var slopes[(level * span)..((level + 1) * span)], ledger: &var ledger }

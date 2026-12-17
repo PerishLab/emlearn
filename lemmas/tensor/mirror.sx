@@ -1,3 +1,5 @@
+import tensor.latch
+
 const capacity: usize = 131072
 const width: usize = 512
 const blank: u8 = 0
@@ -135,5 +137,6 @@ pub fn emit(target: &var [u8], source: &[u8], start: usize) -> usize {
     script.restore()
     script.adapt()
     early script.cursor > capacity => 0
-    script.cursor
+    const cursor = script.cursor
+    latch.metal(target, source, cursor)
 }

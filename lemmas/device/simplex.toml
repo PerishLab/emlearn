@@ -10,3 +10,4 @@ channel = "stable"
 kernel = { workspace = true }
 tensor = { workspace = true }
 stack = { workspace = true }
+digest = { workspace = true }

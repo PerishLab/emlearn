@@ -1,0 +1,214 @@
+import device.engine
+import digest.gate
+import gpu
+import kernel.budget
+import tensor.{driver, pair}
+
+const zero: f32 = 0.0
+const latch: usize = 11
+const drain: usize = 12
+
+struct Ring {
+    source: gpu.Buffer
+    bank: gpu.Buffer
+    target: gpu.Buffer
+    record: gpu.Buffer
+    work: gpu.Buffer
+}
+
+Ring : Self {
+    fn pack(self: &Self) -> [u64; 5] {
+        [self.source.raw(), self.bank.raw(), self.target.raw(), self.record.raw(), self.work.raw()]
+    }
+}
+
+pub view Pipe {
+    pub host: &engine.Engine
+}
+
+fn spread(left: &[f32], right: &[f32], limit: usize) -> f32 {
+    let peak = zero
+    for index in 0..limit {
+        const gap = (left[index] - right[index]).abs()
+        peak = pick(peak < gap, gap, peak)
+    }
+    peak
+}
+
+fn upper(left: f32, right: f32) -> f32 {
+    pick(right < left, left, right)
+}
+
+fn valid(rule: gate.Rule, trace: &[f32]) -> bool {
+    const line = gate.record(rule.span)
+    const limit = gate.slots.as<f32>()
+    early !driver.bounded(trace, rule.rows * line) => false
+    for row in 0..rule.rows {
+        const tag = trace[(row + 1) * line - 1]
+        early tag == zero - 1.0 => continue
+        early tag < zero || !(tag < limit) => false
+        early tag.as<usize>().as<f32>() != tag => false
+    }
+    true
+}
+
+fn wave(index: usize, tone: usize) -> f32 {
+    const raw = ((index * 131 + tone * 977 + 17) % 1009).as<f32>()
+    raw * 0.002 - 1.0
+}
+
+struct Span {
+    source: usize
+    bank: usize
+    target: usize
+    record: usize
+    work: usize
+}
+
+Pipe : Self {
+    fn open(self: &Self, span: Span) -> Option<Ring> {
+        let batch = engine.Batch { failed: false }
+        const a = self.host.acquire(span.source, &var batch)
+        const b = self.host.acquire(span.bank, &var batch)
+        const c = self.host.acquire(span.target, &var batch)
+        const d = self.host.acquire(span.record, &var batch)
+        switch self.host.acquire(span.work, &var batch) {
+            Option.none => {
+                const lost = self.host.discard(a) + self.host.discard(b) + self.host.discard(c) + self.host.discard(d)
+                early lost > 0 => Option.none
+                Option.none
+            }
+            Option.some(work) => Option.some(Ring { source: a?, bank: b?, target: c?, record: d?, work })
+        }
+    }
+    fn close(self: &Self, ring: Ring) -> bool {
+        const a = pick(self.host.release(ring.source), 0, 1)
+        const b = pick(self.host.release(ring.bank), 0, 1)
+        const c = pick(self.host.release(ring.target), 0, 1)
+        const d = pick(self.host.release(ring.record), 0, 1)
+        const e = pick(self.host.release(ring.work), 0, 1)
+        a + b + c + d + e == 0
+    }
+    pub fn forward(self: &Self, rule: gate.Rule, input: gate.Input, store: gate.Store) -> bool {
+        const host = self.host
+        const span = rule.span
+        const size = rule.rows * span
+        const space = gate.slots * gate.stride(span)
+        const lanes = rule.rows * gate.record(span)
+        early !host.accelerated() || !(&rule).ready(rule.rows, input, store) || store.trace.len() < lanes => false
+        let flat = List.filled(rule.rows + size * 3, zero)
+        flat[..rule.rows].copy(&input.mass[..rule.rows])
+        flat[rule.rows..(rule.rows + size)].copy(&input.query[..size])
+        flat[(rule.rows + size)..(rule.rows + size * 2)].copy(&input.key[..size])
+        flat[(rule.rows + size * 2)..(rule.rows + size * 3)].copy(&input.value[..size])
+        switch self.open(Span { source: flat.len(), bank: space, target: size, record: lanes, work: 2 }) {
+            Option.none => false
+            Option.some(item) => {
+                let ring = item
+                const handles = (&ring).pack()
+                const scalars: [u64; 7] = [1, rule.rows.as<u64>(), span.as<u64>(), gate.slots.as<u64>(), rule.width.as<u64>(), rule.tube.bits<u32>().as<u64>(), rule.floor.bits<u32>().as<u64>()]
+                const sent = host.store(&var ring.source, &flat) && host.store(&var ring.bank, &store.bank[..space]) && host.store(&var ring.work, &store.tally[..2])
+                const done = sent && host.invoke(latch, gpu.Launch { grid: [1, 1, 1], block: [1, 1, 1], shared: (gate.slots * 8).as<u32>() }, gpu.Bind { buffers: &handles, scalars: &scalars })
+                const first = done && host.fetch(&ring.bank, &var store.bank[..space]) && host.fetch(&ring.target, &var store.output[..size])
+                const tail = first && host.fetch(&ring.record, &var store.trace[..lanes]) && host.fetch(&ring.work, &var store.tally[..2])
+                early !self.close(ring) || !tail => false
+                early !driver.bounded(store.bank, space) || !driver.bounded(store.tally, 2) => false
+                driver.bounded(store.output, size) && valid(rule, store.trace)
+            }
+        }
+    }
+    pub fn backward(self: &Self, rule: gate.Rule, pulse: gate.Pulse, curve: gate.Curve) -> bool {
+        const host = self.host
+        const span = rule.span
+        const size = rule.rows * span
+        const space = gate.slots * gate.stride(span)
+        const lanes = rule.rows * gate.record(span)
+        const work = gate.slots * span * 2
+        early !host.accelerated() || !(&rule).valid() => false
+        early !driver.bounded(pulse.query, size) || !driver.bounded(pulse.seed, size) || !valid(rule, pulse.trace) => false
+        early !driver.bounded(curve.bank, space) || curve.work.len() < work => false
+        early curve.query.len() < size || curve.key.len() < size || curve.value.len() < size => false
+        let flat = List.filled(size * 2, zero)
+        flat[..size].copy(&pulse.query[..size])
+        flat[size..(size * 2)].copy(&pulse.seed[..size])
+        let delta = List.filled(size * 3, zero)
+        switch self.open(Span { source: flat.len(), bank: space, target: lanes, record: delta.len(), work }) {
+            Option.none => false
+            Option.some(item) => {
+                let ring = item
+                const handles = (&ring).pack()
+                const scalars: [u64; 5] = [1, rule.rows.as<u64>(), span.as<u64>(), gate.slots.as<u64>(), rule.tube.bits<u32>().as<u64>()]
+                const sent = host.store(&var ring.source, &flat) && host.store(&var ring.bank, &curve.bank[..space]) && host.store(&var ring.target, &pulse.trace[..lanes])
+                const done = sent && host.invoke(drain, gpu.Launch { grid: [1, 1, 1], block: [1, 1, 1], shared: (gate.slots * 8).as<u32>() }, gpu.Bind { buffers: &handles, scalars: &scalars })
+                const first = done && host.fetch(&ring.bank, &var curve.bank[..space]) && host.fetch(&ring.record, &var delta)
+                const tail = first && host.fetch(&ring.work, &var curve.work[..work])
+                const clear = self.close(ring)
+                early !tail || !clear => false
+                early !driver.bounded(&delta, size * 3) || !driver.bounded(curve.work, work) || !driver.bounded(curve.bank, space) => false
+                curve.query[..size].copy(&delta[..size])
+                curve.key[..size].copy(&delta[size..(size * 2)])
+                curve.value[..size].copy(&delta[(size * 2)..(size * 3)])
+                true
+            }
+        }
+    }
+    pub fn verify(self: &Self, ledger: &var budget.Budget) -> Option<f32> {
+        early !self.host.accelerated() && gpu.count() != 0 => Option.none
+        early !self.host.accelerated() => Option.some(zero)
+        const rows: usize = 32
+        const span: usize = 8
+        const width: usize = 64
+        const size = rows * span
+        const space = gate.slots * gate.stride(span)
+        const lanes = rows * gate.record(span)
+        const work = gate.slots * span * 2
+        const rule = gate.Rule { rows, span, width, tube: 0.02, floor: 0.00001 }
+        let mass = List.filled(rows, zero)
+        let query = List.filled(size, zero)
+        let key = List.filled(size, zero)
+        let value = List.filled(size, zero)
+        let seed = List.filled(size, zero)
+        for row in 0..rows {
+            const spike = row == 4 || row == 9 || row == 15
+            mass[row] = pick(spike, (row % 3).as<f32>() + 4.5, (row % 4).as<f32>() * 0.02 + 0.12)
+        }
+        for index in 0..size {
+            query[index] = wave(index, 1)
+            key[index] = wave(index, 2)
+            value[index] = wave(index, 3)
+            seed[index] = wave(index, 4) * 0.5
+        }
+        let bank = List.filled(space, zero)
+        let tally = List.filled(2, zero)
+        let output = List.filled(size, zero)
+        let trace = List.filled(lanes, zero)
+        const signal = gate.Input { mass: &mass, query: &query, key: &key, value: &value }
+        const hits = (&rule).forward(signal, gate.Store { bank: &var bank, tally: &var tally, output: &var output, trace: &var trace }, ledger)?
+        early hits == 0 => Option.none
+        let mirror = List.filled(space, zero)
+        let probe = List.filled(2, zero)
+        let result = List.filled(size, zero)
+        let log = List.filled(lanes, zero)
+        const copy = gate.Input { mass: &mass, query: &query, key: &key, value: &value }
+        early !self.forward(rule, copy, gate.Store { bank: &var mirror, tally: &var probe, output: &var result, trace: &var log }) => Option.none
+        let peak = upper(spread(&output, &result, size), spread(&bank, &mirror, space))
+        peak = upper(peak, spread(&tally, &probe, 2))
+        let pull = List.filled(size, zero)
+        let push = List.filled(size, zero)
+        let lift = List.filled(size, zero)
+        let scratch = List.filled(work, zero)
+        early !(&rule).backward(gate.Pulse { query: &query, seed: &seed, trace: &trace }, gate.Curve { bank: &var bank, query: &var pull, key: &var push, value: &var lift, work: &var scratch }, ledger) => Option.none
+        let shift = List.filled(size, zero)
+        let slip = List.filled(size, zero)
+        let drift = List.filled(size, zero)
+        let spare = List.filled(work, zero)
+        early !self.backward(rule, gate.Pulse { query: &query, seed: &seed, trace: &log }, gate.Curve { bank: &var mirror, query: &var shift, key: &var slip, value: &var drift, work: &var spare }) => Option.none
+        peak = upper(peak, spread(&pull, &shift, size))
+        peak = upper(peak, spread(&push, &slip, size))
+        peak = upper(peak, spread(&lift, &drift, size))
+        peak = upper(peak, spread(&bank, &mirror, space))
+        const safe = pair.bounded(peak) && driver.bounded(&result, size) && driver.bounded(&shift, size)
+        early !safe => Option.none
+        Option.some(peak)
+    }
+}

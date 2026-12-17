@@ -37,12 +37,12 @@ fn decay(value: f32) -> f32 {
 }
 
 fn gate(value: f32) -> f32 {
-    const high: f32 = 32.0
     const low: f32 = -32.0
-    early value > high => value
+    const flip = zero - value
+    early flip < low => value
     const rate = decay(zero - value.abs())
     early value < low => rate
-    early value > zero => value + pair.margin(rate)
+    early flip < zero => value + pair.margin(rate)
     pair.margin(rate)
 }
 
@@ -56,10 +56,11 @@ fn upper(left: f32, offset: f32) -> f32 {
 
 fn leaf(left: f32, right: f32, tube: f32) -> f32 {
     const minimum: f32 = 0.0001
-    const limit: f32 = 20.0
-    const width: f32 = pick(tube > minimum, tube, minimum) + gate(right)
+    const limit: f32 = -20.0
+    const flip = zero - left
+    const width: f32 = pick(minimum < tube, tube, minimum) + gate(right)
     const offset = zero - pair.log(width)
-    early left > limit => upper(left, offset)
+    early flip < limit => upper(left, offset)
     const rate = decay(left)
     const total = pair.sum(rate, offset).collapse()
     pair.hammer(total)

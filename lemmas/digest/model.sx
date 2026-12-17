@@ -1,0 +1,266 @@
+import digest.gate
+import kernel.{budget, scalar}
+import stack.{chain, layer, step}
+import tensor.{matrix, pair, pocket}
+
+const zero: f32 = 0.0
+
+pub struct State {
+    pub depth: usize
+    pub width: usize
+    pub position: List<f32>
+    pub speed: List<f32>
+    pub bank: List<f32>
+    pub tally: List<f32>
+}
+
+pub struct Map {
+    pub base: usize
+    pub area: usize
+    pub span: usize
+    pub frame: usize
+    pub bank: usize
+    pub trace: usize
+}
+
+Map : Copy {}
+
+pub view Run {
+    pub shape: layer.Shape
+    pub weights: &[f32]
+    pub deltas: &[f32]
+    pub entries: &[pocket.Entry]
+    pub outputs: &var [f32]
+    pub ledger: &var budget.Budget
+}
+
+pub fn stride(width: usize) -> usize {
+    step.stride(width) + width * gate.heads(width) * 4
+}
+
+pub fn count(depth: usize, width: usize) -> usize {
+    depth * (stride(width) + width)
+}
+
+pub fn rows(width: usize) -> usize {
+    width + width * gate.heads(width) * 2
+}
+
+pub fn plan(shape: layer.Shape) -> Map {
+    const width = shape.columns
+    const size = shape.rows * width
+    const span = gate.heads(width)
+    const band = gate.bank(width)
+    const line = gate.trace(shape.rows, width)
+    const inner = size * 5 + shape.rows + shape.rows * span * 4
+    Map { base: step.stride(width), area: width * span, span, frame: inner + band + line, bank: band, trace: line }
+}
+
+pub fn rule(shape: layer.Shape) -> gate.Rule {
+    gate.Rule { rows: shape.rows, span: gate.heads(shape.columns), width: shape.columns, tube: shape.tube, floor: shape.floor }
+}
+
+pub fn create(depth: usize, width: usize) -> State {
+    State { depth, width, position: List.filled(depth * width, zero), speed: List.filled(depth * width, zero), bank: List.filled(depth * gate.bank(width), zero), tally: List.filled(depth * 2, zero) }
+}
+
+State : Self {
+    pub fn reset(self: &var Self) {
+        for index in 0..self.position.len() {
+            self.position[index] = zero
+            self.speed[index] = zero
+        }
+        for index in 0..self.bank.len() {
+            self.bank[index] = zero
+        }
+        for index in 0..self.tally.len() {
+            self.tally[index] = zero
+        }
+    }
+    pub fn size(self: &Self) -> usize {
+        self.position.len() + self.speed.len() + self.bank.len() + self.tally.len()
+    }
+}
+
+pub fn seed(weights: &var [f32], entries: &var [pocket.Entry], shape: layer.Shape) -> bool {
+    const width = shape.columns
+    const total = stride(width)
+    const base = step.stride(width)
+    const extra = width * gate.heads(width) * 4
+    early !(&shape).valid() || weights.len() < shape.depth * total || entries.len() < shape.depth * width => false
+    const half: f32 = 0.5
+    const spread = half / width.as<f32>().sqrt()
+    let core = List.filled(shape.depth * base, zero)
+    early !chain.seed(&var core, entries, shape) => false
+    let state: u64 = 0x73e19c4b2a5f80d7
+    for level in 0..shape.depth {
+        const into = level * total
+        const origin = level * base
+        weights[into..(into + base)].copy(&core[origin..(origin + base)])
+        for cell in 0..extra {
+            weights[into + base + cell] = scalar.centered(&var state).as<f32>() * spread
+        }
+    }
+    true
+}
+
+fn block(run: Run, bands: &[f32], store: &var [f32]) -> Option<usize> {
+    const shape = run.shape
+    const width = shape.columns
+    const rows = shape.rows
+    const size = rows * width
+    const map = plan(shape)
+    const span = map.span
+    const slab = rows * span
+    const rates = width
+    const mix = width * 3
+    const scale = (&shape).scale()
+    let branch = List.filled(size, zero)
+    let read = List.filled(size, zero)
+    let drive = List.filled(size, zero)
+    let query = List.filled(slab, zero)
+    let key = List.filled(slab, zero)
+    let value = List.filled(slab, zero)
+    let open = List.filled(slab, zero)
+    let bank = List.filled(map.bank, zero)
+    let trail = List.filled(map.trace, zero)
+    let tally: [f32; 2] = [zero; 2]
+    const seeds = List.filled(size, zero + 1.0)
+    let slopes = List.filled(size * 3, zero)
+    store[..size].copy(&run.outputs[..size])
+    const extent = matrix.Extent { rows, columns: width, floor: shape.floor }
+    early !matrix.reduce(extent, matrix.Norm { inputs: &run.outputs[..size], weights: &run.weights[..width], outputs: &var drive, scales: &var store[(size * 5)..(size * 5 + rows)] }, run.ledger) => Option.none
+    store[size..(size * 2)].copy(&drive)
+    early !step.scan([rows, width], step.Wave { rates: &run.weights[rates..mix], deltas: run.deltas, drive: &drive, position: &var store[(size * 2)..(size * 3)], speed: &var store[(size * 3)..(size * 4)] }, run.ledger) => Option.none
+    const square = matrix.Grid { batches: 1, rows, inner: width, columns: width }
+    early !matrix.multiply(square, matrix.Product { left: &store[(size * 2)..(size * 3)], right: &run.weights[mix..map.base], output: &var store[(size * 4)..(size * 5)] }, run.ledger) => Option.none
+    const local = pocket.Frame { rows, columns: width, count: width, tube: shape.tube }
+    early !(&local).run(pocket.Pack { inputs: &store[(size * 4)..(size * 5)], seeds: &seeds, entries: run.entries, values: &var branch, slopes: &var slopes }, run.ledger) => Option.none
+    const down = matrix.Grid { batches: 1, rows, inner: width, columns: span }
+    const mark = size * 5 + rows
+    early !matrix.multiply(down, matrix.Product { left: &drive, right: &run.weights[map.base..(map.base + map.area)], output: &var query }, run.ledger) => Option.none
+    early !matrix.multiply(down, matrix.Product { left: &drive, right: &run.weights[(map.base + map.area)..(map.base + map.area * 2)], output: &var key }, run.ledger) => Option.none
+    early !matrix.multiply(down, matrix.Product { left: &drive, right: &run.weights[(map.base + map.area * 2)..(map.base + map.area * 3)], output: &var value }, run.ledger) => Option.none
+    const rule = rule(shape)
+    const signal = gate.Input { mass: bands, query: &query, key: &key, value: &value }
+    const cell = gate.Store { bank: &var bank, tally: &var tally, output: &var open, trace: &var trail }
+    const marks = (&rule).forward(signal, cell, run.ledger)?
+    store[mark..(mark + slab)].copy(&query)
+    store[(mark + slab)..(mark + slab * 2)].copy(&key)
+    store[(mark + slab * 2)..(mark + slab * 3)].copy(&value)
+    store[(mark + slab * 3)..(mark + slab * 4)].copy(&open)
+    store[(mark + slab * 4)..(mark + slab * 4 + map.bank)].copy(&bank)
+    store[(mark + slab * 4 + map.bank)..(mark + slab * 4 + map.bank + map.trace)].copy(&trail)
+    const lift = matrix.Grid { batches: 1, rows, inner: span, columns: width }
+    early !matrix.multiply(lift, matrix.Product { left: &open, right: &run.weights[(map.base + map.area * 3)..], output: &var read }, run.ledger) => Option.none
+    for index in 0..size {
+        run.outputs[index] = run.outputs[index] + scale * (store[size * 4 + index] + branch[index] + read[index])
+        early !pair.bounded(run.outputs[index]) => Option.none
+    }
+    Option.some(marks)
+}
+
+pub fn record(inputs: &[f32], run: Run, store: &var [f32]) -> Option<usize> {
+    const shape = run.shape
+    const width = shape.columns
+    const size = shape.rows * width
+    const total = stride(width)
+    const frame = plan(shape).frame
+    early !(&shape).valid() || !step.bounded(inputs, size) || !step.bounded(run.deltas, size) => Option.none
+    early run.outputs.len() < size || store.len() < shape.depth * frame => Option.none
+    early !step.bounded(run.weights, shape.depth * total) || run.entries.len() < shape.depth * width => Option.none
+    let bands = List.filled(shape.rows, zero)
+    for row in 0..shape.rows {
+        bands[row] = gate.mass(&inputs[(row * width)..((row + 1) * width)], shape.floor)
+    }
+    let marks: usize = 0
+    run.outputs[..size].copy(&inputs[..size])
+    for level in 0..shape.depth {
+        const at = level * total
+        const sub = Run { shape, weights: &run.weights[at..(at + total)], deltas: run.deltas, entries: &run.entries[(level * width)..((level + 1) * width)], outputs: run.outputs, ledger: run.ledger }
+        marks += block(sub, &bands, &var store[(level * frame)..((level + 1) * frame)])?
+    }
+    Option.some(marks)
+}
+
+pub fn forward(pass: chain.Pass, ledger: &var budget.Budget) -> Option<usize> {
+    const shape = pass.shape
+    const width = shape.columns
+    const size = shape.rows * width
+    const total = stride(width)
+    const ready = (&shape).valid() && pass.outputs.len() >= size && step.bounded(pass.inputs, size)
+    const fit = step.bounded(pass.deltas, size) && step.bounded(pass.weights, shape.depth * total) && pass.entries.len() >= shape.depth * width
+    early !ready || !fit => Option.none
+    let bands = List.filled(shape.rows, zero)
+    for row in 0..shape.rows {
+        bands[row] = gate.mass(&pass.inputs[(row * width)..((row + 1) * width)], shape.floor)
+    }
+    let store = List.filled(plan(shape).frame, zero)
+    let marks: usize = 0
+    pass.outputs[..size].copy(&pass.inputs[..size])
+    for level in 0..shape.depth {
+        const at = level * total
+        const sub = Run { shape, weights: &pass.weights[at..(at + total)], deltas: &pass.deltas[..size], entries: &pass.entries[(level * width)..((level + 1) * width)], outputs: pass.outputs, ledger }
+        marks += block(sub, &bands, &var store)?
+    }
+    Option.some(marks)
+}
+
+pub fn single(pass: chain.Pass, state: &var State, ledger: &var budget.Budget) -> bool {
+    const shape = pass.shape
+    const width = shape.columns
+    const total = stride(width)
+    const map = plan(layer.Shape { rows: 1, ..shape })
+    const span = map.span
+    const scale = (&shape).scale()
+    const ready = (&shape).valid() && state.depth == shape.depth && state.width == width
+    const fit = step.bounded(pass.inputs, width) && step.bounded(pass.deltas, width) && pass.outputs.len() >= width
+    early !ready || !fit => false
+    early !step.bounded(pass.weights, shape.depth * total) || pass.entries.len() < shape.depth * width => false
+    early state.position.len() < shape.depth * width || state.speed.len() < shape.depth * width => false
+    early state.bank.len() < shape.depth * map.bank || state.tally.len() < shape.depth * 2 => false
+    let drive = List.filled(width, zero)
+    let mix = List.filled(width, zero)
+    let branch = List.filled(width, zero)
+    let read = List.filled(width, zero)
+    let query = List.filled(span, zero)
+    let key = List.filled(span, zero)
+    let value = List.filled(span, zero)
+    let result = List.filled(span, zero)
+    let blank: [f32; 1] = [zero; 1]
+    const level: [f32; 1] = [gate.mass(&pass.inputs[..width], shape.floor)]
+    let scales: [f32; 1] = [zero; 1]
+    const seeds = List.filled(width, zero + 1.0)
+    let slopes = List.filled(width * 3, zero)
+    pass.outputs[..width].copy(&pass.inputs[..width])
+    const extent = matrix.Extent { rows: 1, columns: width, floor: shape.floor }
+    const square = matrix.Grid { batches: 1, rows: 1, inner: width, columns: width }
+    const down = matrix.Grid { batches: 1, rows: 1, inner: width, columns: span }
+    const lift = matrix.Grid { batches: 1, rows: 1, inner: span, columns: width }
+    const local = pocket.Frame { rows: 1, columns: width, count: width, tube: shape.tube }
+    const rule = gate.Rule { rows: 1, span, width, tube: shape.tube, floor: shape.floor }
+    for layer in 0..shape.depth {
+        const at = layer * total
+        const slot = layer * width
+        const site = layer * map.bank
+        early !matrix.reduce(extent, matrix.Norm { inputs: &pass.outputs[..width], weights: &pass.weights[at..(at + width)], outputs: &var drive, scales: &var scales }, ledger) => false
+        early !step.advance(width, step.Wave { rates: &pass.weights[(at + width)..(at + width * 3)], deltas: &pass.deltas[..width], drive: &drive, position: &var state.position[slot..(slot + width)], speed: &var state.speed[slot..(slot + width)] }, ledger) => false
+        early !matrix.multiply(square, matrix.Product { left: &state.position[slot..(slot + width)], right: &pass.weights[(at + width * 3)..(at + map.base)], output: &var mix }, ledger) => false
+        early !(&local).run(pocket.Pack { inputs: &mix, seeds: &seeds, entries: &pass.entries[slot..(slot + width)], values: &var branch, slopes: &var slopes }, ledger) => false
+        early !matrix.multiply(down, matrix.Product { left: &drive, right: &pass.weights[(at + map.base)..(at + map.base + map.area)], output: &var query }, ledger) => false
+        early !matrix.multiply(down, matrix.Product { left: &drive, right: &pass.weights[(at + map.base + map.area)..(at + map.base + map.area * 2)], output: &var key }, ledger) => false
+        early !matrix.multiply(down, matrix.Product { left: &drive, right: &pass.weights[(at + map.base + map.area * 2)..(at + map.base + map.area * 3)], output: &var value }, ledger) => false
+        const signal = gate.Input { mass: &level, query: &query, key: &key, value: &value }
+        const cell = gate.Store { bank: &var state.bank[site..(site + map.bank)], tally: &var state.tally[(layer * 2)..((layer + 1) * 2)], output: &var result, trace: &var blank }
+        const fine = switch (&rule).advance(signal, cell, false) {
+            Option.some(flag) => flag || !flag
+            Option.none => false
+        }
+        early !fine || !matrix.multiply(lift, matrix.Product { left: &result, right: &pass.weights[(at + map.base + map.area * 3)..(at + total)], output: &var read }, ledger) => false
+        for channel in 0..width {
+            pass.outputs[channel] = pass.outputs[channel] + scale * (mix[channel] + branch[channel] + read[channel])
+            early !pair.bounded(pass.outputs[channel]) => false
+        }
+    }
+    true
+}

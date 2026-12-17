@@ -203,7 +203,7 @@ Work : Self {
             const value = suite.train.inputs[index]
             const column = index % shape.columns
             const edge: f32 = pick(column >= head.offset && column < head.offset + head.count, zero + 0.8, zero + 4.0)
-            quiet[index] = pick(value.abs() > edge, zero, value)
+            quiet[index] = pick(edge < value.abs(), zero, value)
         }
         let base = List.filled(total, zero)
         early !infer.forward(self.host, shape, layer.Pass { inputs: &quiet, weights: store.weights, deltas: &suite.train.deltas[..total], entries: store.entries, outputs: &var base }, self.ledger) => Option.none

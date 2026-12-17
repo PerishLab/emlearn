@@ -102,8 +102,8 @@ pub fn back(grid: matrix.Grid, span: Span, ledger: &var budget.Budget) -> bool {
 }
 
 pub fn pulse(prior: Node, rates: [f32; 2], delta: f32, drive: f32) -> Node {
-    const damp: f32 = pick(rates[0] > zero, rates[0], zero)
-    const gap: f32 = pick(delta > zero, delta, zero)
+    const damp: f32 = pick(zero < rates[0], rates[0], zero)
+    const gap: f32 = pick(zero < delta, delta, zero)
     const decay = pair.power(zero - damp * gap)
     const angle = rates[1] * gap
     const sine = pair.sine(angle)
@@ -161,14 +161,14 @@ pub fn rewind(shape: [usize; 2], echo: Echo, drift: Drift) -> bool {
     early !clear(drift.rate, width * 2) || !clear(drift.steps, size) => false
     for channel in 0..width {
         const slot = channel * 2
-        const damp: f32 = pick(echo.rates[slot] > zero, echo.rates[slot], zero)
+        const damp: f32 = pick(zero < echo.rates[slot], echo.rates[slot], zero)
         const pace = echo.rates[slot + 1]
         let high = zero
         let side = zero
         for offset in 0..rows {
             const row = rows - 1 - offset
             const index = row * width + channel
-            const gap: f32 = pick(echo.deltas[index] > zero, echo.deltas[index], zero)
+            const gap: f32 = pick(zero < echo.deltas[index], echo.deltas[index], zero)
             const decay = pair.power(zero - damp * gap)
             const angle = pace * gap
             const sine = pair.sine(angle)
@@ -195,7 +195,7 @@ pub fn rewind(shape: [usize; 2], echo: Echo, drift: Drift) -> bool {
 
 pub fn tune(turn: usize, plan: train.Plan, state: loss.State) -> bool {
     const rate = schedule(turn, plan.steps, plan.rate)
-    const clip: f32 = pick(plan.clip > zero, plan.clip, 0.5)
+    const clip: f32 = pick(zero < plan.clip, plan.clip, 0.5)
     loss.adapt(loss.Rate { step: rate, limit: clip, ..loss.rate(rate, turn) }, state)
 }
 
@@ -204,8 +204,8 @@ pub fn choice(values: &[f32]) -> usize {
     let peak = values[0]
     for index in 1..values.len() {
         const value = values[index]
-        best = pick(value > peak, index, best)
-        peak = pick(value > peak, value, peak)
+        best = pick(peak < value, index, best)
+        peak = pick(peak < value, value, peak)
     }
     best
 }

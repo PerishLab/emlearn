@@ -198,7 +198,7 @@ fn measure(scope: Scope, ledger: &var budget.Budget) -> Option<f32> {
         sum = sum + loss.entropy(rule, &series.labels[(item * rows)..((item + 1) * rows)], &outputs, &var seeds)?
     }
     const mean = sum / series.count.as<f32>()
-    Option.some(pair.power(pick(mean > 20.0, 20.0, mean)))
+    Option.some(pair.power(pick(zero - mean < -20.0, 20.0, mean)))
 }
 
 fn save(path: &[u8], models: Models, series: &Series) -> Option<[usize; 2]> {

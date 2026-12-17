@@ -93,7 +93,7 @@ pub fn rate(step: f32, turn: usize) -> Rate {
 }
 
 fn ready(value: f32, open: bool) -> bool {
-    pair.bounded(value) && pick(open, value > zero, value >= zero)
+    pair.bounded(value) && pick(open, zero < value, zero <= value)
 }
 
 fn decay(value: f32) -> f32 {
@@ -141,8 +141,8 @@ Head : Self {
             let mark: usize = 0
             for slot in 1..self.count {
                 early !pair.bounded(target.outputs[base + slot]) => Option.none
-                mark = pick(target.outputs[base + slot] > peak, slot, mark)
-                peak = pick(target.outputs[base + slot] > peak, target.outputs[base + slot], peak)
+                mark = pick(peak < target.outputs[base + slot], slot, mark)
+                peak = pick(peak < target.outputs[base + slot], target.outputs[base + slot], peak)
             }
             hits = pick(mark == kind, hits + 1, hits)
             let total = pair.lift(zero)
@@ -165,9 +165,9 @@ Head : Self {
             let peak = zero
             for item in 0..span[1] {
                 early !pair.bounded(outputs[row * self.columns + span[0] + item * 3]) => false
-                peak = pick(outputs[row * self.columns + span[0] + item * 3].abs() > peak, outputs[row * self.columns + span[0] + item * 3].abs(), peak)
+                peak = pick(peak < outputs[row * self.columns + span[0] + item * 3].abs(), outputs[row * self.columns + span[0] + item * 3].abs(), peak)
             }
-            const guard: f32 = pick(peak > 1.0, peak, 1.0)
+            const guard: f32 = pick(zero + 1.0 < peak, peak, 1.0)
             let sum = pair.lift((self.floor / guard) / guard)
             for item in 0..span[1] {
                 sum = sum.add(pair.product(outputs[row * self.columns + span[0] + item * 3] / guard, outputs[row * self.columns + span[0] + item * 3] / guard))
@@ -206,7 +206,7 @@ Couple : Self {
         for first in 0..self.rows {
             let peak = grid[first * stride[0]]
             for inner in 1..self.rows {
-                peak = pick(grid[first * stride[0] + inner * stride[1]] > peak, grid[first * stride[0] + inner * stride[1]], peak)
+                peak = pick(peak < grid[first * stride[0] + inner * stride[1]], grid[first * stride[0] + inner * stride[1]], peak)
             }
             let sum = pair.lift(zero)
             for inner in 0..self.rows {
@@ -264,7 +264,7 @@ fn couple(weight: f32, head: Head, target: Target) -> Option<f32> {
     let work = Couple { rows: head.rows, width: range[3], scale: head.scale, weight: weight / 3.0, unit: &unit, drift: &var drift }
     const level = (work.pair(0, 1)? + work.pair(1, 2)? + work.pair(0, 2)?) / 3.0
     for channel in 0..3 {
-        early weight > zero && !(&head).push([range[channel], range[3], channel * head.rows], Bank { unit: &var unit, scales: &var scales, drift: &var drift }, target.seeds) => Option.none
+        early zero < weight && !(&head).push([range[channel], range[3], channel * head.rows], Bank { unit: &var unit, scales: &var scales, drift: &var drift }, target.seeds) => Option.none
     }
     early !pair.bounded(level) => Option.none
     Option.some(level)
@@ -300,14 +300,14 @@ pub fn semantic(head: Head, factor: Factor, target: Target) -> Option<Result> {
 }
 
 pub fn step(rate: Rate, cell: &var Cell) -> bool {
-    early !ready(rate.step, true) || !ready(rate.decay, false) || rate.decay >= 1.0 => false
+    early !ready(rate.step, true) || !ready(rate.decay, false) || zero + 1.0 <= rate.decay => false
     early !ready(rate.floor, true) || !ready(rate.limit, false) || !ready(cell.scale, false) => false
     early !pair.bounded(cell.delta) || !ready(cell.gain, true) => false
     cell.scale = rate.decay * cell.scale + (1.0 - rate.decay) * (cell.delta * cell.delta)
     const width = (cell.scale / (1.0 - pick(rate.decay == zero, zero, decay((rate.turn + 1).as<f32>() * pair.log(rate.decay))))).sqrt() + rate.floor
     early !pair.bounded(cell.scale) || !pair.bounded(width) || width <= zero => false
-    const raw = (rate.step * pick(cell.gain > 6.0, zero + 6.0, cell.gain) * cell.delta) / width
-    const next = pair.sum(cell.carry.high, cell.carry.low - pick(rate.limit > zero && raw.abs() > rate.limit, pick(raw >= zero, rate.limit, zero - rate.limit), raw))
+    const raw = (rate.step * pick(zero + 6.0 < cell.gain, zero + 6.0, cell.gain) * cell.delta) / width
+    const next = pair.sum(cell.carry.high, cell.carry.low - pick(zero < rate.limit && rate.limit < raw.abs(), pick(zero <= raw, rate.limit, zero - rate.limit), raw))
     cell.carry.high = next.high
     cell.carry.low = next.low
     pair.bounded(next.high) && pair.bounded(next.collapse())

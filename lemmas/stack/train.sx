@@ -96,7 +96,7 @@ Pocket : Self {
         early self.scales.len() < count || self.slopes.len() < count => false
         for index in 0..count {
             const scale = self.sites[index].scale
-            let cell = loss.Cell { carry: self.carry[index], scale: self.scales[index], delta: self.slopes[index], gain: pick(active && scale > 1.0, pair.hammer(scale) * 3.0, 1.0) }
+            let cell = loss.Cell { carry: self.carry[index], scale: self.scales[index], delta: self.slopes[index], gain: pick(active && zero + 1.0 < scale, pair.hammer(scale) * 3.0, 1.0) }
             early !loss.step(rate, &var cell) => false
             self.carry[index] = cell.carry
             self.scales[index] = cell.scale
@@ -117,7 +117,7 @@ Grade : Self {
 
 Step : Self {
     pub fn advance(self: &var Self, plan: Plan, turn: usize) -> bool {
-        const limit: f32 = pick(plan.clip > zero, plan.clip, 0.5)
+        const limit: f32 = pick(zero < plan.clip, plan.clip, 0.5)
         loss.adapt(loss.Rate { step: plan.rate, limit, ..loss.rate(plan.rate, turn) }, loss.State { carry: self.carry, weights: self.weights, scales: self.scales, slopes: self.slopes })
     }
 }
@@ -128,7 +128,7 @@ pub fn bound(slopes: &var [f32], limit: f32) -> f32 {
     for index in 0..slopes.len() {
         early !pair.bounded(slopes[index]) => zero
         const size = slopes[index].abs()
-        scale = pick(size > scale, size, scale)
+        scale = pick(scale < size, size, scale)
     }
     early scale == zero => zero
     let sum = pair.lift(zero)
@@ -214,7 +214,7 @@ fn clip(model: Model, trial: Trial, report: &var Report, ledger: &var budget.Bud
     let slopes = List.filled(size + model.extra.len(), zero)
     slopes[..size].copy(model.main)
     slopes[size..].copy(model.extra)
-    early !pair.bounded(bound(&var slopes, pick(plan.clip > zero, plan.clip, 0.5))) => false
+    early !pair.bounded(bound(&var slopes, pick(zero < plan.clip, plan.clip, 0.5))) => false
     for index in 0..size {
         const next = model.weights[index] - plan.rate * slopes[index]
         early !pair.bounded(next) => false
@@ -237,9 +237,9 @@ fn learn(model: Model, trial: Trial, report: &var Report, ledger: &var budget.Bu
     for index in 0..trial.outputs.len() {
         const column = index % width
         const error = (trial.outputs[index] - trial.targets[index]).abs()
-        errors[column] = pick(error > errors[column], error, errors[column])
+        errors[column] = pick(errors[column] < error, error, errors[column])
     }
-    const factor: f32 = pick(trial.step >= plan.steps / 2, report.scores.loss / pick(report.scores.initial > zero, report.scores.initial, 1.0), 1.0)
+    const factor: f32 = pick(trial.step >= plan.steps / 2, report.scores.loss / pick(zero < report.scores.initial, report.scores.initial, 1.0), 1.0)
     for column in 0..width {
         errors[column] = errors[column] * factor
     }
@@ -248,7 +248,7 @@ fn learn(model: Model, trial: Trial, report: &var Report, ledger: &var budget.Bu
     }
     const result = hammer.step(hammer.policy(trial.shape.tube), hammer.State { entries: model.entries, sites: model.sites, errors: &errors, loss: report.scores.loss }, ledger)?
     report.scores.level = result.level
-    report.scores.ratio = pick(result.ratio > report.scores.ratio, result.ratio, report.scores.ratio)
+    report.scores.ratio = pick(report.scores.ratio < result.ratio, result.ratio, report.scores.ratio)
     report.limits.high = pick(result.counts.active > report.limits.high, result.counts.active, report.limits.high)
     report.limits.active = result.counts.active
     report.status.shifts = result.counts.shifts
@@ -256,7 +256,7 @@ fn learn(model: Model, trial: Trial, report: &var Report, ledger: &var budget.Bu
     early !update(model.carry, model.weights, model.main, plan.rate) => Option.none
     for index in 0..model.extra.len() {
         const scale = model.sites[index].scale
-        const rate = plan.rate * pick(scale > 1.0, pair.hammer(scale) * 3.0, 1.0)
+        const rate = plan.rate * pick(zero + 1.0 < scale, pair.hammer(scale) * 3.0, 1.0)
         const next = model.carry[model.main.len() + index].accumulate(zero - rate * model.extra[index])
         early !pair.bounded(next.high) || !pair.bounded(next.collapse()) => Option.none
         model.carry[model.main.len() + index] = next

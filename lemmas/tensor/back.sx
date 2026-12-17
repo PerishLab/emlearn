@@ -1,3 +1,5 @@
+import tensor.latch
+
 view Page {
     data: &var [u8]
     cursor: usize
@@ -148,5 +150,6 @@ pub fn emit(target: &var [u8], start: usize) -> usize {
     page.restore()
     page.adapt()
     early page.failed => 0
-    page.cursor
+    const cursor = page.cursor
+    latch.emit(target, cursor)
 }

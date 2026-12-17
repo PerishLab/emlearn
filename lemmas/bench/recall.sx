@@ -1,0 +1,284 @@
+import bench.{arena, cache}
+import digest.model
+import kernel.{budget, scalar}
+import stack.{chain, layer, loss, step, train}
+import tensor.{pair, pocket}
+
+const zero: f32 = 0.0
+pub const depth: usize = 4
+pub const width: usize = 64
+pub const terms: usize = 12
+pub const items: usize = 4
+pub const offset: usize = 4
+
+pub struct Series {
+    pub count: usize
+    pub rows: usize
+    pub inputs: List<f32>
+    pub deltas: List<f32>
+    pub labels: List<usize>
+}
+
+pub struct Study {
+    pub count: usize
+    pub rows: usize
+    pub mode: usize
+    pub shift: usize
+    pub flipped: bool
+    pub seed: u64
+}
+
+Study : Copy {}
+
+pub view Models {
+    pub native: &[f32]
+    pub entries: &[pocket.Entry]
+    pub linear: &[f32]
+    pub gate: &[f32]
+    pub focus: &[f32]
+}
+
+pub view Batch {
+    pub inputs: &[f32]
+    pub deltas: &[f32]
+    pub outputs: &var [f32]
+    pub ledger: &var budget.Budget
+}
+
+struct States {
+    native: model.State
+    linear: chain.State
+    gate: arena.Memory
+    focus: cache.Cache
+}
+
+pub fn shape(rows: usize) -> layer.Shape {
+    layer.Shape { depth, rows, columns: width, floor: 0.00001, tube: 0.02, gain: 0.5 }
+}
+
+pub fn head(rows: usize) -> loss.Head {
+    loss.Head { rows: pick(rows > items, items, rows), columns: width, offset, count: terms, scale: 0.2, floor: 0.000001 }
+}
+
+pub fn plan(steps: usize, rate: f32, clip: f32) -> train.Plan {
+    train.Plan { steps, rate, clip, active: false }
+}
+
+pub fn count(kind: usize) -> usize {
+    pick(kind == 0, model.count(depth, width), pick(kind == 3, cache.count(depth, width), arena.count(depth, width)))
+}
+
+pub fn measure(kind: usize, rows: usize) -> usize {
+    early kind == 0 => model.create(depth, width).size()
+    early kind == 1 => chain.create(depth, width).size()
+    early kind == 2 => arena.create(depth, width).size()
+    cache.create(depth, rows, width).size()
+}
+
+fn next(state: &var u64) -> usize {
+    (scalar.advance(state) >> 33).as<usize>()
+}
+
+fn draw(limit: usize, state: &var u64, result: &var [usize; 12]) {
+    for index in 0..limit {
+        result[index] = index
+    }
+    for index in 0..limit {
+        const span = limit - index
+        const fetch = index + next(state) % span
+        const keep = result[index]
+        result[index] = result[fetch]
+        result[fetch] = keep
+    }
+}
+
+fn copy(frames: &[f32], source: usize, target: &var [f32]) {
+    const total = frames.len() / width
+    const fetch = source % total
+    const start = fetch * width
+    let sum = zero
+    for lane in 0..width {
+        const quiet = lane >= 20 && lane < 52
+        const item = pick(quiet, zero, frames[start + lane])
+        target[lane] = item
+        sum = sum + item * item
+    }
+    const floor: f32 = 0.000001
+    const level: f32 = 0.12
+    const norm = (sum / width.as<f32>() + floor).sqrt()
+    const scale = level / norm
+    for lane in 0..width {
+        target[lane] = target[lane] * scale
+    }
+}
+
+fn pack(series: &var Series, item: usize, task: Study, state: &var u64) {
+    const rows = task.rows
+    const two = task.mode == 2 || (task.mode == 0 && item % 2 == 1)
+    const pulse: f32 = 16.0
+    let keys: [usize; 12] = [0; 12]
+    let values: [usize; 12] = [0; 12]
+    let edges: [usize; 12] = [0; 12]
+    let links: [usize; 12] = [0; 12]
+    let second: [usize; 12] = [0; 12]
+    let order: [usize; 12] = [0; 12]
+    let marks: [usize; 12] = [0; 12]
+    draw(terms, state, &var keys)
+    draw(terms, state, &var values)
+    draw(6, state, &var edges)
+    draw(items, state, &var links)
+    draw(items, state, &var second)
+    draw(items, state, &var order)
+    draw(10, state, &var marks)
+    for slot in 0..items {
+        const key = pick(two, edges[slot], keys[slot])
+        const middle = 32 + links[slot]
+        const target = (values[slot] + task.shift) % terms
+        const other = (slot + 1) % items
+        const write = pick(task.flipped, pick(two, edges[other], keys[other]), key)
+        const first = 2 + marks[slot] * pick(rows < 96, 2, 4) + next(state) % pick(rows < 96, 2, 4)
+        const base = (item * rows + first) * width
+        series.inputs[base + 20 + write] = pulse
+        series.inputs[base + pick(two, middle, 36 + target)] = pulse
+        series.inputs[base + pick(two, 49, 48)] = pulse
+        early !two => continue
+        const link = second[slot]
+        const center = 26 + links[link]
+        const label = (values[link] + task.shift) % terms
+        const after = 2 + marks[slot + items] * pick(rows < 96, 2, 4) + next(state) % pick(rows < 96, 2, 4)
+        const join = (item * rows + after) * width
+        series.inputs[join + center] = pulse
+        series.inputs[join + 36 + label] = pulse
+        series.inputs[join + 48] = pulse
+    }
+    for slot in 0..items {
+        const row = rows - items + slot
+        const index = order[slot]
+        const key = pick(two, edges[index], keys[index])
+        const target = (values[index] + task.shift) % terms
+        const base = (item * rows + row) * width
+        const query: f32 = 0.8
+        series.inputs[base + 20 + key] = query
+        series.inputs[base + pick(two, 51, 50)] = query
+        series.labels[item * rows + row] = target
+    }
+}
+
+pub fn build(frames: &[f32], task: Study) -> Option<Series> {
+    const total = frames.len() / width
+    early total == 0 || task.count == 0 || task.rows < 48 => Option.none
+    const size = task.count * task.rows
+    let series = Series { count: task.count, rows: task.rows, inputs: List.filled(size * width, zero), deltas: List.filled(size * width, zero), labels: List.filled(size, 0) }
+    let state = task.seed + task.rows.as<u64>() * 131 + task.mode.as<u64>() * 977
+    for item in 0..task.count {
+        for row in 0..task.rows {
+            const base = (item * task.rows + row) * width
+            copy(frames, next(&var state), &var series.inputs[base..(base + width)])
+            for lane in 0..width {
+                series.deltas[base + lane] = (lane % 5).as<f32>() * 0.05 + 0.15
+            }
+        }
+        pack(&var series, item, task, &var state)
+    }
+    Option.some(series)
+}
+
+fn mark(fine: bool) -> Option<usize> {
+    early fine => Option.some(0)
+    Option.none
+}
+
+Models : Self {
+    pub fn call(self: &Self, kind: usize, rows: usize, batch: Batch) -> Option<usize> {
+        const form = shape(rows)
+        early kind == 0 => model.forward(chain.Pass { shape: form, inputs: batch.inputs, weights: self.native, deltas: batch.deltas, entries: self.entries, outputs: batch.outputs }, batch.ledger)
+        early kind == 1 => mark(arena.forward(0, arena.Pass { shape: form, inputs: batch.inputs, deltas: batch.deltas, weights: self.linear, outputs: batch.outputs, ledger: batch.ledger }))
+        early kind == 2 => mark(arena.forward(1, arena.Pass { shape: form, inputs: batch.inputs, deltas: batch.deltas, weights: self.gate, outputs: batch.outputs, ledger: batch.ledger }))
+        mark(cache.forward(cache.Pass { shape: form, inputs: batch.inputs, weights: self.focus, outputs: batch.outputs }, batch.ledger))
+    }
+    fn push(self: &Self, kind: usize, states: &var States, batch: Batch) -> bool {
+        const form = shape(1)
+        early kind == 0 => model.single(chain.Pass { shape: form, inputs: batch.inputs, weights: self.native, deltas: batch.deltas, entries: self.entries, outputs: batch.outputs }, &var states.native, batch.ledger)
+        early kind == 1 => arena.linear(arena.Pass { shape: form, inputs: batch.inputs, deltas: batch.deltas, weights: self.linear, outputs: batch.outputs, ledger: batch.ledger }, &var states.linear)
+        early kind == 2 => arena.cell(arena.Pass { shape: form, inputs: batch.inputs, deltas: batch.deltas, weights: self.gate, outputs: batch.outputs, ledger: batch.ledger }, &var states.gate)
+        cache.single(cache.Pass { shape: form, inputs: batch.inputs, weights: self.focus, outputs: batch.outputs }, &var states.focus, batch.ledger)
+    }
+    pub fn probe(self: &Self, kind: usize, series: &Series, ledger: &var budget.Budget) -> Option<[usize; 2]> {
+        const rows = series.rows
+        const size = rows * width
+        const cut = (rows / 2) * width
+        const source = &series.inputs[..size]
+        const deltas = &series.deltas[..size]
+        let base = List.filled(size, zero)
+        let other = List.filled(size, zero)
+        let copy = List.filled(size, zero)
+        copy[..size].copy(source)
+        for index in cut..size {
+            copy[index] = copy[index] + pick(index % 2 == 0, zero + 17.5, zero - 23.25)
+        }
+        const a = self.call(kind, rows, Batch { inputs: source, deltas, outputs: &var base, ledger })?
+        const b = self.call(kind, rows, Batch { inputs: &copy, deltas, outputs: &var other, ledger })?
+        let states = States { native: model.create(depth, width), linear: chain.create(depth, width), gate: arena.create(depth, width), focus: cache.create(depth, rows, width) }
+        let steps = List.filled(size, zero)
+        for row in 0..rows {
+            const stop = (row + 1) * width
+            early !self.push(kind, &var states, Batch { inputs: &source[(row * width)..stop], deltas: &deltas[(row * width)..stop], outputs: &var steps[(row * width)..stop], ledger }) => Option.none
+        }
+        early a + b == 18446744073709551615 => Option.none
+        Option.some([arena.drift(&base, &other, cut), arena.drift(&base, &steps, size)])
+    }
+    pub fn evaluate(self: &Self, kind: usize, series: &Series, ledger: &var budget.Budget) -> Option<[f32; 3]> {
+        const rows = series.rows
+        const size = rows * width
+        const rule = loss.Head { rows: items, columns: width, offset, count: terms, scale: 0.2, floor: 0.000001 }
+        let outputs = List.filled(size, zero)
+        let seeds = List.filled(items * width, zero)
+        let hits: usize = 0
+        let marks: usize = 0
+        let sum = zero
+        const tail = (rows - items) * width
+        for item in 0..series.count {
+            const start = item * size
+            const mark = item * rows + rows - items
+            marks += self.call(kind, rows, Batch { inputs: &series.inputs[start..(start + size)], deltas: &series.deltas[start..(start + size)], outputs: &var outputs, ledger })?
+            sum = sum + loss.entropy(rule, &series.labels[mark..(mark + items)], &outputs[tail..size], &var seeds)?
+            for slot in 0..items {
+                const at = tail + slot * width
+                const guess = step.choice(&outputs[(at + offset)..(at + offset + terms)])
+                hits += pick(guess == series.labels[mark + slot], 1, 0)
+            }
+        }
+        const mean = sum / series.count.as<f32>()
+        const score = pair.power(pick(zero + 20.0 < mean, zero + 20.0, mean))
+        const hit = hits.as<f32>() * 100.0 / (series.count * items).as<f32>()
+        const rate = marks.as<f32>() * 100.0 / (series.count * rows * depth).as<f32>()
+        Option.some([score, hit, rate])
+    }
+    pub fn audit(self: &Self, frames: &[f32], ledger: &var budget.Budget) -> Option<[f32; 4]> {
+        const base = build(frames, Study { count: 16, rows: 128, mode: 1, shift: 0, flipped: false, seed: 0x517cc1b727220a95 })?
+        const turn = build(frames, Study { count: 16, rows: 128, mode: 1, shift: 5, flipped: false, seed: 0x517cc1b727220a95 })?
+        const mix = build(frames, Study { count: 16, rows: 128, mode: 1, shift: 0, flipped: true, seed: 0x517cc1b727220a95 })?
+        const link = build(frames, Study { count: 32, rows: 128, mode: 2, shift: 0, flipped: true, seed: 0xa4093822299f31d0 })?
+        const size = 128 * width
+        const tail = (128 - items) * width
+        let left = List.filled(size, zero)
+        let right = List.filled(size, zero)
+        let fault: usize = 0
+        for item in 0..base.count {
+            const start = item * size
+            const a = self.call(0, 128, Batch { inputs: &base.inputs[start..(start + size)], deltas: &base.deltas[start..(start + size)], outputs: &var left, ledger })?
+            const b = self.call(0, 128, Batch { inputs: &turn.inputs[start..(start + size)], deltas: &turn.deltas[start..(start + size)], outputs: &var right, ledger })?
+            early a + b == 18446744073709551615 => Option.none
+            for slot in 0..items {
+                const at = tail + slot * width
+                const first = step.choice(&left[(at + offset)..(at + offset + terms)])
+                const second = step.choice(&right[(at + offset)..(at + offset + terms)])
+                fault += pick(second == (first + 5) % terms, 0, 1)
+            }
+        }
+        const turned = self.evaluate(0, &turn, ledger)?
+        const mixed = self.evaluate(0, &mix, ledger)?
+        const cross = self.evaluate(0, &link, ledger)?
+        Option.some([turned[1], mixed[1], fault.as<f32>(), cross[1]])
+    }
+}

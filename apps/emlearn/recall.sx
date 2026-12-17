@@ -1,0 +1,265 @@
+import archive.{format, report}
+import bench.{arena, cache, recall}
+import corpus
+import device.{digest, engine}
+import digest.{model, train}
+import file
+import kernel.budget
+import mode
+import stack.{chain, layer}
+import tensor.pair
+
+pub view Files {
+    pub source: corpus.Paths
+    pub blind: corpus.Paths
+}
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+const length: usize = 128
+const steps: usize = 1536
+
+fn title(kind: usize) -> Text {
+    const names: [Text; 4] = ["emlearn", "linear", "gate", "focus"]
+    names[kind]
+}
+
+fn scale(value: f32) -> usize {
+    const scaled = value * 1000000.0 + 0.5
+    pick(zero < scaled, scaled.as<usize>(), 0)
+}
+
+fn measure(pipe: digest.Pipe, ledger: &var budget.Budget) -> Option<f32> {
+    (&pipe).verify(ledger)
+}
+
+fn save(path: &[u8], models: recall.Models, series: &recall.Series) -> Option<[usize; 2]> {
+    const width = recall.width
+    const depth = recall.depth
+    const flat = layer.Shape { rows: model.rows(width), ..recall.shape(width) }
+    const count = depth * width
+    let ledger = budget.create(20000000000)
+    let deltas = List.filled(flat.rows * width, zero + 0.25)
+    let records = mode.table(count)
+    let sites = mode.marks(count)
+    early !format.capture(flat, models.entries, &sites[sites.all()], &var records[records.all()]) => Option.none
+    const item = format.Model { shape: flat, weights: models.native, deltas: &deltas, entries: models.entries, records: &records[records.all()] }
+    let raw = List.filled(mode.limit, blank)
+    const bytes = item.pack(&var raw, &var ledger)?
+    early !file.save(path, &raw[..bytes]) => Option.none
+    let disk = List.filled(mode.limit, blank)
+    early file.load(path, &var disk)? != bytes => Option.none
+    let weights = List.filled(models.native.len(), zero)
+    let entries = mode.tree(count)
+    let copy = mode.table(count)
+    const loaded = format.unpack(&disk[..bytes], format.Target { weights: &var weights, deltas: &var deltas, entries: &var entries[entries.all()], records: &var copy[copy.all()] }, &var ledger)?
+    early loaded.depth != depth || loaded.columns != width => Option.none
+    const span = 64 * width
+    let before = List.filled(span, zero)
+    let after = List.filled(span, zero)
+    const form = recall.shape(64)
+    const first = model.forward(chain.Pass { shape: form, inputs: &series.inputs[..span], weights: models.native, deltas: &series.deltas[..span], entries: models.entries, outputs: &var before }, &var ledger)?
+    const second = model.forward(chain.Pass { shape: form, inputs: &series.inputs[..span], weights: &weights, deltas: &series.deltas[..span], entries: &entries[entries.all()], outputs: &var after }, &var ledger)?
+    early first != second || !mode.exact(&before, &after) => Option.none
+    Option.some([bytes, mode.digest(&after).as<usize>()])
+}
+
+fn render(tag: Text, kind: usize, one: [f32; 3], two: [f32; 3]) -> bool {
+    let sheet = List.filled(512, blank)
+    let page = report.Page { data: &var sheet, cursor: 0, failed: false }
+    page.put(tag)
+    page.put(" model=")
+    page.put(title(kind))
+    page.put(" params=")
+    page.number(recall.count(kind).as<u64>())
+    page.put(" ppl=")
+    page.fixed(one[0])
+    page.put(" needle_acc=")
+    page.fixed(one[1])
+    page.put(" hop2_acc=")
+    page.fixed(two[1])
+    page.put(" write_rate=")
+    page.fixed(one[2])
+    page.put("\n")
+    const cut = page.cursor
+    !page.failed && mode.write(&sheet[..cut])
+}
+
+struct Score {
+    kind: usize
+    base: f32
+    one: [f32; 3]
+    two: [f32; 3]
+}
+
+Score : Self {
+    fn emit(self: &Self) -> bool {
+        let sheet = List.filled(512, blank)
+        let page = report.Page { data: &var sheet, cursor: 0, failed: false }
+        page.put("EXTRAP512 model=")
+        page.put(title(self.kind))
+        page.put(" t128_acc=")
+        page.fixed(self.base)
+        page.put(" t512_acc=")
+        page.fixed(self.one[1])
+        const gap = self.base - self.one[1]
+        page.put(pick(gap < zero, " drop=-", " drop="))
+        page.fixed(gap.abs())
+        page.put(" hop2_acc=")
+        page.fixed(self.two[1])
+        page.put(" ppl=")
+        page.fixed(self.one[0])
+        page.put(" write_rate=")
+        page.fixed(self.one[2])
+        page.put("\n")
+        const cut = page.cursor
+        !page.failed && mode.write(&sheet[..cut])
+    }
+}
+
+fn show(kind: usize, rate: f32) -> bool {
+    const a = recall.measure(kind, 64)
+    const b = recall.measure(kind, 256)
+    const c = recall.measure(kind, 512)
+    let sheet = List.filled(512, blank)
+    let page = report.Page { data: &var sheet, cursor: 0, failed: false }
+    page.put("STATE model=")
+    page.put(title(kind))
+    page.put(" t64=")
+    page.number(a.as<u64>())
+    page.put(" t256=")
+    page.number(b.as<u64>())
+    page.put(" t512=")
+    page.number(c.as<u64>())
+    page.put(" ratio=")
+    page.fixed(c.as<f32>() / a.as<f32>())
+    page.put("x write_rate=")
+    page.fixed(rate)
+    page.put("\n")
+    const cut = page.cursor
+    !page.failed && mode.write(&sheet[..cut])
+}
+
+fn trace(kind: usize, marks: [usize; 2]) -> bool {
+    let sheet = List.filled(256, blank)
+    let page = report.Page { data: &var sheet, cursor: 0, failed: false }
+    page.put("CAUSAL model=")
+    page.put(title(kind))
+    page.put(" leak=")
+    page.number(marks[0].as<u64>())
+    page.put(" step_diff=")
+    page.number(marks[1].as<u64>())
+    page.put("\n")
+    const cut = page.cursor
+    !page.failed && mode.write(&sheet[..cut])
+}
+
+fn fixed() -> bool {
+    const small = recall.measure(0, 64)
+    const wide = recall.measure(0, 256)
+    const large = recall.measure(0, 512)
+    small == wide && wide == large && large * 8 <= recall.measure(3, 512)
+}
+
+fn summary(seal: [usize; 2], gap: f32, check: [f32; 4], fault: usize) -> bool {
+    let sheet = List.filled(512, blank)
+    let page = report.Page { data: &var sheet, cursor: 0, failed: false }
+    page.put("AUDIT rot_acc=")
+    page.fixed(check[0])
+    page.put(" shuf_acc=")
+    page.fixed(check[1])
+    page.put(" hop2_shuf=")
+    page.fixed(check[3])
+    page.put(" rot_leak=")
+    page.number(fault.as<u64>())
+    page.put("\n")
+    const cut = page.cursor
+    early page.failed || !mode.write(&sheet[..cut]) => false
+    early !mode.label("ARCHIVE bytes=", seal[0]) || !mode.badge(" seal=", seal[1].as<u32>()) => false
+    let end = report.Page { data: &var sheet, cursor: 0, failed: false }
+    const parts = scale(gap)
+    const whole = parts / 1000000
+    const part = parts % 1000000
+    end.put(" drift=0 gpu_diff=")
+    end.number(whole.as<u64>())
+    end.put(".")
+    let margin: usize = 100000
+    for turn in 0..6 {
+        end.number(((part / margin) % 10).as<u64>())
+        margin = pick(margin > 1, margin / 10, 1)
+    }
+    end.put("\n")
+    const stop = end.cursor
+    !end.failed && mode.write(&sheet[..stop])
+}
+
+fn execute(files: Files) -> Option<bool> {
+    const width = recall.width
+    const depth = recall.depth
+    const grid = corpus.Grid { limit: mode.limit, columns: width, rows: 0 }
+    const base = corpus.decode(grid, files.source)?
+    const held = corpus.decode(grid, files.blind)?
+    let ledger = budget.create(1000000000000)
+    const host = engine.open(4)
+    const gap = measure(digest.Pipe { host: &host }, &var ledger)?
+    early !engine.close(host) => Option.none
+    const study = recall.build(&base.inputs, recall.Study { count: 512, rows: length, mode: 0, shift: 0, flipped: false, seed: 0x243f6a8885a308d3 })?
+    const short = recall.build(&held.inputs, recall.Study { count: 16, rows: 64, mode: 1, shift: 0, flipped: false, seed: 0x13198a2e03707344 })?
+    const center = recall.build(&held.inputs, recall.Study { count: 16, rows: 128, mode: 1, shift: 0, flipped: false, seed: 0x3c6ef372fe94f82b })?
+    const pipe = recall.build(&held.inputs, recall.Study { count: 16, rows: 64, mode: 2, shift: 0, flipped: false, seed: 0xa4093822299f31d0 })?
+    const wide = recall.build(&held.inputs, recall.Study { count: 16, rows: 256, mode: 1, shift: 0, flipped: false, seed: 0x082efa98ec4e6c89 })?
+    const cross = recall.build(&held.inputs, recall.Study { count: 16, rows: 256, mode: 2, shift: 0, flipped: false, seed: 0x452821e638d01377 })?
+    const long = recall.build(&held.inputs, recall.Study { count: 8, rows: 512, mode: 1, shift: 0, flipped: false, seed: 0xbe5466cf34e90c6c })?
+    const echo = recall.build(&held.inputs, recall.Study { count: 8, rows: 512, mode: 2, shift: 0, flipped: false, seed: 0xc0ac29b7c97c50dd })?
+    let native = List.filled(model.count(depth, width), zero)
+    let entries = mode.tree(depth * width)
+    let linear = List.filled(arena.count(depth, width), zero)
+    let gate = List.filled(arena.count(depth, width), zero)
+    let focus = List.filled(cache.count(depth, width), zero)
+    const form = recall.shape(length)
+    early !model.seed(&var native, &var entries[entries.all()], form) => Option.none
+    const ready = arena.seed(0, form, &var linear) && arena.seed(1, form, &var gate) && cache.seed(&var focus, form)
+    early !ready => Option.none
+    const plan = recall.plan(steps, 0.02, 1.0)
+    const batch = chain.Batch { inputs: &study.inputs, deltas: &study.deltas, labels: &study.labels, head: recall.head(length) }
+    const first = train.fit(chain.Task { shape: form, plan }, batch, chain.Store { weights: &var native, entries: &var entries[entries.all()] }, &var ledger)?
+    const second = arena.fit(0, chain.Task { shape: form, plan }, batch, &var linear)?
+    const third = arena.fit(1, chain.Task { shape: form, plan }, batch, &var gate)?
+    const last = cache.fit(chain.Task { shape: form, plan }, batch, &var focus, &var ledger)?
+    early !pair.bounded(first + second + third + last) => Option.none
+    const models = recall.Models { native: &native, entries: &entries[entries.all()], linear: &linear, gate: &gate, focus: &focus }
+    const seal = save(files.source.archive, models, &short)?
+    early !mode.put("RECALL v1 shape=4x128x64 vocab=12 needles=4 steps=1536\n") => Option.none
+    let fine = gap <= 0.00001 && fixed()
+    let middle: [f32; 4] = [zero; 4]
+    let outer: [f32; 4] = [zero; 4]
+    for kind in 0..4 {
+        const marks = (&models).probe(kind, &short, &var ledger)?
+        early !trace(kind, marks) => Option.none
+        fine = fine && marks[0] == 0 && marks[1] == 0
+        const first = (&models).evaluate(kind, &short, &var ledger)?
+        const mid = (&models).evaluate(kind, &center, &var ledger)?
+        const second = (&models).evaluate(kind, &pipe, &var ledger)?
+        const third = (&models).evaluate(kind, &wide, &var ledger)?
+        const fourth = (&models).evaluate(kind, &cross, &var ledger)?
+        const fifth = (&models).evaluate(kind, &long, &var ledger)?
+        const other = (&models).evaluate(kind, &echo, &var ledger)?
+        middle[kind] = third[1]
+        outer[kind] = fifth[1]
+        const shown = show(kind, third[2]) && render("RECALL64", kind, first, second) && render("RECALL256", kind, third, fourth)
+        const score = Score { kind, base: mid[1], one: fifth, two: other }
+        early !shown || !(&score).emit() => Option.none
+    }
+    const check = (&models).audit(&held.inputs, &var ledger)?
+    const fault = pick(zero < check[2], (check[2] + 0.5).as<usize>(), 0)
+    early !summary(seal, gap, check, fault) => Option.none
+    early !fine || fault != 0 => Option.some(false)
+    early check[0] < 50.0 || zero + 20.0 < check[1] || zero + 25.0 < check[3] => Option.some(false)
+    early middle[0] < middle[1] + 15.0 || middle[0] <= middle[2] => Option.some(false)
+    early outer[0] <= outer[1] || outer[0] <= outer[2] => Option.some(false)
+    Option.some(outer[3] <= outer[0] + 0.5)
+}
+
+pub fn run(files: Files) -> i64 {
+    mode.ready(execute(files))
+}
