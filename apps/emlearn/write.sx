@@ -1,0 +1,334 @@
+import archive.{format, report}
+import bench.{arena, cache}
+import corpus
+import file
+import kernel.budget
+import mode
+import stack.{chain, layer, loss, step, train}
+import tensor.{pair, pocket}
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+const depth: usize = 8
+const width: usize = 128
+const short: usize = 16
+
+struct Series {
+    count: usize
+    rows: usize
+    inputs: List<f32>
+    deltas: List<f32>
+    labels: List<usize>
+}
+
+view Models {
+    native: &[f32]
+    entries: &[pocket.Entry]
+    linear: &[f32]
+    gate: &[f32]
+    focus: &[f32]
+}
+
+struct States {
+    native: chain.State
+    linear: chain.State
+    gate: arena.Memory
+    focus: cache.Cache
+}
+
+pub view Files {
+    pub source: corpus.Paths
+    pub blind: corpus.Paths
+}
+
+view Scope {
+    kind: usize
+    models: Models
+    series: &Series
+}
+
+view Batch {
+    inputs: &[f32]
+    deltas: &[f32]
+    outputs: &var [f32]
+    ledger: &var budget.Budget
+}
+
+view Roll {
+    shock: bool
+    sample: &var [u8]
+    ledger: &var budget.Budget
+}
+
+fn shape(rows: usize) -> layer.Shape {
+    layer.Shape { depth, rows, columns: width, floor: 0.00001, tube: 0.02, gain: 0.5 }
+}
+
+fn head(rows: usize) -> loss.Head {
+    loss.Head { rows, columns: width, offset: 4, count: 12, scale: 0.2, floor: 0.000001 }
+}
+
+fn stamp(row: &var [f32], token: usize, shock: bool) {
+    for column in 0..width {
+        const lane = column % 3
+        const mark: f32 = pick((column / 3) % 12 == token, zero + 1.0, zero)
+        const jolt: f32 = pick(lane == 0, 64.0, zero - 64.0)
+        row[column] = pick(lane == 2, mark, pick(shock, jolt, row[column]))
+    }
+}
+
+fn build(data: &corpus.Data, rows: usize) -> Option<Series> {
+    const group = (rows / 4) * 3
+    const count = data.labels.len() / group
+    early rows < 4 || rows % 4 != 0 || count == 0 => Option.none
+    const order = corpus.order(data.labels.len(), 0x243f6a8885a308d3 + data.labels.len().as<u64>() * 131 + rows.as<u64>())
+    let series = Series { count, rows, inputs: List.filled(count * rows * width, zero), deltas: List.filled(count * rows * width, zero), labels: List.filled(count * rows, blank.as<usize>()) }
+    for item in 0..count {
+        let prior: usize = 10
+        for row in 0..rows {
+            const first = item * group + (row / 4) * 3
+            const slot = row % 4
+            const safe = order[pick(slot < 3, first + slot, first)]
+            const label = data.labels[safe]
+            const into = (item * rows + row) * width
+            series.labels[item * rows + row] = label
+            for column in 0..width {
+                series.deltas[into + column] = (column % 5).as<f32>() * 0.05 + 0.15
+                early slot == 3 || column % 3 == 2 => continue
+                series.inputs[into + column] = data.inputs[safe * width + column]
+            }
+            stamp(&var series.inputs[into..(into + width)], prior, false)
+            prior = label
+        }
+    }
+    Option.some(series)
+}
+
+fn glyph(token: usize) -> u8 {
+    pick(token < 10, (0x30 + token).as<u8>(), pick(token == 10, 0x7c, 0x3d))
+}
+
+fn call(kind: usize, rows: usize, models: Models, batch: Batch) -> bool {
+    const form = shape(rows)
+    early kind == 0 => chain.forward(chain.Pass { shape: form, inputs: batch.inputs, weights: models.native, deltas: batch.deltas, entries: models.entries, outputs: batch.outputs }, batch.ledger)
+    early kind == 1 => arena.forward(0, arena.Pass { shape: form, inputs: batch.inputs, deltas: batch.deltas, weights: models.linear, outputs: batch.outputs, ledger: batch.ledger })
+    early kind == 2 => arena.forward(1, arena.Pass { shape: form, inputs: batch.inputs, deltas: batch.deltas, weights: models.gate, outputs: batch.outputs, ledger: batch.ledger })
+    cache.forward(cache.Pass { shape: form, inputs: batch.inputs, weights: models.focus, outputs: batch.outputs }, batch.ledger)
+}
+
+fn fresh(limit: usize) -> States {
+    States { native: chain.create(depth, width), linear: chain.create(depth, width), gate: arena.create(depth, width), focus: cache.create(depth, limit, width) }
+}
+
+fn push(kind: usize, models: Models, states: &var States, batch: Batch) -> bool {
+    const form = shape(1)
+    early kind == 0 => chain.single(chain.Pass { shape: form, inputs: batch.inputs, weights: models.native, deltas: batch.deltas, entries: models.entries, outputs: batch.outputs }, &var states.native, batch.ledger)
+    early kind == 1 => arena.linear(arena.Pass { shape: form, inputs: batch.inputs, deltas: batch.deltas, weights: models.linear, outputs: batch.outputs, ledger: batch.ledger }, &var states.linear)
+    early kind == 2 => arena.cell(arena.Pass { shape: form, inputs: batch.inputs, deltas: batch.deltas, weights: models.gate, outputs: batch.outputs, ledger: batch.ledger }, &var states.gate)
+    cache.single(cache.Pass { shape: form, inputs: batch.inputs, weights: models.focus, outputs: batch.outputs }, &var states.focus, batch.ledger)
+}
+
+fn probe(scope: Scope, ledger: &var budget.Budget) -> Option<[usize; 2]> {
+    const series = scope.series
+    const rows = series.rows
+    const size = rows * width
+    const cut = (rows / 2) * width
+    const source = &series.inputs[..size]
+    const deltas = &series.deltas[..size]
+    let base = List.filled(size, zero)
+    let other = List.filled(size, zero)
+    let copy = List.filled(size, zero)
+    copy[..size].copy(source)
+    for index in cut..size {
+        copy[index] = copy[index] + pick(index % 2 == 0, 17.5, -23.25)
+    }
+    early !call(scope.kind, rows, scope.models, Batch { inputs: source, deltas, outputs: &var base, ledger }) => Option.none
+    early !call(scope.kind, rows, scope.models, Batch { inputs: &copy, deltas, outputs: &var other, ledger }) => Option.none
+    let states = fresh(rows)
+    let steps = List.filled(size, zero)
+    for row in 0..rows {
+        early !push(scope.kind, scope.models, &var states, Batch { inputs: &source[(row * width)..((row + 1) * width)], deltas: &deltas[(row * width)..((row + 1) * width)], outputs: &var steps[(row * width)..((row + 1) * width)], ledger }) => Option.none
+    }
+    Option.some([arena.drift(&base, &other, cut), arena.drift(&base, &steps, size)])
+}
+
+fn sweep(scope: Scope, roll: Roll) -> Option<f32> {
+    const series = scope.series
+    const rows = series.rows
+    const half = rows / 2
+    let states = fresh(rows)
+    let frame = List.filled(width, zero)
+    let output = List.filled(width, zero)
+    let hits: usize = 0
+    let total: usize = 0
+    for item in 0..series.count {
+        (&var states.native).reset()
+        (&var states.linear).reset()
+        (&var states.gate).reset()
+        (&var states.focus).reset()
+        let prior: usize = 10
+        for row in 0..rows {
+            const at = (item * rows + row) * width
+            frame[..width].copy(&series.inputs[at..(at + width)])
+            stamp(&var frame, prior, roll.shock && row == half)
+            early !push(scope.kind, scope.models, &var states, Batch { inputs: &frame, deltas: &series.deltas[at..(at + width)], outputs: &var output, ledger: roll.ledger }) => Option.none
+            const choice = step.choice(&output[4..16])
+            const slot = pick(row < short, row, 0)
+            roll.sample[slot] = pick(!roll.shock && item == 0 && row < short, glyph(choice), roll.sample[slot])
+            const keep = !roll.shock || row > half
+            hits += pick(keep && choice == series.labels[item * rows + row], 1, 0)
+            total += pick(keep, 1, 0)
+            prior = choice
+        }
+    }
+    early total == 0 => Option.none
+    Option.some(hits.as<f32>() * 100.0 / total.as<f32>())
+}
+
+fn measure(scope: Scope, ledger: &var budget.Budget) -> Option<f32> {
+    const series = scope.series
+    const rows = series.rows
+    const size = rows * width
+    const rule = head(rows)
+    let outputs = List.filled(size, zero)
+    let seeds = List.filled(size, zero)
+    let sum = zero
+    for item in 0..series.count {
+        early !call(scope.kind, rows, scope.models, Batch { inputs: &series.inputs[(item * size)..((item + 1) * size)], deltas: &series.deltas[(item * size)..((item + 1) * size)], outputs: &var outputs, ledger }) => Option.none
+        sum = sum + loss.entropy(rule, &series.labels[(item * rows)..((item + 1) * rows)], &outputs, &var seeds)?
+    }
+    const mean = sum / series.count.as<f32>()
+    Option.some(pair.power(pick(mean > 20.0, 20.0, mean)))
+}
+
+fn save(path: &[u8], models: Models, series: &Series) -> Option<[usize; 2]> {
+    const form = shape(width)
+    const count = depth * width
+    let ledger = budget.create(2000000000)
+    let deltas = List.filled(width * width, zero + 0.25)
+    let records = mode.table(count)
+    let sites = mode.marks(count)
+    early !format.capture(form, models.entries, &sites[sites.all()], &var records[records.all()]) => Option.none
+    const model = format.Model { shape: form, weights: models.native, deltas: &deltas, entries: models.entries, records: &records[records.all()] }
+    let raw = List.filled(mode.limit, blank)
+    const bytes = model.pack(&var raw, &var ledger)?
+    early !file.save(path, &raw[..bytes]) => Option.none
+    let disk = List.filled(mode.limit, blank)
+    early file.load(path, &var disk)? != bytes => Option.none
+    let weights = List.filled(models.native.len(), zero)
+    let entries = mode.tree(count)
+    let copy = mode.table(count)
+    const loaded = format.unpack(&disk[..bytes], format.Target { weights: &var weights, deltas: &var deltas, entries: &var entries[entries.all()], records: &var copy[copy.all()] }, &var ledger)?
+    early loaded.depth != depth || loaded.columns != width => Option.none
+    let before = List.filled(short * width, zero)
+    let after = List.filled(short * width, zero)
+    early !chain.forward(chain.Pass { shape: shape(short), inputs: &series.inputs[..(short * width)], weights: models.native, deltas: &series.deltas[..(short * width)], entries: models.entries, outputs: &var before }, &var ledger) => Option.none
+    early !chain.forward(chain.Pass { shape: shape(short), inputs: &series.inputs[..(short * width)], weights: &weights, deltas: &series.deltas[..(short * width)], entries: &entries[entries.all()], outputs: &var after }, &var ledger) => Option.none
+    early !mode.exact(&before, &after) => Option.none
+    Option.some([bytes, mode.digest(&after).as<usize>()])
+}
+
+fn title(kind: usize) -> Text {
+    pick(kind == 0, "emlearn", pick(kind == 1, "linear", pick(kind == 2, "gate", "focus")))
+}
+
+fn whole(page: &var report.Page, text: Text, value: usize) {
+    page.put(text)
+    page.number(value.as<u64>())
+}
+
+fn fix(page: &var report.Page, text: Text, value: f32) {
+    page.put(text)
+    page.fixed(value)
+}
+
+fn emit(kind: usize, marks: [usize; 3], scores: [f32; 3], sample: &[u8]) -> bool {
+    const brief = marks[2] == short
+    let sheet = List.filled(1024, blank)
+    let page = report.Page { data: &var sheet, cursor: 0, failed: false }
+    page.put(pick(brief, "CAUSAL model=", "CAUSAL64 model="))
+    page.put(title(kind))
+    whole(&var page, " leak=", marks[0])
+    whole(&var page, " step_diff=", marks[1])
+    page.put(pick(brief, "\nBLIND model=", "\nBLIND64 model="))
+    page.put(title(kind))
+    whole(&var page, " params=", pick(kind == 0, chain.count(depth, width), pick(kind == 3, cache.count(depth, width), arena.count(depth, width))))
+    fix(&var page, " blind_ppl=", scores[0])
+    fix(&var page, " free_acc=", scores[1])
+    page.put(" sample=")
+    const cut = page.cursor
+    early page.failed || !mode.write(&sheet[..cut]) || !mode.write(sample) => false
+    let tail = report.Page { data: &var sheet, cursor: 0, failed: false }
+    tail.put(pick(brief, "\nBURST model=", "\nBURST64 model="))
+    tail.put(title(kind))
+    fix(&var tail, " burst_recovery_acc=", scores[2])
+    tail.put(" nan=0\n")
+    const mid = tail.cursor
+    early tail.failed || !mode.write(&sheet[..mid]) => false
+    early !brief => true
+    let info = report.Page { data: &var sheet, cursor: 0, failed: false }
+    const small: usize = pick(kind == 2, depth * width, pick(kind == 3, depth * short * cache.heads(width) * 2, depth * width * 2))
+    const large: usize = pick(kind == 2, depth * width, pick(kind == 3, depth * 64 * cache.heads(width) * 2, depth * width * 2))
+    info.put("STATE model=")
+    info.put(title(kind))
+    whole(&var info, " t16=", small)
+    whole(&var info, " t64=", large)
+    fix(&var info, " ratio=", large.as<f32>() / small.as<f32>())
+    info.put("x\n")
+    const end = info.cursor
+    !info.failed && mode.write(&sheet[..end])
+}
+
+fn assess(series: &Series, kind: usize, models: Models) -> Option<bool> {
+    let check = budget.create(8000000000)
+    let pack = Models { native: models.native, entries: models.entries, linear: models.linear, gate: models.gate, focus: models.focus }
+    let scope = Scope { kind, models: pack, series }
+    const marks = probe(scope, &var check)?
+    const score = measure(scope, &var check)?
+    let sample: [u8; 16] = [blank; 16]
+    const free = sweep(scope, Roll { shock: false, sample: &var sample, ledger: &var check })?
+    const burst = sweep(scope, Roll { shock: true, sample: &var sample, ledger: &var check })?
+    Option.some(emit(kind, [marks[0], marks[1], series.rows], [score, free, burst], &sample))
+}
+
+fn execute(files: Files) -> Option<bool> {
+    const grid = corpus.Grid { limit: mode.limit, columns: width, rows: 0 }
+    const base = corpus.decode(grid, files.source)?
+    const held = corpus.decode(grid, files.blind)?
+    const study = build(&base, short)?
+    const tests = build(&held, short)?
+    const long = build(&held, 64)?
+    let native = List.filled(depth * chain.stride(width), zero)
+    let entries = mode.tree(depth * width)
+    let linear = List.filled(arena.count(depth, width), zero)
+    let gate = List.filled(arena.count(depth, width), zero)
+    let focus = List.filled(cache.count(depth, width), zero)
+    const form = shape(short)
+    early !chain.seed(&var native, &var entries[entries.all()], form) => Option.none
+    early !arena.seed(0, form, &var linear) || !arena.seed(1, form, &var gate) || !cache.seed(&var focus, form) => Option.none
+    const plan = train.Plan { steps: 250, rate: 0.015, clip: 0.5, active: false }
+    let ledger = budget.create(8000000000)
+    let spare = budget.create(8000000000)
+    const first = chain.fit(chain.Task { shape: form, plan }, chain.Batch { inputs: &study.inputs, deltas: &study.deltas, labels: &study.labels, head: head(short) }, chain.Store { weights: &var native, entries: &var entries[entries.all()] }, &var ledger)?
+    const second = arena.fit(0, chain.Task { shape: form, plan }, chain.Batch { inputs: &study.inputs, deltas: &study.deltas, labels: &study.labels, head: head(short) }, &var linear)?
+    const third = arena.fit(1, chain.Task { shape: form, plan }, chain.Batch { inputs: &study.inputs, deltas: &study.deltas, labels: &study.labels, head: head(short) }, &var gate)?
+    const last = cache.fit(chain.Task { shape: form, plan }, chain.Batch { inputs: &study.inputs, deltas: &study.deltas, labels: &study.labels, head: head(short) }, &var focus, &var spare)?
+    early !pair.bounded(first + second + third + last) => Option.none
+    let models = Models { native: &native, entries: &entries[entries.all()], linear: &linear, gate: &gate, focus: &focus }
+    const seal = save(files.source.archive, models, &tests)?
+    let truth: [u8; 16] = [blank; 16]
+    for row in 0..short {
+        truth[row] = glyph(tests.labels[row])
+    }
+    early !mode.put("WRITE v1 shape=8x16x128 vocab=12 steps=250\nTRUTH ") || !mode.write(&truth) || !mode.put("\n") => Option.none
+    for kind in 0..4 {
+        early !assess(&tests, kind, models)? => Option.none
+        early !assess(&long, kind, models)? => Option.none
+    }
+    early !mode.label("ARCHIVE bytes=", seal[0]) || !mode.badge(" seal=", seal[1].as<u32>()) || !mode.put(" drift=0\n") => Option.none
+    Option.some(true)
+}
+
+pub fn run(files: Files) -> i64 {
+    mode.ready(execute(files))
+}

@@ -2,6 +2,7 @@ import bench
 import corpus
 import emlearn.form
 import mode
+import write
 
 const blank: u8 = 0
 const capacity: usize = 4096
@@ -47,7 +48,7 @@ Page : Self {
 
 fn help() -> i64 {
     early !mode.put("emlearn EXPR\nEXPR = 1 | a..z | E(EXPR,EXPR)\nE(a,b) = exp(a) - ln(b). Real expressions only. All requirements apply.\nMaximum depth 64, 4095 input bytes, 512 nodes. Try E(1,x).\nemlearn inspect ARCHIVE\nemlearn infer ARCHIVE AUDIO IMAGE SYMBOL\nemlearn train ARCHIVE AUDIO IMAGE SYMBOL\n") => 1
-    early !mode.put("emlearn scale ARCHIVE WAV PGM TXT full|micro\nemlearn map ARCHIVE BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn bench ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT [MASKED_WAV MASKED_PGM MASKED_TXT] TRAP_WAV TRAP_PGM TRAP_TXT\n") => 1
+    early !mode.put("emlearn scale ARCHIVE WAV PGM TXT full|micro\nemlearn map ARCHIVE BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn bench ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT [MASKED_WAV MASKED_PGM MASKED_TXT] TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn write ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT\n") => 1
     0
 }
 
@@ -94,6 +95,7 @@ fn command() -> Option<i64> {
     const text = argument(5, &var last)?
     const paths = corpus.Paths { archive, sound: &second[..sound], picture: &third[..picture], text: &last[..text] }
     early count == 9 && action == "map" => compare(0, paths)
+    early count == 9 && action == "write" => compare(3, paths)
     early count == 12 && action == "bench" => compare(1, paths)
     early count == 15 && action == "bench" => compare(2, paths)
     early count == 7 && action == "scale" => scale(paths)
@@ -121,6 +123,7 @@ fn compare(kind: usize, paths: corpus.Paths) -> Option<i64> {
     let third = corpus.Paths { archive: paths.archive, sound: paths.sound, picture: paths.picture, text: paths.text }
     let next = corpus.Paths { archive: paths.archive, sound: &wave[..a], picture: &image[..b], text: &text[..c] }
     early kind == 0 => Option.some(bench.run(bench.Set { train: first, blind: second, masked: third, trap: next }, false))
+    early kind == 3 => Option.some(write.run(write.Files { source: first, blind: next }))
     let sound = List.filled(capacity, blank)
     let picture = List.filled(capacity, blank)
     let symbol = List.filled(capacity, blank)

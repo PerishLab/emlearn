@@ -1,5 +1,5 @@
 import file
-import kernel.budget
+import kernel.{budget, scalar}
 import stream.{audio, band, batch, image, lens, symbol}
 
 const zero: f32 = 0.0
@@ -223,4 +223,22 @@ pub fn decode(grid: Grid, paths: Paths) -> Option<Data> {
         early !fill(&var data, source, row, columns) => Option.none
     }
     Option.some(data)
+}
+
+pub fn order(total: usize, seed: u64) -> List<usize> {
+    const empty: usize = 0
+    let list = List.filled(total, empty)
+    for index in 0..total {
+        list[index] = index
+    }
+    early total < 2 => list
+    let state = seed
+    for offset in 0..(total - 1) {
+        const last = total - 1 - offset
+        const swap = scalar.advance(&var state).as<usize>() % (last + 1)
+        const held = list[last]
+        list[last] = list[swap]
+        list[swap] = held
+    }
+    list
 }

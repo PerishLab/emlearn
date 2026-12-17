@@ -1,0 +1,303 @@
+import bench.focus
+import kernel.budget
+import stack.{chain, layer, loss, step, train}
+import tensor.{matrix, pair}
+
+const zero: f32 = 0.0
+
+pub struct Cache {
+    pub depth: usize
+    pub limit: usize
+    pub span: usize
+    pub length: usize
+    pub keys: List<f32>
+    pub values: List<f32>
+}
+
+pub view Pass {
+    pub shape: layer.Shape
+    pub inputs: &[f32]
+    pub weights: &[f32]
+    pub outputs: &var [f32]
+}
+
+view Run {
+    shape: layer.Shape
+    weights: &[f32]
+    outputs: &var [f32]
+    ledger: &var budget.Budget
+}
+
+view Trace {
+    shape: layer.Shape
+    weights: &[f32]
+    seeds: &var [f32]
+    slopes: &var [f32]
+    ledger: &var budget.Budget
+}
+
+view Span {
+    keys: &[f32]
+    values: &[f32]
+    scores: &var [f32]
+    target: &var [f32]
+}
+
+pub fn heads(width: usize) -> usize {
+    pick(width >= 32, width / 8, pick(width >= 8, width / 4, 2))
+}
+
+fn layout(shape: [usize; 2]) -> [usize; 11] {
+    const span = heads(shape[1])
+    const wide = pick(shape[1] >= 16, shape[1] / 4, 4)
+    const area = shape[1] * span
+    const slot = shape[0] * shape[1] * 4 + shape[0] * 2
+    const grid = slot + shape[0] * span * 4
+    [shape[0] * shape[1], span, wide, area, shape[1] + area * 4, slot, shape[0] * span, grid, grid + shape[0] * shape[0], grid + shape[0] * shape[0] + shape[0] * wide, shape[1] * 2 + area * 4 + shape[1] * wide * 2]
+}
+
+pub fn stride(width: usize) -> usize {
+    focus.stride(width)
+}
+
+pub fn count(depth: usize, width: usize) -> usize {
+    focus.count(depth, width)
+}
+
+pub fn create(depth: usize, limit: usize, width: usize) -> Cache {
+    const span = heads(width)
+    Cache { depth, limit, span, length: 0, keys: List.filled(depth * limit * span, zero), values: List.filled(depth * limit * span, zero) }
+}
+
+Cache : Self {
+    pub fn reset(self: &var Self) {
+        self.length = 0
+    }
+    pub fn size(self: &Self) -> usize {
+        self.depth * self.limit * self.span * 2
+    }
+}
+
+pub fn seed(weights: &var [f32], shape: layer.Shape) -> bool {
+    focus.seed(weights, shape)
+}
+
+fn block(run: Run, store: &var [f32]) -> bool {
+    const shape = run.shape
+    const width = shape.columns
+    const rows = shape.rows
+    const map = layout([rows, width])
+    const scale = (&shape).scale()
+    let work = List.filled(map[0], zero)
+    let side = List.filled(map[6], zero)
+    let table = List.filled(rows * rows, zero)
+    store[..map[0]].copy(&run.outputs[..map[0]])
+    early !matrix.reduce(matrix.Extent { rows, columns: width, floor: shape.floor }, matrix.Norm { inputs: &run.outputs[..map[0]], weights: &run.weights[..width], outputs: &var work, scales: &var store[(map[0] * 4)..(map[0] * 4 + rows)] }, run.ledger) => false
+    store[map[0]..(map[0] * 2)].copy(&work)
+    const grid = matrix.Grid { batches: 1, rows, inner: width, columns: map[1] }
+    early !matrix.multiply(grid, matrix.Product { left: &work, right: &run.weights[width..(width + map[3])], output: &var store[map[5]..(map[5] + map[6])] }, run.ledger) => false
+    early !matrix.multiply(grid, matrix.Product { left: &work, right: &run.weights[(width + map[3])..(width + map[3] * 2)], output: &var store[(map[5] + map[6])..(map[5] + map[6] * 2)] }, run.ledger) => false
+    early !matrix.multiply(grid, matrix.Product { left: &work, right: &run.weights[(width + map[3] * 2)..(width + map[3] * 3)], output: &var store[(map[5] + map[6] * 2)..(map[5] + map[6] * 3)] }, run.ledger) => false
+    const span = map[1]
+    for row in 0..rows {
+        const stop = row + 1
+        early !run.ledger.charge(stop * span * 2) => false
+        early !attend(&store[(map[5] + row * span)..(map[5] + stop * span)], Span { keys: &store[(map[5] + map[6])..(map[5] + map[6] + stop * span)], values: &store[(map[5] + map[6] * 2)..(map[5] + map[6] * 2 + stop * span)], scores: &var table[(row * rows)..(row * rows + stop)], target: &var side[(row * span)..(stop * span)] }) => false
+    }
+    store[map[7]..map[8]].copy(&table)
+    store[(map[5] + map[6] * 3)..map[7]].copy(&side)
+    early !matrix.multiply(matrix.Grid { batches: 1, rows, inner: map[1], columns: width }, matrix.Product { left: &side, right: &run.weights[(width + map[3] * 3)..map[4]], output: &var work }, run.ledger) => false
+    early !step.add(run.outputs, &work, scale) => false
+    store[(map[0] * 2)..(map[0] * 3)].copy(&run.outputs[..map[0]])
+    early !matrix.reduce(matrix.Extent { rows, columns: width, floor: shape.floor }, matrix.Norm { inputs: &run.outputs[..map[0]], weights: &run.weights[map[4]..(map[4] + width)], outputs: &var work, scales: &var store[(map[0] * 4 + rows)..map[5]] }, run.ledger) => false
+    store[(map[0] * 3)..(map[0] * 4)].copy(&work)
+    early !matrix.multiply(matrix.Grid { batches: 1, rows, inner: width, columns: map[2] }, matrix.Product { left: &work, right: &run.weights[(map[4] + width)..(map[4] + width + width * map[2])], output: &var store[map[8]..map[9]] }, run.ledger) => false
+    for index in 0..(rows * map[2]) {
+        store[map[8] + index] = pick(store[map[8] + index] > zero, store[map[8] + index], zero)
+    }
+    early !matrix.multiply(matrix.Grid { batches: 1, rows, inner: map[2], columns: width }, matrix.Product { left: &store[map[8]..map[9]], right: &run.weights[(map[4] + width + width * map[2])..], output: &var work }, run.ledger) => false
+    step.add(run.outputs, &work, scale)
+}
+
+pub fn forward(pass: Pass, ledger: &var budget.Budget) -> bool {
+    const shape = pass.shape
+    const size = shape.rows * shape.columns
+    early !(&shape).valid() || pass.outputs.len() < size => false
+    early !step.bounded(pass.inputs, size) || !step.bounded(pass.weights, count(shape.depth, shape.columns)) => false
+    const width = stride(shape.columns)
+    let store = List.filled(layout([shape.rows, shape.columns])[9], zero)
+    pass.outputs[..size].copy(&pass.inputs[..size])
+    for level in 0..shape.depth {
+        early !block(Run { shape, weights: &pass.weights[(level * width)..((level + 1) * width)], outputs: pass.outputs, ledger }, &var store) => false
+    }
+    true
+}
+
+fn attend(query: &[f32], pack: Span) -> bool {
+    const span = query.len()
+    const stop = pack.keys.len() / span
+    const factor = (zero + 1.0) / span.as<f32>().sqrt()
+    let top = zero
+    for row in 0..stop {
+        let dot = zero
+        for lane in 0..span {
+            dot = dot + query[lane] * pack.keys[row * span + lane]
+        }
+        const scaled = dot * factor
+        pack.scores[row] = scaled
+        top = pick(row == 0 || scaled > top, scaled, top)
+    }
+    let sum = zero
+    for row in 0..stop {
+        pack.scores[row] = pair.power(pack.scores[row] - top)
+        sum = sum + pack.scores[row]
+    }
+    early !pair.bounded(sum) || sum <= zero => false
+    for row in 0..stop {
+        pack.scores[row] = pack.scores[row] / sum
+    }
+    for lane in 0..span {
+        let dot = zero
+        for row in 0..stop {
+            dot = dot + pack.scores[row] * pack.values[row * span + lane]
+        }
+        pack.target[lane] = dot
+    }
+    true
+}
+
+pub fn single(pass: Pass, cache: &var Cache, ledger: &var budget.Budget) -> bool {
+    const shape = pass.shape
+    const width = shape.columns
+    const map = layout([1, width])
+    const span = map[1]
+    const scale = (&shape).scale()
+    early !(&shape).valid() || cache.depth != shape.depth => false
+    early cache.span != span || cache.length >= cache.limit => false
+    early !step.bounded(pass.inputs, width) || pass.outputs.len() < width || pass.weights.len() < count(shape.depth, width) => false
+    const row = cache.length
+    const stop = row + 1
+    let work = List.filled(width, zero)
+    let scales = List.filled(1, zero)
+    let query = List.filled(span, zero)
+    let side = List.filled(span, zero)
+    let core = List.filled(map[2], zero)
+    let scores = List.filled(stop, zero)
+    pass.outputs[..width].copy(&pass.inputs[..width])
+    const extent = matrix.Extent { rows: 1, columns: width, floor: shape.floor }
+    const grid = matrix.Grid { batches: 1, rows: 1, inner: width, columns: span }
+    for level in 0..shape.depth {
+        const base = level * map[10]
+        const split = base + map[4]
+        const origin = level * cache.limit * span
+        const slot = origin + row * span
+        early !matrix.reduce(extent, matrix.Norm { inputs: &pass.outputs[..width], weights: &pass.weights[base..(base + width)], outputs: &var work, scales: &var scales }, ledger) => false
+        early !matrix.multiply(grid, matrix.Product { left: &work, right: &pass.weights[(base + width)..(base + width + map[3])], output: &var query }, ledger) => false
+        early !matrix.multiply(grid, matrix.Product { left: &work, right: &pass.weights[(base + width + map[3])..(base + width + map[3] * 2)], output: &var cache.keys[slot..(slot + span)] }, ledger) => false
+        early !matrix.multiply(grid, matrix.Product { left: &work, right: &pass.weights[(base + width + map[3] * 2)..(base + width + map[3] * 3)], output: &var cache.values[slot..(slot + span)] }, ledger) => false
+        early !ledger.charge(stop * span * 2) => false
+        early !attend(&query, Span { keys: &cache.keys[origin..(origin + stop * span)], values: &cache.values[origin..(origin + stop * span)], scores: &var scores, target: &var side }) => false
+        early !matrix.multiply(matrix.Grid { batches: 1, rows: 1, inner: span, columns: width }, matrix.Product { left: &side, right: &pass.weights[(base + width + map[3] * 3)..split], output: &var work }, ledger) => false
+        early !step.add(pass.outputs, &work, scale) => false
+        early !matrix.reduce(extent, matrix.Norm { inputs: &pass.outputs[..width], weights: &pass.weights[split..(split + width)], outputs: &var work, scales: &var scales }, ledger) => false
+        early !matrix.multiply(matrix.Grid { batches: 1, rows: 1, inner: width, columns: map[2] }, matrix.Product { left: &work, right: &pass.weights[(split + width)..(split + width + width * map[2])], output: &var core }, ledger) => false
+        for index in 0..map[2] {
+            core[index] = pick(core[index] > zero, core[index], zero)
+        }
+        early !matrix.multiply(matrix.Grid { batches: 1, rows: 1, inner: map[2], columns: width }, matrix.Product { left: &core, right: &pass.weights[(split + width + width * map[2])..(base + map[10])], output: &var work }, ledger) => false
+        early !step.add(pass.outputs, &work, scale) => false
+    }
+    cache.length = stop
+    true
+}
+
+fn unwind(trace: Trace, store: &[f32]) -> bool {
+    const shape = trace.shape
+    const rows = shape.rows
+    const width = shape.columns
+    const map = layout([rows, width])
+    const scale = (&shape).scale()
+    let work = List.filled(map[0], zero)
+    let down = List.filled(map[0], zero)
+    let branch = List.filled(map[0], zero)
+    let unit = List.filled(rows * map[2], zero)
+    let beam = List.filled(map[6], zero)
+    let key = List.filled(map[6], zero)
+    let value = List.filled(map[6], zero)
+    let pull = List.filled(rows * rows, zero)
+    let turn = List.filled(rows * rows, zero)
+    early !step.add(&var work, trace.seeds, scale) => false
+    early !step.back(matrix.Grid { batches: 1, rows, inner: map[2], columns: width }, step.Span { left: &store[map[8]..map[9]], right: &trace.weights[(map[4] + width + width * map[2])..], seeds: &work, down: &var unit, kernel: &var trace.slopes[(map[4] + width + width * map[2])..] }, trace.ledger) => false
+    for index in 0..(rows * map[2]) {
+        unit[index] = pick(store[map[8] + index] > zero, unit[index], zero)
+    }
+    early !step.back(matrix.Grid { batches: 1, rows, inner: width, columns: map[2] }, step.Span { left: &store[(map[0] * 3)..(map[0] * 4)], right: &trace.weights[(map[4] + width)..(map[4] + width + width * map[2])], seeds: &unit, down: &var down, kernel: &var trace.slopes[(map[4] + width)..(map[4] + width + width * map[2])] }, trace.ledger) => false
+    early !layer.reduce(matrix.Extent { rows, columns: width, floor: shape.floor }, layer.Norm { inputs: &store[(map[0] * 2)..(map[0] * 3)], weights: &trace.weights[map[4]..(map[4] + width)], scales: &store[(map[0] * 4 + rows)..map[5]], seeds: &down, down: &var branch, scale: &var trace.slopes[map[4]..(map[4] + width)] }) => false
+    early !step.add(trace.seeds, &branch, 1.0) => false
+    for index in 0..map[0] {
+        work[index] = scale * trace.seeds[index]
+    }
+    early !step.back(matrix.Grid { batches: 1, rows, inner: map[1], columns: width }, step.Span { left: &store[(map[5] + map[6] * 3)..map[7]], right: &trace.weights[(width + map[3] * 3)..map[4]], seeds: &work, down: &var beam, kernel: &var trace.slopes[(width + map[3] * 3)..map[4]] }, trace.ledger) => false
+    early !step.back(matrix.Grid { batches: 1, rows, inner: rows, columns: map[1] }, step.Span { left: &store[map[7]..map[8]], right: &store[(map[5] + map[6] * 2)..(map[5] + map[6] * 3)], seeds: &beam, down: &var pull, kernel: &var value }, trace.ledger) => false
+    for row in 0..rows {
+        const base = row * rows
+        const stop = row + 1
+        let dot = zero
+        for column in 0..stop {
+            dot = dot + store[map[7] + base + column] * pull[base + column]
+        }
+        early !pair.bounded(dot) => false
+        for column in 0..stop {
+            pull[base + column] = store[map[7] + base + column] * (pull[base + column] - dot) / map[1].as<f32>().sqrt()
+        }
+        for column in stop..rows {
+            pull[base + column] = zero
+        }
+    }
+    early !matrix.multiply(matrix.Grid { batches: 1, rows, inner: rows, columns: map[1] }, matrix.Product { left: &pull, right: &store[(map[5] + map[6])..(map[5] + map[6] * 2)], output: &var beam }, trace.ledger) => false
+    step.flip(&pull, [rows, rows], &var turn)
+    early !matrix.multiply(matrix.Grid { batches: 1, rows, inner: rows, columns: map[1] }, matrix.Product { left: &turn, right: &store[map[5]..(map[5] + map[6])], output: &var key }, trace.ledger) => false
+    const grid = matrix.Grid { batches: 1, rows, inner: width, columns: map[1] }
+    early !step.back(grid, step.Span { left: &store[map[0]..(map[0] * 2)], right: &trace.weights[width..(width + map[3])], seeds: &beam, down: &var down, kernel: &var trace.slopes[width..(width + map[3])] }, trace.ledger) => false
+    early !step.back(grid, step.Span { left: &store[map[0]..(map[0] * 2)], right: &trace.weights[(width + map[3])..(width + map[3] * 2)], seeds: &key, down: &var branch, kernel: &var trace.slopes[(width + map[3])..(width + map[3] * 2)] }, trace.ledger) => false
+    early !step.back(grid, step.Span { left: &store[map[0]..(map[0] * 2)], right: &trace.weights[(width + map[3] * 2)..(width + map[3] * 3)], seeds: &value, down: &var work, kernel: &var trace.slopes[(width + map[3] * 2)..(width + map[3] * 3)] }, trace.ledger) => false
+    early !step.add(&var down, &branch, 1.0) || !step.add(&var down, &work, 1.0) => false
+    early !layer.reduce(matrix.Extent { rows, columns: width, floor: shape.floor }, layer.Norm { inputs: &store[..map[0]], weights: &trace.weights[..width], scales: &store[(map[0] * 4)..(map[0] * 4 + rows)], seeds: &down, down: &var branch, scale: &var trace.slopes[..width] }) => false
+    step.add(trace.seeds, &branch, 1.0)
+}
+
+pub fn fit(task: chain.Task, batch: chain.Batch, weights: &var [f32], ledger: &var budget.Budget) -> Option<f32> {
+    const shape = task.shape
+    const size = shape.rows * shape.columns
+    const width = stride(shape.columns)
+    const total = count(shape.depth, shape.columns)
+    const span = layout([shape.rows, shape.columns])[9]
+    early !(&shape).valid() || task.plan.steps == 0 => Option.none
+    early batch.inputs.len() < size || batch.inputs.len() % size != 0 => Option.none
+    let outputs = List.filled(size, zero)
+    let seeds = List.filled(size, zero)
+    let slopes = List.filled(total, zero)
+    let scales = List.filled(total, zero)
+    let store = List.filled(shape.depth * span, zero)
+    let pool = Pool.new<pair.Carry>()
+    for index in 0..total {
+        const slot: Id<pair.Carry> = pool <- pair.lift(weights[index])
+        early slot.index() != index => Option.none
+    }
+    let last = zero
+    for turn in 0..task.plan.steps {
+        const slot = turn % (batch.inputs.len() / size)
+        outputs[..size].copy(&batch.inputs[(slot * size)..((slot + 1) * size)])
+        for level in 0..shape.depth {
+            early !block(Run { shape, weights: &weights[(level * width)..((level + 1) * width)], outputs: &var outputs, ledger }, &var store[(level * span)..((level + 1) * span)]) => Option.none
+        }
+        last = loss.entropy(batch.head, &batch.labels[(slot * shape.rows)..((slot + 1) * shape.rows)], &outputs, &var seeds)?
+        for offset in 0..shape.depth {
+            const level = shape.depth - 1 - offset
+            early !unwind(Trace { shape, weights: &weights[(level * width)..((level + 1) * width)], seeds: &var seeds, slopes: &var slopes[(level * width)..((level + 1) * width)], ledger }, &store[(level * span)..((level + 1) * span)]) => Option.none
+        }
+        early train.bound(&var slopes, 1.0) < zero => Option.none
+        early !step.tune(turn, task.plan, loss.State { carry: &var pool[pool.all()], weights: &var weights[..total], scales: &var scales, slopes: &slopes }) => Option.none
+    }
+    Option.some(last)
+}

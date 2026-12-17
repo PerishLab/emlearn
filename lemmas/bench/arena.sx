@@ -1,0 +1,316 @@
+import kernel.{budget, scalar}
+import stack.{chain, layer, loss, step, train}
+import tensor.{matrix, pair}
+
+const zero: f32 = 0.0
+
+pub struct Memory {
+    pub depth: usize
+    pub width: usize
+    pub state: List<f32>
+}
+
+pub view Pass {
+    pub shape: layer.Shape
+    pub inputs: &[f32]
+    pub deltas: &[f32]
+    pub weights: &[f32]
+    pub outputs: &var [f32]
+    pub ledger: &var budget.Budget
+}
+
+view Run {
+    shape: layer.Shape
+    weights: &[f32]
+    deltas: &[f32]
+    outputs: &var [f32]
+    ledger: &var budget.Budget
+}
+
+view Trace {
+    shape: layer.Shape
+    weights: &[f32]
+    deltas: &[f32]
+    seeds: &var [f32]
+    slopes: &var [f32]
+    ledger: &var budget.Budget
+}
+
+pub fn create(depth: usize, width: usize) -> Memory {
+    Memory { depth, width, state: List.filled(depth * width, zero) }
+}
+
+Memory : Self {
+    pub fn reset(self: &var Self) {
+        for index in 0..self.state.len() {
+            self.state[index] = zero
+        }
+    }
+    pub fn size(self: &Self) -> usize {
+        self.depth * self.width
+    }
+}
+
+pub fn stride(width: usize) -> usize {
+    step.stride(width) + width
+}
+
+pub fn count(depth: usize, width: usize) -> usize {
+    chain.count(depth, width)
+}
+
+fn valve(value: f32) -> f32 {
+    const bound: f32 = 20.0
+    const clamped: f32 = pick(value > bound, bound, pick(value < zero - bound, zero - bound, value))
+    const raised = pair.power(pick(clamped >= zero, zero - clamped, clamped))
+    early clamped >= zero => (zero + 1.0) / (raised + 1.0)
+    raised / (raised + 1.0)
+}
+
+fn curve(value: f32) -> f32 {
+    valve(value * 2.0) * 2.0 - 1.0
+}
+
+pub fn seed(kind: usize, shape: layer.Shape, weights: &var [f32]) -> bool {
+    const width = shape.columns
+    const span = stride(width)
+    early !(&shape).valid() || weights.len() < shape.depth * span => false
+    const spread: f32 = (zero + 0.2) / width.as<f32>().sqrt()
+    let state: u64 = pick(kind == 0, 0x51a7c3d9e1b2f043, 0x6c2f4b8a9d1e3057)
+    for level in 0..shape.depth {
+        const base = level * span
+        for channel in 0..width {
+            const damp: f32 = ((channel % 8) / 2).as<f32>() * 2.5 + 0.5
+            const spin: f32 = ((channel / 8) % 8).as<f32>() * 1.6
+            const flat: f32 = 0.2
+            const one: f32 = 1.0
+            const shift: usize = pick(kind == 0, width * width, 0)
+            weights[base + channel] = one
+            weights[base + width + pick(kind == 0, channel * 2, channel)] = pick(kind == 0, damp, flat)
+            weights[base + width + pick(kind == 0, channel * 2 + 1, width + channel)] = pick(kind == 0, spin, flat)
+            weights[base + width * 3 + shift + channel] = pick(kind == 0, one, flat)
+        }
+        const table = base + pick(kind == 0, width * 3, width * 4)
+        for cell in 0..(width * width) {
+            const lead: f32 = pick(cell / width == cell % width, 0.25, zero)
+            weights[table + cell] = lead + scalar.centered(&var state).as<f32>() * spread
+        }
+    }
+    true
+}
+
+fn wave(run: Run, store: &var [f32]) -> bool {
+    const width = run.shape.columns
+    const size = run.shape.rows * width
+    const mix = width * 3
+    const gains = mix + width * width
+    const scale = (&run.shape).scale()
+    let drive = List.filled(size, zero)
+    store[..size].copy(&run.outputs[..size])
+    early !matrix.reduce(matrix.Extent { rows: run.shape.rows, columns: width, floor: run.shape.floor }, matrix.Norm { inputs: &run.outputs[..size], weights: &run.weights[..width], outputs: &var drive, scales: &var store[(size * 4)..(size * 4 + run.shape.rows)] }, run.ledger) => false
+    early !step.scan([run.shape.rows, width], step.Wave { rates: &run.weights[width..mix], deltas: run.deltas, drive: &drive, position: &var store[size..(size * 2)], speed: &var store[(size * 2)..(size * 3)] }, run.ledger) => false
+    early !matrix.multiply(matrix.Grid { batches: 1, rows: run.shape.rows, inner: width, columns: width }, matrix.Product { left: &store[size..(size * 2)], right: &run.weights[mix..gains], output: &var store[(size * 3)..(size * 4)] }, run.ledger) => false
+    for index in 0..size {
+        run.outputs[index] = run.outputs[index] + scale * run.weights[gains + index % width] * store[size * 3 + index]
+        early !pair.bounded(run.outputs[index]) => false
+    }
+    true
+}
+
+fn gate(run: Run, store: &var [f32]) -> bool {
+    const width = run.shape.columns
+    const size = run.shape.rows * width
+    const table = width * 4
+    const scale = (&run.shape).scale()
+    store[..size].copy(&run.outputs[..size])
+    early !matrix.reduce(matrix.Extent { rows: run.shape.rows, columns: width, floor: run.shape.floor }, matrix.Norm { inputs: &run.outputs[..size], weights: &run.weights[..width], outputs: &var store[size..(size * 2)], scales: &var store[(size * 4)..(size * 4 + run.shape.rows)] }, run.ledger) => false
+    early !matrix.multiply(matrix.Grid { batches: 1, rows: run.shape.rows, inner: width, columns: width }, matrix.Product { left: &store[size..(size * 2)], right: &run.weights[table..], output: &var store[(size * 2)..(size * 3)] }, run.ledger) => false
+    for row in 0..run.shape.rows {
+        const last = pick(row == 0, 0, row - pick(row == 0, 0, 1))
+        for channel in 0..width {
+            const index = row * width + channel
+            const prior: f32 = pick(row == 0, zero, store[size * 3 + last * width + channel])
+            const drive = store[size * 2 + index]
+            const keep = valve(run.weights[width + channel] * drive + run.weights[width * 2 + channel] * prior)
+            const reset = valve(run.weights[width * 3 + channel] * drive + prior)
+            store[size * 3 + index] = ((zero + 1.0) - keep) * prior + keep * curve(drive + reset * prior)
+            early !pair.bounded(store[size * 3 + index]) => false
+        }
+    }
+    step.add(run.outputs, &store[(size * 3)..(size * 4)], scale)
+}
+
+pub fn forward(kind: usize, pass: Pass) -> bool {
+    const size = pass.shape.rows * pass.shape.columns
+    const span = stride(pass.shape.columns)
+    early !(&pass.shape).valid() || pass.outputs.len() < size || !step.bounded(pass.inputs, size) => false
+    let store = List.filled(size * 4 + pass.shape.rows, zero)
+    pass.outputs[..size].copy(&pass.inputs[..size])
+    for level in 0..pass.shape.depth {
+        const run = Run { shape: pass.shape, weights: &pass.weights[(level * span)..((level + 1) * span)], deltas: pass.deltas, outputs: pass.outputs, ledger: pass.ledger }
+        early kind == 0 && !wave(run, &var store) => false
+        early kind != 0 && !gate(run, &var store) => false
+    }
+    true
+}
+
+pub fn linear(pass: Pass, state: &var chain.State) -> bool {
+    const width = pass.shape.columns
+    const span = stride(width)
+    const scale = (&pass.shape).scale()
+    early state.depth != pass.shape.depth || state.width != width => false
+    let drive = List.filled(width, zero)
+    let mix = List.filled(width, zero)
+    let scales = List.filled(1, zero)
+    pass.outputs[..width].copy(&pass.inputs[..width])
+    for level in 0..pass.shape.depth {
+        const base = level * span
+        const slot = level * width
+        const gains = base + width * 3 + width * width
+        early !matrix.reduce(matrix.Extent { rows: 1, columns: width, floor: pass.shape.floor }, matrix.Norm { inputs: &pass.outputs[..width], weights: &pass.weights[base..(base + width)], outputs: &var drive, scales: &var scales }, pass.ledger) => false
+        early !step.advance(width, step.Wave { rates: &pass.weights[(base + width)..(base + width * 3)], deltas: pass.deltas, drive: &drive, position: &var state.position[slot..(slot + width)], speed: &var state.speed[slot..(slot + width)] }, pass.ledger) => false
+        early !matrix.multiply(matrix.Grid { batches: 1, rows: 1, inner: width, columns: width }, matrix.Product { left: &state.position[slot..(slot + width)], right: &pass.weights[(base + width * 3)..gains], output: &var mix }, pass.ledger) => false
+        for channel in 0..width {
+            pass.outputs[channel] = pass.outputs[channel] + scale * pass.weights[gains + channel] * mix[channel]
+        }
+    }
+    step.bounded(pass.outputs, width)
+}
+
+pub fn cell(pass: Pass, memory: &var Memory) -> bool {
+    const width = pass.shape.columns
+    const span = stride(width)
+    const scale = (&pass.shape).scale()
+    early memory.depth != pass.shape.depth || memory.width != width => false
+    let norm = List.filled(width, zero)
+    let drive = List.filled(width, zero)
+    let scales = List.filled(1, zero)
+    pass.outputs[..width].copy(&pass.inputs[..width])
+    for level in 0..pass.shape.depth {
+        const base = level * span
+        const slot = level * width
+        early !matrix.reduce(matrix.Extent { rows: 1, columns: width, floor: pass.shape.floor }, matrix.Norm { inputs: &pass.outputs[..width], weights: &pass.weights[base..(base + width)], outputs: &var norm, scales: &var scales }, pass.ledger) => false
+        early !matrix.multiply(matrix.Grid { batches: 1, rows: 1, inner: width, columns: width }, matrix.Product { left: &norm, right: &pass.weights[(base + width * 4)..(base + span)], output: &var drive }, pass.ledger) => false
+        for channel in 0..width {
+            const prior = memory.state[slot + channel]
+            const keep = valve(pass.weights[base + width + channel] * drive[channel] + pass.weights[base + width * 2 + channel] * prior)
+            const reset = valve(pass.weights[base + width * 3 + channel] * drive[channel] + prior)
+            const next = ((zero + 1.0) - keep) * prior + keep * curve(drive[channel] + reset * prior)
+            memory.state[slot + channel] = next
+            pass.outputs[channel] = pass.outputs[channel] + scale * next
+        }
+    }
+    step.bounded(pass.outputs, width)
+}
+
+fn reverse(trace: Trace, store: &[f32]) -> bool {
+    const width = trace.shape.columns
+    const size = trace.shape.rows * width
+    const mix = width * 3
+    const gains = mix + width * width
+    const scale = (&trace.shape).scale()
+    let work = List.filled(size, zero)
+    let down = List.filled(size, zero)
+    let branch = List.filled(size, zero)
+    let steps = List.filled(size, zero)
+    early !step.clear(&var trace.slopes[gains..], width) => false
+    for index in 0..size {
+        const pull = scale * trace.seeds[index]
+        trace.slopes[gains + index % width] = trace.slopes[gains + index % width] + pull * store[size * 3 + index]
+        work[index] = pull * trace.weights[gains + index % width]
+    }
+    early !step.back(matrix.Grid { batches: 1, rows: trace.shape.rows, inner: width, columns: width }, step.Span { left: &store[size..(size * 2)], right: &trace.weights[mix..gains], seeds: &work, down: &var down, kernel: &var trace.slopes[mix..gains] }, trace.ledger) => false
+    early !step.rewind([trace.shape.rows, width], step.Echo { rates: &trace.weights[width..mix], deltas: trace.deltas, position: &store[size..(size * 2)], speed: &store[(size * 2)..(size * 3)], seeds: &down }, step.Drift { down: &var work, rate: &var trace.slopes[width..mix], steps: &var steps }) => false
+    early !layer.reduce(matrix.Extent { rows: trace.shape.rows, columns: width, floor: trace.shape.floor }, layer.Norm { inputs: &store[..size], weights: &trace.weights[..width], scales: &store[(size * 4)..(size * 4 + trace.shape.rows)], seeds: &work, down: &var branch, scale: &var trace.slopes[..width] }) => false
+    step.add(trace.seeds, &branch, 1.0)
+}
+
+fn unwind(trace: Trace, store: &[f32]) -> bool {
+    const width = trace.shape.columns
+    const size = trace.shape.rows * width
+    const table = width * 4
+    const scale = (&trace.shape).scale()
+    let work = List.filled(size, zero)
+    let down = List.filled(size, zero)
+    let branch = List.filled(size, zero)
+    let carry = List.filled(width, zero)
+    early !step.clear(&var trace.slopes[width..table], width * 3) => false
+    for offset in 0..trace.shape.rows {
+        const row = trace.shape.rows - 1 - offset
+        const last = pick(row == 0, 0, row - pick(row == 0, 0, 1))
+        for channel in 0..width {
+            const index = row * width + channel
+            const prior: f32 = pick(row == 0, zero, store[size * 3 + last * width + channel])
+            const drive = store[size * 2 + index]
+            const keep = valve(trace.weights[width + channel] * drive + trace.weights[width * 2 + channel] * prior)
+            const reset = valve(trace.weights[width * 3 + channel] * drive + prior)
+            const fresh = curve(drive + reset * prior)
+            const pull = scale * trace.seeds[index] + carry[channel]
+            const one: f32 = 1.0
+            const shift = pull * keep * (one - fresh * fresh)
+            const open = shift * prior * reset * (one - reset)
+            const blend = pull * (fresh - prior) * keep * (one - keep)
+            trace.slopes[width + channel] = trace.slopes[width + channel] + blend * drive
+            trace.slopes[width * 2 + channel] = trace.slopes[width * 2 + channel] + blend * prior
+            trace.slopes[width * 3 + channel] = trace.slopes[width * 3 + channel] + open * drive
+            work[index] = shift + open * trace.weights[width * 3 + channel] + blend * trace.weights[width + channel]
+            carry[channel] = pull * (one - keep) + shift * reset + open + blend * trace.weights[width * 2 + channel]
+        }
+    }
+    early !step.back(matrix.Grid { batches: 1, rows: trace.shape.rows, inner: width, columns: width }, step.Span { left: &store[size..(size * 2)], right: &trace.weights[table..], seeds: &work, down: &var down, kernel: &var trace.slopes[table..] }, trace.ledger) => false
+    early !layer.reduce(matrix.Extent { rows: trace.shape.rows, columns: width, floor: trace.shape.floor }, layer.Norm { inputs: &store[..size], weights: &trace.weights[..width], scales: &store[(size * 4)..(size * 4 + trace.shape.rows)], seeds: &down, down: &var branch, scale: &var trace.slopes[..width] }) => false
+    step.add(trace.seeds, &branch, 1.0)
+}
+
+pub fn fit(kind: usize, task: chain.Task, batch: chain.Batch, weights: &var [f32]) -> Option<f32> {
+    const shape = task.shape
+    const size = shape.rows * shape.columns
+    const span = stride(shape.columns)
+    const total = count(shape.depth, shape.columns)
+    const frame = size * 4 + shape.rows
+    early !(&shape).valid() || task.plan.steps == 0 => Option.none
+    early batch.inputs.len() < size || batch.inputs.len() % size != 0 => Option.none
+    const batches = batch.inputs.len() / size
+    let ledger = budget.create(task.plan.steps * shape.depth * (size * shape.columns * 4 + size * 16 + 1024))
+    let outputs = List.filled(size, zero)
+    let seeds = List.filled(size, zero)
+    let slopes = List.filled(total, zero)
+    let scales = List.filled(total, zero)
+    let store = List.filled(shape.depth * frame, zero)
+    let pool = Pool.new<pair.Carry>()
+    for index in 0..total {
+        const slot: Id<pair.Carry> = pool <- pair.lift(weights[index])
+        early slot.index() != index => Option.none
+    }
+    let carry = &var pool[pool.all()]
+    let last = zero
+    for turn in 0..task.plan.steps {
+        const slot = turn % batches
+        const start = slot * size
+        const mark = slot * shape.rows
+        outputs[..size].copy(&batch.inputs[start..(start + size)])
+        for level in 0..shape.depth {
+            const run = Run { shape, weights: &weights[(level * span)..((level + 1) * span)], deltas: &batch.deltas[start..(start + size)], outputs: &var outputs, ledger: &var ledger }
+            early kind == 0 && !wave(run, &var store[(level * frame)..((level + 1) * frame)]) => Option.none
+            early kind != 0 && !gate(run, &var store[(level * frame)..((level + 1) * frame)]) => Option.none
+        }
+        last = loss.entropy(batch.head, &batch.labels[mark..(mark + shape.rows)], &outputs, &var seeds)?
+        for offset in 0..shape.depth {
+            const level = shape.depth - 1 - offset
+            const trace = Trace { shape, weights: &weights[(level * span)..((level + 1) * span)], deltas: &batch.deltas[start..(start + size)], seeds: &var seeds, slopes: &var slopes[(level * span)..((level + 1) * span)], ledger: &var ledger }
+            early kind == 0 && !reverse(trace, &store[(level * frame)..((level + 1) * frame)]) => Option.none
+            early kind != 0 && !unwind(trace, &store[(level * frame)..((level + 1) * frame)]) => Option.none
+        }
+        early train.bound(&var slopes, 1.0) < zero => Option.none
+        early !step.tune(turn, task.plan, loss.State { carry, weights: &var weights[..total], scales: &var scales, slopes: &slopes }) => Option.none
+    }
+    Option.some(last)
+}
+
+pub fn drift(left: &[f32], right: &[f32], limit: usize) -> usize {
+    let count: usize = 0
+    for index in 0..limit {
+        count += pick(left[index].bits<u32>() != right[index].bits<u32>(), 1, 0)
+    }
+    count
+}
