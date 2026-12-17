@@ -1,4 +1,4 @@
-import archive.format
+import archive.{format, report}
 import bench.{focus, gate, linear}
 import device.{engine, infer}
 import kernel.budget
@@ -6,8 +6,6 @@ import stack.{layer, loss, train}
 import tensor.{pair, pocket}
 
 const zero: f32 = 0.0
-const blank: u8 = 0
-const width: usize = 64
 
 pub struct Score {
     pub weights: usize
@@ -19,6 +17,16 @@ pub struct Score {
 }
 
 Score : Copy {}
+
+pub struct Board {
+    pub weights: usize
+    pub train: [f32; 3]
+    pub blind: [f32; 3]
+    pub masked: [f32; 3]
+    pub trap: [f32; 3]
+}
+
+Board : Copy {}
 
 pub view Split {
     pub inputs: &[f32]
@@ -64,6 +72,15 @@ pub struct Outcome {
 
 Outcome : Copy {}
 
+pub struct Report {
+    pub native: Board
+    pub linear: Board
+    pub gate: Board
+    pub focus: Board
+}
+
+Report : Copy {}
+
 view Probe {
     host: &engine.Engine
     shape: layer.Shape
@@ -89,8 +106,7 @@ view Run {
 }
 
 view Page {
-    data: &var [u8]
-    cursor: usize
+    base: &var report.Page
     failed: bool
 }
 
@@ -101,6 +117,10 @@ fn check(split: Split, shape: layer.Shape) -> Option<usize> {
     early split.inputs.len() < size || split.inputs.len() % size != 0 => Option.none
     early split.deltas.len() != split.inputs.len() || split.targets.len() != split.inputs.len() || split.labels.len() * shape.columns != split.inputs.len() => Option.none
     Option.some(split.inputs.len() / size)
+}
+
+fn pack(board: Board) -> Score {
+    Score { weights: board.weights, train: board.train[1], blind: board.blind[1], masked: board.masked[1], trap: board.trap[1], correct: board.blind[2] }
 }
 
 pub fn drop(inputs: &[f32], columns: usize, channel: usize, target: &var [f32]) -> bool {
@@ -154,7 +174,7 @@ Probe : Self {
         for slot in 0..batches {
             const start = slot * size
             const mark = slot * self.shape.rows
-            total = total + loss.semantic(loss.head(self.shape.rows, self.shape.columns), mode.mix, loss.Target { outputs: &outputs[start..(start + size)], targets: &split.targets[start..(start + size)], labels: &split.labels[mark..(mark + self.shape.rows)], seeds: &var seeds })?.total
+            total = total + loss.semantic(loss.head(self.shape.rows, self.shape.columns), mode.mix, loss.Target { outputs: &outputs[start..(start + size)], targets: &split.targets[start..(start + size)], labels: &split.labels[mark..(mark + self.shape.rows)], seeds: &var seeds })?.score
         }
         early !pair.bounded(total / batches.as<f32>()) => Option.none
         Option.some([base[0], total / batches.as<f32>(), base[1]])
@@ -169,55 +189,64 @@ Probe : Self {
         }
         Option.some([sum[0] / 3.0, sum[1] / 3.0, sum[2] / 3.0])
     }
-    fn grade(self: &var Self, suite: Suite, weights: usize, mode: Mode) -> Option<Score> {
-        const blind = self.sweep(suite.blind, mode)?
-        Option.some(Score { weights, train: self.sweep(suite.train, mode)?[1], blind: blind[1], masked: self.masked(suite.blind, mode)?[1], trap: self.sweep(suite.trap, mode)?[1], correct: blind[2] })
+    fn board(self: &var Self, suite: Suite, masked: Split, mode: Mode) -> Option<Board> {
+        Option.some(Board { weights: 0, train: self.sweep(suite.train, mode)?, blind: self.sweep(suite.blind, mode)?, masked: self.masked(masked, mode)?, trap: self.sweep(suite.trap, mode)? })
     }
 }
 
 pub fn score(host: &engine.Engine, model: format.Model, suite: Suite, ledger: &var budget.Budget) -> Option<Score> {
     let probe = Probe { host, shape: model.shape, kind: 3, weights: model.weights, entries: model.entries, ledger }
-    probe.grade(suite, model.shape.depth * model.shape.stride() + (&model).sites()?, Mode { tagged: false, mix: loss.factor() })
+    let item = probe.board(suite, suite.blind, Mode { tagged: false, mix: loss.factor() })?
+    item.weights = model.shape.depth * model.shape.stride() + (&model).sites()?
+    Option.some(pack(item))
 }
 
 Stage : Self {
-    fn fit(self: &Self, kind: usize, suite: Suite, weights: &var [f32]) -> Option<[f32; 2]> {
+    fn fit(self: &Self, kind: usize, train: Split, weights: &var [f32]) -> Option<[f32; 2]> {
         let ledger = budget.create(self.limit)
         const mix = [self.mode.mix.score, self.mode.mix.pair, self.mode.mix.error]
-        early self.mode.tagged && kind == 0 => linear.classify(linear.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, linear.Label { inputs: suite.train.inputs, deltas: suite.train.deltas, targets: suite.train.targets, labels: suite.train.labels, mix }, self.host)
-        early self.mode.tagged && kind == 1 => gate.classify(gate.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, gate.Label { inputs: suite.train.inputs, targets: suite.train.targets, labels: suite.train.labels, mix }, self.host)
-        early self.mode.tagged => focus.classify(focus.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, focus.Label { inputs: suite.train.inputs, targets: suite.train.targets, labels: suite.train.labels, mix }, self.host)
-        early kind == 0 => linear.fit(linear.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, linear.Batch { inputs: suite.train.inputs, deltas: suite.train.deltas, targets: suite.train.targets }, self.host)
-        early kind == 1 => gate.fit(gate.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, gate.Batch { inputs: suite.train.inputs, targets: suite.train.targets }, self.host)
-        focus.fit(focus.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, focus.Batch { inputs: suite.train.inputs, targets: suite.train.targets }, self.host)
+        early self.mode.tagged && kind == 0 => linear.classify(linear.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, linear.Label { inputs: train.inputs, deltas: train.deltas, targets: train.targets, labels: train.labels, mix }, self.host)
+        early self.mode.tagged && kind == 1 => gate.classify(gate.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, gate.Label { inputs: train.inputs, targets: train.targets, labels: train.labels, mix }, self.host)
+        early self.mode.tagged => focus.classify(focus.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, focus.Label { inputs: train.inputs, targets: train.targets, labels: train.labels, mix }, self.host)
+        early kind == 0 => linear.fit(linear.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, linear.Batch { inputs: train.inputs, deltas: train.deltas, targets: train.targets }, self.host)
+        early kind == 1 => gate.fit(gate.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, gate.Batch { inputs: train.inputs, targets: train.targets }, self.host)
+        focus.fit(focus.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, focus.Batch { inputs: train.inputs, targets: train.targets }, self.host)
     }
-    fn rival(self: &Self, kind: usize, suite: Suite) -> Option<Score> {
+    fn rival(self: &Self, kind: usize, suite: Suite, masked: Split) -> Option<Board> {
         const shape = self.shape
         const size: usize = pick(kind == 0, linear.count(shape.depth, shape.rows, shape.columns), pick(kind == 1, gate.count(shape.depth, shape.columns), focus.count(shape.depth, shape.columns)))
         let weights = List.filled(size, zero)
         early kind == 0 && !linear.seed(&var weights, shape) => Option.none
         early kind == 1 && !gate.seed(&var weights, shape) => Option.none
         early kind == 2 && !focus.seed(&var weights, shape) => Option.none
-        const gain = self.fit(kind, suite, &var weights)?
+        const gain = self.fit(kind, suite.train, &var weights)?
         early !pair.bounded(gain[0]) || !pair.bounded(gain[1]) => Option.none
         let ledger = budget.create(self.limit)
         let probe = Probe { host: self.host, shape, kind, weights: &weights, entries: self.entries, ledger: &var ledger }
-        probe.grade(suite, size, self.mode)
+        let item = probe.board(suite, masked, self.mode)?
+        item.weights = size
+        Option.some(item)
     }
 }
 
 Run : Self {
-    fn run(self: &Self, model: format.Model, suite: Suite) -> Option<Outcome> {
+    fn report(self: &Self, model: format.Model, suite: Suite, masked: Split) -> Option<Report> {
         const shape = model.shape
         early !shape.valid() || self.plan.steps == 0 || !pair.bounded(self.plan.rate) => Option.none
         early self.plan.rate <= zero || !pair.bounded(self.plan.clip) => Option.none
         const size = shape.rows * shape.columns
-        const limit = shape.depth * (size * 16 + shape.columns * shape.columns * 4 + shape.rows * shape.rows * 8 + 256) * (self.plan.steps + (suite.train.inputs.len() + suite.blind.inputs.len() * 4 + suite.trap.inputs.len()) / size + 4) * 2
+        const turns = self.plan.steps + (suite.train.inputs.len() + suite.blind.inputs.len() + masked.inputs.len() * 3 + suite.trap.inputs.len()) / size + 4
+        const limit = shape.depth * (size * 16 + shape.columns * shape.columns * 4 + shape.rows * shape.rows * 8 + 256) * turns * 2
         let base = budget.create(limit)
         let probe = Probe { host: self.host, shape, kind: 3, weights: model.weights, entries: model.entries, ledger: &var base }
-        const native = probe.grade(suite, shape.depth * shape.stride() + (&model).sites()?, self.mode)?
+        let native = probe.board(suite, masked, self.mode)?
+        native.weights = shape.depth * shape.stride() + (&model).sites()?
         const stage = Stage { host: self.host, shape, entries: &model.entries[..0], plan: self.plan, limit, mode: self.mode }
-        Option.some(Outcome { native, linear: stage.rival(0, suite)?, gate: stage.rival(1, suite)?, focus: stage.rival(2, suite)? })
+        Option.some(Report { native, linear: stage.rival(0, suite, masked)?, gate: stage.rival(1, suite, masked)?, focus: stage.rival(2, suite, masked)? })
+    }
+    fn run(self: &Self, model: format.Model, suite: Suite) -> Option<Outcome> {
+        const item = self.report(model, suite, suite.blind)?
+        Option.some(Outcome { native: pack(item.native), linear: pack(item.linear), gate: pack(item.gate), focus: pack(item.focus) })
     }
 }
 
@@ -231,6 +260,11 @@ pub fn classify(task: Task) -> Option<Outcome> {
     work.run(task.model, task.suite)
 }
 
+pub fn audit(task: Task, masked: Split) -> Option<Report> {
+    const work = Run { host: task.host, plan: task.plan, mode: Mode { tagged: true, mix: task.mix } }
+    work.report(task.model, task.suite, masked)
+}
+
 pub fn mask(task: Mask) -> Option<[f32; 3]> {
     const shape = task.model.shape
     early !shape.valid() => Option.none
@@ -241,45 +275,13 @@ pub fn mask(task: Mask) -> Option<[f32; 3]> {
 }
 
 Page : Self {
-    fn fail(self: &var Self) {
-        self.failed = true
-    }
-    fn byte(self: &var Self, value: u8) {
-        early self.failed || self.cursor >= self.data.len() => self.fail()
-        self.data[self.cursor] = value
-        self.cursor = self.cursor + 1
-    }
-    fn put(self: &var Self, text: Text) {
-        let bytes: [u8; width] = [blank; width]
-        const size = text.write(&var bytes, 0)
-        early self.failed || size == width || self.cursor + size > self.data.len() => self.fail()
-        for index in 0..size {
-            self.data[self.cursor + index] = bytes[index]
-        }
-        self.cursor = self.cursor + size
-    }
-    fn number(self: &var Self, value: u64) {
-        early value == 0 => self.byte(0x30)
-        let digits: [u8; 24] = [blank; 24]
-        let count: usize = 0
-        let current = value
-        loop {
-            early current == 0 => break
-            digits[count] = (0x30 + current % 10).as<u8>()
-            count = count + 1
-            current = current / 10
-        }
-        for offset in 0..count {
-            self.byte(digits[count - 1 - offset])
-        }
-    }
     fn digits(self: &var Self, total: u64) {
-        self.number(total / 10000)
-        self.byte(0x2e)
-        self.byte((0x30 + total / 1000 % 10).as<u8>())
-        self.byte((0x30 + total / 100 % 10).as<u8>())
-        self.byte((0x30 + total / 10 % 10).as<u8>())
-        self.byte((0x30 + total % 10).as<u8>())
+        self.base.number(total / 10000)
+        self.base.put(".")
+        self.base.number(total / 1000 % 10)
+        self.base.number(total / 100 % 10)
+        self.base.number(total / 10 % 10)
+        self.base.number(total % 10)
     }
     fn large(self: &var Self, value: f32) {
         let scale = value.as<f64>()
@@ -290,43 +292,47 @@ Page : Self {
             power = power + 1
         }
         self.digits((scale * 10000.0 + 0.5).as<u64>())
-        self.put("e+")
-        self.number(power)
+        self.base.put("e+")
+        self.base.number(power)
+    }
+    fn fail(self: &var Self) {
+        self.failed = true
     }
     fn field(self: &var Self, label: Text, value: f32) {
-        self.put(label)
+        self.base.put(label)
         early !pair.bounded(value) || value < zero => self.fail()
         early value.as<f64>() >= 1000000000.0 => self.large(value)
         self.digits((value.as<f64>() * 10000.0 + 0.5).as<u64>())
     }
     fn row(self: &var Self, label: Text, item: Score) {
-        self.put(label)
-        self.put(" weights ")
-        self.number(item.weights.as<u64>())
+        self.base.put(label)
+        self.base.put(" weights ")
+        self.base.number(item.weights.as<u64>())
         self.field(" train ", item.train)
         self.field(" blind ", item.blind)
         self.field(" masked ", item.masked)
         self.field(" trap ", item.trap)
         self.field(" correct ", item.correct)
-        self.byte(0x0a)
+        self.base.put("\n")
     }
 }
 
 pub fn render(shape: layer.Shape, outcome: Outcome, target: &var [u8]) -> Option<usize> {
     const local = shape
     early !local.valid() || outcome.native.weights == 0 => Option.none
-    let page = Page { data: target, cursor: 0, failed: false }
-    page.put("BENCH v1 shape ")
-    page.number(shape.depth.as<u64>())
-    page.put("x")
-    page.number(shape.rows.as<u64>())
-    page.put("x")
-    page.number(shape.columns.as<u64>())
-    page.byte(0x0a)
+    let base = report.Page { data: target, cursor: 0, failed: false }
+    base.put("BENCH v1 shape ")
+    base.number(shape.depth.as<u64>())
+    base.put("x")
+    base.number(shape.rows.as<u64>())
+    base.put("x")
+    base.number(shape.columns.as<u64>())
+    base.put("\n")
+    let page = Page { base: &var base, failed: false }
     page.row("emlearn", outcome.native)
     page.row("linear", outcome.linear)
     page.row("gate", outcome.gate)
     page.row("focus", outcome.focus)
-    early page.failed => Option.none
-    Option.some(page.cursor)
+    early page.failed || base.failed => Option.none
+    Option.some(base.cursor)
 }

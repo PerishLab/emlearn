@@ -81,9 +81,11 @@ simplex run emlearn 'E(E(E(1,E(E(1,E(y,y)),1)),E(E(y,x),1)),1)'
 - `stream.audio` / `stream.image` / `stream.symbol` / `stream.batch`：纯 `.sx` 零权能 RIFF/WAV 8/16/24/32-bit PCM 波形分窗解码、PGM `P5` / PPM `P6` 多帧栅格分块特征提取、严格 RFC 3629 UTF-8 离散符号事件流解析，以及异步物理时间戳解耦收缩 2×2 谐振传输批次对齐（`batch.align`）。
 - `archive.format` / `archive.infer` / `archive.report` / `archive.map`：跨平台位精确小端二进制固化协议（`EMLC v1`，含 64 位 FNV-1a + SplitMix64 完整性封印与闭锁篡改拒绝）、完全剥离 `tape.Arena` 且毕业口袋走快速旁路的零磁带纯推理核（`infer.run`，固化前后 `0` ULP 零位漂移），以及免加载反向图直出 `Layer × Modality` 局部树尺寸、重整化回落与跨模态突变边界对齐度的异常值 X 光显影报告（`report.render` / `map.Lens`）。
 - `device.worker` / `device.engine` / `device.runner` / `device.infer`：主线程 SIMD 与工作线程无锁分片并发回退（`worker`）、自动识别独立显存 PTX、统一内存 Metal 与 Linux VM 多线程 CPU 的三端同语义调度引擎（`Engine`）、深层训练基准运行器（`Runner`），以及零磁带设备加速纯推理与多批次规模化训练固化会话（`infer.forward` / `infer.fit`）。
-- `bench.linear` / `bench.gate` / `bench.focus` / `bench.trial`：纯 `.sx` 同参数量多层 `LinearSSM`、`GRU`、`Micro-Transformer` 统一 `f32` 对照基线，以及覆盖留出盲测集、跨模态缺失遮蔽与物理极值冲击的四模型同预算对决套件（`trial.compare` / `trial.render`）。
+- `bench.linear` / `bench.gate` / `bench.focus` / `bench.trial`：纯 `.sx` 同参数量多层 `LinearSSM`、`GRU`、`Micro-Transformer` 统一 `f32` 对照基线，以及覆盖训练集、留出盲测集、独立跨模态缺失遮蔽集与物理极值冲击的四模型五维同预算对决套件（`trial.compare` / `trial.classify` / `trial.audit` / `trial.render`）。
 
 ### 多模态流式训练、百万参数规模化存盘、纯推理、异常值 X 光显影与四模型盲测
+
+`scale` 与 `map` / `bench` 均支持 32 的正整数倍全量分卷（16 MiB 单文件载入缓冲、`8×8` 及以上图像自动启用 `4×4` 笔画栅格、`0` 标签泄漏特征映射），`bench` 支持 15 参数独立四分卷五维评测（输出 `BENCH v2`，并保留 12 参数三路径向后兼容，此时 `MASKED` 默认复用 `BLIND`）：
 
 ```sh
 simplex run emlearn train model.emlc sample.wav frames.ppm events.utf8
@@ -91,5 +93,6 @@ simplex run emlearn scale full.emlc train.wav train.pgm train.txt full
 simplex run emlearn inspect full.emlc
 simplex run emlearn map full.emlc blind.wav blind.pgm blind.txt trap.wav trap.pgm trap.txt
 simplex run emlearn infer full.emlc blind.wav blind.pgm blind.txt
+simplex run emlearn bench full.emlc train.wav train.pgm train.txt blind.wav blind.pgm blind.txt masked.wav masked.pgm masked.txt trap.wav trap.pgm trap.txt
 simplex run emlearn bench full.emlc train.wav train.pgm train.txt blind.wav blind.pgm blind.txt trap.wav trap.pgm trap.txt
 ```

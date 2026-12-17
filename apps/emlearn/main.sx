@@ -47,7 +47,7 @@ Page : Self {
 
 fn help() -> i64 {
     early !mode.put("emlearn EXPR\nEXPR = 1 | a..z | E(EXPR,EXPR)\nE(a,b) = exp(a) - ln(b). Real expressions only. All requirements apply.\nMaximum depth 64, 4095 input bytes, 512 nodes. Try E(1,x).\nemlearn inspect ARCHIVE\nemlearn infer ARCHIVE AUDIO IMAGE SYMBOL\nemlearn train ARCHIVE AUDIO IMAGE SYMBOL\n") => 1
-    early !mode.put("emlearn scale ARCHIVE WAV PGM TXT full|micro\nemlearn map ARCHIVE BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn bench ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\n") => 1
+    early !mode.put("emlearn scale ARCHIVE WAV PGM TXT full|micro\nemlearn map ARCHIVE BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn bench ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT [MASKED_WAV MASKED_PGM MASKED_TXT] TRAP_WAV TRAP_PGM TRAP_TXT\n") => 1
     0
 }
 
@@ -93,8 +93,9 @@ fn command() -> Option<i64> {
     const picture = argument(4, &var third)?
     const text = argument(5, &var last)?
     const paths = corpus.Paths { archive, sound: &second[..sound], picture: &third[..picture], text: &last[..text] }
-    early count == 9 && action == "map" => compare(false, paths)
-    early count == 12 && action == "bench" => compare(true, paths)
+    early count == 9 && action == "map" => compare(0, paths)
+    early count == 12 && action == "bench" => compare(1, paths)
+    early count == 15 && action == "bench" => compare(2, paths)
     early count == 7 && action == "scale" => scale(paths)
     early count != 6 => Option.none
     early action == "infer" => Option.some(mode.evaluate(paths))
@@ -108,7 +109,7 @@ fn scale(paths: corpus.Paths) -> Option<i64> {
     Option.some(bench.scale(&name[..size], paths))
 }
 
-fn compare(train: bool, paths: corpus.Paths) -> Option<i64> {
+fn compare(kind: usize, paths: corpus.Paths) -> Option<i64> {
     let wave = List.filled(capacity, blank)
     let image = List.filled(capacity, blank)
     let text = List.filled(capacity, blank)
@@ -117,16 +118,26 @@ fn compare(train: bool, paths: corpus.Paths) -> Option<i64> {
     const c = argument(8, &var text)?
     let first = corpus.Paths { archive: paths.archive, sound: paths.sound, picture: paths.picture, text: paths.text }
     let second = corpus.Paths { archive: paths.archive, sound: paths.sound, picture: paths.picture, text: paths.text }
+    let third = corpus.Paths { archive: paths.archive, sound: paths.sound, picture: paths.picture, text: paths.text }
     let next = corpus.Paths { archive: paths.archive, sound: &wave[..a], picture: &image[..b], text: &text[..c] }
-    early !train => Option.some(bench.run(bench.Set { train: first, blind: second, trap: next }, false))
+    early kind == 0 => Option.some(bench.run(bench.Set { train: first, blind: second, masked: third, trap: next }, false))
     let sound = List.filled(capacity, blank)
     let picture = List.filled(capacity, blank)
     let symbol = List.filled(capacity, blank)
     const d = argument(9, &var sound)?
     const e = argument(10, &var picture)?
     const f = argument(11, &var symbol)?
-    let trap = corpus.Paths { archive: paths.archive, sound: &sound[..d], picture: &picture[..e], text: &symbol[..f] }
-    Option.some(bench.run(bench.Set { train: first, blind: next, trap }, true))
+    let extra = corpus.Paths { archive: paths.archive, sound: &sound[..d], picture: &picture[..e], text: &symbol[..f] }
+    let copy = corpus.Paths { archive: paths.archive, sound: &wave[..a], picture: &image[..b], text: &text[..c] }
+    early kind == 1 => Option.some(bench.run(bench.Set { train: first, blind: next, masked: copy, trap: extra }, true))
+    let tail = List.filled(capacity, blank)
+    let frame = List.filled(capacity, blank)
+    let note = List.filled(capacity, blank)
+    const g = argument(12, &var tail)?
+    const h = argument(13, &var frame)?
+    const i = argument(14, &var note)?
+    let trap = corpus.Paths { archive: paths.archive, sound: &tail[..g], picture: &frame[..h], text: &note[..i] }
+    Option.some(bench.run(bench.Set { train: first, blind: next, masked: extra, trap }, true))
 }
 
 fn dispatch() -> i64 {
@@ -139,7 +150,8 @@ fn dispatch() -> i64 {
 pub fn main() -> i64 {
     const count = Host.count()
     early count == 3 || count == 6 => dispatch()
-    early count == 7 || count == 9 || count == 12 => dispatch()
+    early count == 7 || count == 9 => dispatch()
+    early count == 12 || count == 15 => dispatch()
     early count != 2 => reject()
     let bytes = List.filled(capacity, blank)
     switch argument(1, &var bytes) {

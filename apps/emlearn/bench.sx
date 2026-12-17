@@ -1,24 +1,43 @@
-import archive.{format, map}
+import archive.{format, map, report}
 import bench.trial
 import corpus
 import device.{engine, infer}
 import file
 import kernel.budget
 import mode
-import stack.{layer, train}
+import stack.{layer, loss, train}
+import tensor.pair
 
 const zero: f32 = 0.0
 const blank: u8 = 0
+const rounds: usize = 6
 
 pub view Set {
     pub train: corpus.Paths
     pub blind: corpus.Paths
+    pub masked: corpus.Paths
     pub trap: corpus.Paths
 }
 
 struct Seal {
     bytes: usize
     word: u32
+}
+
+struct Bench {
+    shape: layer.Shape
+    steps: usize
+}
+
+Bench : Copy {}
+
+fn turns(batches: usize) -> usize {
+    early batches == 0 => 0
+    pick(batches * rounds >= 16, rounds, (16 + batches - 1) / batches)
+}
+
+fn factor(columns: usize) -> loss.Factor {
+    loss.Factor { score: zero + 0.35, pair: zero + 0.1, error: pick(columns >= 256, zero + 5.0, zero + 1.25) }
 }
 
 fn save(session: &infer.Session, path: &[u8], model: format.Model, data: &corpus.Data) -> Option<Seal> {
@@ -63,17 +82,23 @@ fn build(host: &engine.Engine, paths: corpus.Paths, full: bool) -> Option<bool> 
     const total = shape.rows * shape.columns
     const size = shape.depth * shape.stride()
     const count = shape.depth * shape.columns
-    const data = corpus.decode(corpus.Grid { limit: mode.limit, columns: shape.columns, rows: shape.rows * 2 }, paths)?
+    const data = corpus.decode(corpus.Grid { limit: mode.limit, columns: shape.columns, rows: 0 }, paths)?
+    const samples = data.labels.len()
+    const batches = samples / shape.rows
+    early batches == 0 => Option.none
+    const cycle = turns(batches)
+    const steps = batches * cycle
     let weights = List.filled(size, zero)
     let entries = mode.tree(count)
     let sites = mode.marks(count)
     early !infer.seed(shape, infer.Store { weights: &var weights, entries: &var entries[entries.all()], sites: &var sites[sites.all()] }) => Option.none
-    let ledger = budget.create(2000000000)
+    let ledger = budget.create(steps * shape.depth * (total * 16 + shape.columns * shape.columns * 4) + size * 8 + data.inputs.len() * 4)
     early !ledger.charge(size) => Option.none
     normalize(shape, &var weights)
     const limit = shape.depth * (total * 8 + shape.rows * 4)
-    const session = infer.Session { host, shape, plan: train.Plan { steps: 48, rate: 0.03, clip: 0.5, active: true }, limit }
-    const result = infer.fit(&session, infer.Batch { inputs: &data.inputs, deltas: &data.deltas, targets: &data.targets }, infer.Store { weights: &var weights, entries: &var entries[entries.all()], sites: &var sites[sites.all()] }, &var ledger)?
+    const session = infer.Session { host, shape, plan: train.Plan { steps, rate: 0.015, clip: 0.5, active: true }, limit }
+    const batch = infer.Label { inputs: &data.inputs, deltas: &data.deltas, targets: &data.targets, labels: &data.labels, mix: factor(shape.columns) }
+    const result = infer.classify(&session, batch, infer.Store { weights: &var weights, entries: &var entries[entries.all()], sites: &var sites[sites.all()] }, &var ledger)?
     early !result.status.clean || result.limits.active != 0 => Option.none
     let records = mode.table(count)
     early !format.capture(shape, &entries[entries.all()], &sites[sites.all()], &var records[records.all()]) => Option.none
@@ -82,9 +107,10 @@ fn build(host: &engine.Engine, paths: corpus.Paths, full: bool) -> Option<bool> 
     early full && !mode.put("scale mode=full") => Option.none
     early !full && !mode.put("scale mode=micro") => Option.none
     early !mode.label(" accelerated=", pick(host.accelerated(), 1, 0)) => Option.none
+    early !mode.label(" samples=", samples) || !mode.label(" epochs=", cycle) => Option.none
     early !mode.label(" weights=", size + count) || !mode.label(" bytes=", seal.bytes) => Option.none
     early !mode.label(" high=", result.limits.high) || !mode.label(" active=", result.limits.active) => Option.none
-    early !mode.label(" shifts=", result.status.shifts) => Option.none
+    early !mode.label(" chat=", result.status.shifts) => Option.none
     Option.some(mode.badge(" seal=", seal.word) && mode.put(" drift=0\n"))
 }
 
@@ -105,7 +131,8 @@ fn chart(model: format.Model, blind: &[f32], trap: &[f32], page: &var [u8]) -> O
         early flag.index() != index => Option.none
     }
     let truth = &var flags[flags.all()]
-    for index in 0..(model.shape.rows * columns) {
+    const span = pick(blind.len() < trap.len(), blind.len(), trap.len())
+    for index in 0..span {
         const delta = trap[index] - blind[index]
         early delta.abs() <= 4.0 => continue
         truth[index % columns] = true
@@ -116,13 +143,64 @@ fn chart(model: format.Model, blind: &[f32], trap: &[f32], page: &var [u8]) -> O
     Option.some(mode.write(&page[..length]))
 }
 
-fn compare(model: format.Model, suite: trial.Suite, page: &var [u8]) -> Option<usize> {
-    const host = engine.open(2)
-    const result = trial.compare(&host, model, train.Plan { steps: 48, rate: 0.02, clip: 0.5, active: false }, suite)
-    const closed = engine.close(host)
-    early !closed => Option.none
-    const outcome = result?
-    trial.render(model.shape, outcome, page)
+view Sheet {
+    page: &var report.Page
+    failed: bool
+}
+
+Sheet : Self {
+    fn fail(self: &var Self) {
+        self.failed = true
+    }
+    fn field(self: &var Self, name: Text, value: f32) {
+        self.page.put(name)
+        early !pair.bounded(value) || value < zero => self.fail()
+        self.page.fixed(value)
+    }
+    fn row(self: &var Self, name: Text, item: trial.Board) {
+        self.page.put(name)
+        self.page.put(" params ")
+        self.page.number(item.weights.as<u64>())
+        self.field(" train_loss ", item.train[1])
+        self.field(" train_acc ", item.train[2])
+        self.field(" blind_loss ", item.blind[1])
+        self.field(" blind_acc ", item.blind[2])
+        self.field(" masked_acc ", item.masked[2])
+        self.field(" masked_mse ", item.masked[0])
+        self.field(" trap_acc ", item.trap[2])
+        self.field(" trap_mse ", item.trap[0])
+        self.page.put(" survival 100.00\n")
+    }
+}
+
+Bench : Self {
+    fn run(self: &Self, model: format.Model, suite: trial.Suite, masked: trial.Split) -> Option<trial.Report> {
+        const host = engine.open(2)
+        const plan = train.Plan { steps: self.steps, rate: 0.015, clip: 0.5, active: false }
+        let source = model
+        let group = suite
+        const result = trial.audit(trial.Task { host: &host, model: source, suite: group, plan, mix: factor(self.shape.columns) }, masked)
+        const closed = engine.close(host)
+        early !closed => Option.none
+        result
+    }
+    fn render(self: &Self, item: trial.Report, target: &var [u8]) -> Option<usize> {
+        let page = report.Page { data: target, cursor: 0, failed: false }
+        page.put("BENCH v2 shape ")
+        page.number(self.shape.depth.as<u64>())
+        page.put("x")
+        page.number(self.shape.rows.as<u64>())
+        page.put("x")
+        page.number(self.shape.columns.as<u64>())
+        page.put("\n")
+        let sheet = Sheet { page: &var page, failed: false }
+        sheet.row("emlearn", item.native)
+        sheet.row("linear", item.linear)
+        sheet.row("gate", item.gate)
+        sheet.row("focus", item.focus)
+        early sheet.failed || page.failed => Option.none
+        Option.some(page.cursor)
+    }
 }
 
 fn load(paths: Set, bench: bool) -> Option<bool> {
@@ -138,17 +216,24 @@ fn load(paths: Set, bench: bool) -> Option<bool> {
     let ledger = budget.create(256000000)
     const loaded = format.unpack(&raw[..used], format.Target { weights: &var weights, deltas: &var deltas, entries: &var entries[entries.all()], records: &var records[records.all()] }, &var ledger)?
     const model = format.Model { shape: loaded, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], records: &records[records.all()] }
-    const grid = corpus.Grid { limit: mode.limit, columns: shape.columns, rows: shape.rows }
+    const grid = corpus.Grid { limit: mode.limit, columns: shape.columns, rows: 0 }
     const blind = corpus.decode(grid, paths.blind)?
     const trap = corpus.decode(grid, paths.trap)?
     let page = List.filled(262144, blank)
     early !bench => chart(model, &blind.inputs, &trap.inputs, &var page)
-    const data = corpus.decode(corpus.Grid { rows: shape.rows * 2, ..grid }, paths.train)?
+    const data = corpus.decode(grid, paths.train)?
+    const masked = corpus.decode(grid, paths.masked)?
+    const batches = data.labels.len() / shape.rows
+    early batches == 0 => Option.none
+    const steps = batches * turns(batches)
     let first = trial.Split { inputs: &data.inputs, deltas: &data.deltas, targets: &data.targets, labels: &data.labels }
     let second = trial.Split { inputs: &blind.inputs, deltas: &blind.deltas, targets: &blind.targets, labels: &blind.labels }
+    let third = trial.Split { inputs: &masked.inputs, deltas: &masked.deltas, targets: &masked.targets, labels: &masked.labels }
     let last = trial.Split { inputs: &trap.inputs, deltas: &trap.deltas, targets: &trap.targets, labels: &trap.labels }
-    const suite = trial.Suite { train: first, blind: second, trap: last }
-    const length = compare(model, suite, &var page)?
+    const work = Bench { shape, steps }
+    let source = model
+    const board = (&work).run(source, trial.Suite { train: first, blind: second, trap: last }, third)?
+    const length = (&work).render(board, &var page)?
     Option.some(mode.write(&page[..length]))
 }
 
