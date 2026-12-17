@@ -1,0 +1,327 @@
+import tensor.pair
+
+const zero: f32 = 0.0
+const empty: [usize; 1] = [0]
+
+pub struct Head {
+    pub rows: usize
+    pub columns: usize
+    pub offset: usize
+    pub count: usize
+    pub scale: f32
+    pub floor: f32
+}
+
+Head : Copy {}
+
+pub struct Factor {
+    pub score: f32
+    pub pair: f32
+    pub error: f32
+}
+
+Factor : Copy {}
+
+pub struct Result {
+    pub total: f32
+    pub score: f32
+    pub pair: f32
+    pub error: f32
+    pub hits: f32
+}
+
+Result : Copy {}
+
+pub view Target {
+    pub outputs: &[f32]
+    pub targets: &[f32]
+    pub labels: &[usize]
+    pub seeds: &var [f32]
+}
+
+pub struct Rate {
+    pub step: f32
+    pub decay: f32
+    pub floor: f32
+    pub limit: f32
+    pub turn: usize
+}
+
+Rate : Copy {}
+
+pub struct Cell {
+    pub carry: pair.Carry
+    pub scale: f32
+    pub delta: f32
+    pub gain: f32
+}
+
+Cell : Copy {}
+
+pub view State {
+    pub carry: &var [pair.Carry]
+    pub weights: &var [f32]
+    pub scales: &var [f32]
+    pub slopes: &[f32]
+}
+
+view Bank {
+    unit: &var [f32]
+    scales: &var [f32]
+    drift: &var [f32]
+}
+
+view Couple {
+    rows: usize
+    width: usize
+    scale: f32
+    weight: f32
+    unit: &[f32]
+    drift: &var [f32]
+}
+
+pub fn head(rows: usize, columns: usize) -> Head {
+    Head { rows, columns, offset: 4, count: 10, scale: 0.2, floor: 0.000001 }
+}
+
+pub fn factor() -> Factor {
+    Factor { score: 1.0 + zero, pair: 0.25, error: 0.1 }
+}
+
+pub fn rate(step: f32, turn: usize) -> Rate {
+    Rate { step, decay: 0.95, floor: 0.000001, limit: 0.5, turn }
+}
+
+fn ready(value: f32, open: bool) -> bool {
+    pair.bounded(value) && pick(open, value > zero, value >= zero)
+}
+
+fn decay(value: f32) -> f32 {
+    early value < -88.0 => zero
+    pair.power(value)
+}
+
+fn dot(left: &[f32], right: &[f32]) -> f32 {
+    let sum = pair.lift(zero)
+    for index in 0..left.len() {
+        sum = sum.add(pair.product(left[index], right[index]))
+    }
+    sum.collapse()
+}
+
+Head : Self {
+    pub fn valid(self: &Self) -> bool {
+        early self.rows == 0 || self.columns < 3 || self.count < 2 => false
+        self.offset + self.count <= self.columns && ready(self.scale, true) && ready(self.floor, true)
+    }
+    fn prepare(self: &Self, seeds: &var [f32]) -> usize {
+        early !self.valid() || seeds.len() < self.rows * self.columns => 0
+        for index in 0..(self.rows * self.columns) {
+            seeds[index] = zero
+        }
+        self.rows * self.columns
+    }
+    fn span(self: &Self) -> [usize; 4] {
+        const extra = self.columns >= self.offset + self.count + 3
+        const low: usize = pick(extra, self.offset + self.count, 0)
+        const high: usize = pick(extra, self.columns, pick(self.offset >= 3, self.offset, self.columns))
+        const step = (3 - low % 3) % 3
+        [low + step, low + (step + 1) % 3, low + (step + 2) % 3, (high - low) / 3]
+    }
+    fn grade(self: &Self, weight: f32, target: Target) -> Option<[f32; 2]> {
+        early !self.valid() || !ready(weight, false) => Option.none
+        early target.outputs.len() < self.rows * self.columns || target.seeds.len() < self.rows * self.columns || target.labels.len() < self.rows => Option.none
+        let sum = pair.lift(zero)
+        let hits: usize = 0
+        for row in 0..self.rows {
+            const kind = target.labels[row]
+            const base = row * self.columns + self.offset
+            early kind >= self.count || !pair.bounded(target.outputs[base]) => Option.none
+            let peak = target.outputs[base]
+            let mark: usize = 0
+            for slot in 1..self.count {
+                early !pair.bounded(target.outputs[base + slot]) => Option.none
+                mark = pick(target.outputs[base + slot] > peak, slot, mark)
+                peak = pick(target.outputs[base + slot] > peak, target.outputs[base + slot], peak)
+            }
+            hits = pick(mark == kind, hits + 1, hits)
+            let total = pair.lift(zero)
+            for slot in 0..self.count {
+                total = total.add(pair.lift(decay(target.outputs[base + slot] - peak)))
+            }
+            const part = total.collapse()
+            early !pair.bounded(part) || part <= zero || !pair.bounded((peak - target.outputs[base + kind]) + pair.log(part)) => Option.none
+            sum = sum.add(pair.lift((peak - target.outputs[base + kind]) + pair.log(part)))
+            for slot in 0..self.count {
+                target.seeds[base + slot] = target.seeds[base + slot] + (weight / self.rows.as<f32>()) * (decay(target.outputs[base + slot] - peak) / part - pick(slot == kind, 1.0, zero))
+                early !pair.bounded(target.seeds[base + slot]) => Option.none
+            }
+        }
+        early !pair.bounded(sum.collapse() / self.rows.as<f32>()) => Option.none
+        Option.some([sum.collapse() / self.rows.as<f32>(), 100.0 * hits.as<f32>() / self.rows.as<f32>()])
+    }
+    fn unit(self: &Self, span: [usize; 3], outputs: &[f32], bank: Bank) -> bool {
+        for row in 0..self.rows {
+            let peak = zero
+            for item in 0..span[1] {
+                early !pair.bounded(outputs[row * self.columns + span[0] + item * 3]) => false
+                peak = pick(outputs[row * self.columns + span[0] + item * 3].abs() > peak, outputs[row * self.columns + span[0] + item * 3].abs(), peak)
+            }
+            const guard: f32 = pick(peak > 1.0, peak, 1.0)
+            let sum = pair.lift((self.floor / guard) / guard)
+            for item in 0..span[1] {
+                sum = sum.add(pair.product(outputs[row * self.columns + span[0] + item * 3] / guard, outputs[row * self.columns + span[0] + item * 3] / guard))
+            }
+            const root = sum.collapse().sqrt()
+            early !pair.bounded(guard * root) || guard * root <= zero => false
+            bank.scales[span[2] + row] = guard * root
+            for item in 0..span[1] {
+                bank.unit[(span[2] + row) * span[1] + item] = (outputs[row * self.columns + span[0] + item * 3] / guard) / root
+            }
+        }
+        true
+    }
+    fn push(self: &Self, span: [usize; 3], bank: Bank, seeds: &var [f32]) -> bool {
+        for row in 0..self.rows {
+            const base = (span[2] + row) * span[1]
+            const part = dot(&bank.drift[base..(base + span[1])], &bank.unit[base..(base + span[1])])
+            for item in 0..span[1] {
+                seeds[row * self.columns + span[0] + item * 3] = seeds[row * self.columns + span[0] + item * 3] + (bank.drift[base + item] - part * bank.unit[base + item]) / bank.scales[span[2] + row]
+                early !pair.bounded(seeds[row * self.columns + span[0] + item * 3]) => false
+            }
+        }
+        true
+    }
+}
+
+Couple : Self {
+    fn add(self: &var Self, left: usize, right: usize, step: f32) {
+        for item in 0..self.width {
+            self.drift[left * self.width + item] = self.drift[left * self.width + item] + step * self.unit[right * self.width + item]
+            self.drift[right * self.width + item] = self.drift[right * self.width + item] + step * self.unit[left * self.width + item]
+        }
+    }
+    fn side(self: &Self, grid: &[f32], drift: &var [f32], stride: [usize; 2]) -> Option<f32> {
+        let total = pair.lift(zero)
+        for first in 0..self.rows {
+            let peak = grid[first * stride[0]]
+            for inner in 1..self.rows {
+                peak = pick(grid[first * stride[0] + inner * stride[1]] > peak, grid[first * stride[0] + inner * stride[1]], peak)
+            }
+            let sum = pair.lift(zero)
+            for inner in 0..self.rows {
+                sum = sum.add(pair.lift(decay(grid[first * stride[0] + inner * stride[1]] - peak)))
+            }
+            const part = sum.collapse()
+            early !pair.bounded(part) || part <= zero => Option.none
+            total = total.add(pair.lift((peak - grid[first * (stride[0] + stride[1])]) + pair.log(part)))
+            for inner in 0..self.rows {
+                drift[first * stride[0] + inner * stride[1]] = drift[first * stride[0] + inner * stride[1]] + decay(grid[first * stride[0] + inner * stride[1]] - peak) / part - pick(inner == first, 1.0, zero)
+            }
+        }
+        Option.some(total.collapse())
+    }
+    fn single(self: &var Self, left: usize, right: usize) -> Option<f32> {
+        self.add(left, right, zero - self.weight)
+        Option.some(1.0 - dot(&self.unit[(left * self.width)..((left + 1) * self.width)], &self.unit[(right * self.width)..((right + 1) * self.width)]))
+    }
+    fn pair(self: &var Self, left: usize, right: usize) -> Option<f32> {
+        early self.rows == 1 => self.single(left, right)
+        let grid = List.filled(self.rows * self.rows, zero)
+        let drift = List.filled(self.rows * self.rows, zero)
+        for first in 0..self.rows {
+            for second in 0..self.rows {
+                grid[first * self.rows + second] = dot(&self.unit[((left * self.rows + first) * self.width)..((left * self.rows + first + 1) * self.width)], &self.unit[((right * self.rows + second) * self.width)..((right * self.rows + second + 1) * self.width)]) / self.scale
+                early !pair.bounded(grid[first * self.rows + second]) => Option.none
+            }
+        }
+        const total = self.side(&grid, &var drift, [self.rows, 1])? + self.side(&grid, &var drift, [1, self.rows])?
+        for first in 0..self.rows {
+            for second in 0..self.rows {
+                self.add(left * self.rows + first, right * self.rows + second, (self.weight * 0.5 / (self.rows.as<f32>() * self.scale)) * drift[first * self.rows + second])
+            }
+        }
+        early !pair.bounded(total * 0.5 / self.rows.as<f32>()) => Option.none
+        Option.some(total * 0.5 / self.rows.as<f32>())
+    }
+}
+
+pub fn entropy(head: Head, labels: &[usize], outputs: &[f32], seeds: &var [f32]) -> Option<f32> {
+    early (&head).prepare(seeds) == 0 => Option.none
+    Option.some((&head).grade(1.0, Target { outputs, targets: outputs, labels, seeds })?[0])
+}
+
+fn couple(weight: f32, head: Head, target: Target) -> Option<f32> {
+    early !(&head).valid() || !ready(weight, false) => Option.none
+    early target.outputs.len() < head.rows * head.columns || target.seeds.len() < head.rows * head.columns => Option.none
+    const range = (&head).span()
+    let unit = List.filled(3 * head.rows * range[3], zero)
+    let scales = List.filled(3 * head.rows, zero)
+    let drift = List.filled(3 * head.rows * range[3], zero)
+    for channel in 0..3 {
+        early !(&head).unit([range[channel], range[3], channel * head.rows], target.outputs, Bank { unit: &var unit, scales: &var scales, drift: &var drift }) => Option.none
+    }
+    let work = Couple { rows: head.rows, width: range[3], scale: head.scale, weight: weight / 3.0, unit: &unit, drift: &var drift }
+    const level = (work.pair(0, 1)? + work.pair(1, 2)? + work.pair(0, 2)?) / 3.0
+    for channel in 0..3 {
+        early weight > zero && !(&head).push([range[channel], range[3], channel * head.rows], Bank { unit: &var unit, scales: &var scales, drift: &var drift }, target.seeds) => Option.none
+    }
+    early !pair.bounded(level) => Option.none
+    Option.some(level)
+}
+
+pub fn contrast(head: Head, outputs: &[f32], seeds: &var [f32]) -> Option<f32> {
+    early (&head).prepare(seeds) == 0 => Option.none
+    couple(1.0, head, Target { outputs, targets: outputs, labels: &empty[..0], seeds })
+}
+
+fn error(weight: f32, target: Target) -> Option<f32> {
+    let sum = pair.lift(zero)
+    for index in 0..target.outputs.len() {
+        early !pair.bounded(target.outputs[index]) || !pair.bounded(target.targets[index]) => Option.none
+        sum = sum.add(pair.product(target.outputs[index] - target.targets[index], target.outputs[index] - target.targets[index]))
+        target.seeds[index] = target.seeds[index] + (weight / target.outputs.len().as<f32>()) * (target.outputs[index] - target.targets[index])
+        early !pair.bounded(target.seeds[index]) => Option.none
+    }
+    early !pair.bounded(sum.collapse() * (0.5 / target.outputs.len().as<f32>())) => Option.none
+    Option.some(sum.collapse() * (0.5 / target.outputs.len().as<f32>()))
+}
+
+pub fn semantic(head: Head, factor: Factor, target: Target) -> Option<Result> {
+    const total = (&head).prepare(target.seeds)
+    early total == 0 || target.outputs.len() < total || target.targets.len() < total => Option.none
+    early !ready(factor.score, false) || !ready(factor.pair, false) || !ready(factor.error, false) => Option.none
+    const score = (&head).grade(factor.score, Target { outputs: target.outputs, targets: target.targets, labels: target.labels, seeds: target.seeds })?
+    const value = couple(factor.pair, head, Target { outputs: target.outputs, targets: target.targets, labels: target.labels, seeds: target.seeds })?
+    const drift = error(factor.error, Target { outputs: &target.outputs[..total], targets: &target.targets[..total], labels: target.labels, seeds: &var target.seeds[..total] })?
+    const sum = factor.score * score[0] + factor.pair * value + factor.error * drift
+    early !pair.bounded(sum) => Option.none
+    Option.some(Result { total: sum, score: score[0], pair: value, error: drift, hits: score[1] })
+}
+
+pub fn step(rate: Rate, cell: &var Cell) -> bool {
+    early !ready(rate.step, true) || !ready(rate.decay, false) || rate.decay >= 1.0 => false
+    early !ready(rate.floor, true) || !ready(rate.limit, false) || !ready(cell.scale, false) => false
+    early !pair.bounded(cell.delta) || !ready(cell.gain, true) => false
+    cell.scale = rate.decay * cell.scale + (1.0 - rate.decay) * (cell.delta * cell.delta)
+    const width = (cell.scale / (1.0 - pick(rate.decay == zero, zero, decay((rate.turn + 1).as<f32>() * pair.log(rate.decay))))).sqrt() + rate.floor
+    early !pair.bounded(cell.scale) || !pair.bounded(width) || width <= zero => false
+    const raw = (rate.step * pick(cell.gain > 6.0, zero + 6.0, cell.gain) * cell.delta) / width
+    const next = pair.sum(cell.carry.high, cell.carry.low - pick(rate.limit > zero && raw.abs() > rate.limit, pick(raw >= zero, rate.limit, zero - rate.limit), raw))
+    cell.carry.high = next.high
+    cell.carry.low = next.low
+    pair.bounded(next.high) && pair.bounded(next.collapse())
+}
+
+pub fn adapt(rate: Rate, state: State) -> bool {
+    early state.weights.len() == 0 || state.carry.len() < state.weights.len() => false
+    early state.scales.len() < state.weights.len() || state.slopes.len() < state.weights.len() => false
+    for index in 0..state.weights.len() {
+        let cell = Cell { carry: state.carry[index], scale: state.scales[index], delta: state.slopes[index], gain: 1.0 }
+        early !step(rate, &var cell) => false
+        state.carry[index] = cell.carry
+        state.scales[index] = cell.scale
+        state.weights[index] = cell.carry.collapse()
+    }
+    true
+}

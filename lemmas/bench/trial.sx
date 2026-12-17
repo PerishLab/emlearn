@@ -2,7 +2,7 @@ import archive.format
 import bench.{focus, gate, linear}
 import device.{engine, infer}
 import kernel.budget
-import stack.{layer, train}
+import stack.{layer, loss, train}
 import tensor.{pair, pocket}
 
 const zero: f32 = 0.0
@@ -33,6 +33,28 @@ pub view Suite {
     pub trap: Split
 }
 
+pub view Task {
+    pub host: &engine.Engine
+    pub model: format.Model
+    pub suite: Suite
+    pub plan: train.Plan
+    pub mix: loss.Factor
+}
+
+pub view Mask {
+    pub host: &engine.Engine
+    pub model: format.Model
+    pub split: Split
+    pub mix: loss.Factor
+}
+
+struct Mode {
+    tagged: bool
+    mix: loss.Factor
+}
+
+Mode : Copy {}
+
 pub struct Outcome {
     pub native: Score
     pub linear: Score
@@ -57,6 +79,13 @@ view Stage {
     entries: &[pocket.Entry]
     plan: train.Plan
     limit: usize
+    mode: Mode
+}
+
+view Run {
+    host: &engine.Engine
+    plan: train.Plan
+    mode: Mode
 }
 
 view Page {
@@ -97,80 +126,118 @@ pub fn measure(outputs: &[f32], targets: &[f32], labels: &[usize], columns: usiz
         let best: usize = 0
         let top = outputs[row * columns + 4]
         for digit in 1..10 {
-            const value = outputs[row * columns + 4 + digit]
-            best = pick(value > top, digit, best)
-            top = pick(value > top, value, top)
+            best = pick(outputs[row * columns + 4 + digit] > top, digit, best)
+            top = pick(outputs[row * columns + 4 + digit] > top, outputs[row * columns + 4 + digit], top)
         }
         hits = pick(best == labels[row], hits + 1, hits)
     }
     Option.some([mean, 100.0 * hits.as<f32>() / labels.len().as<f32>()])
 }
 
-fn sweep(probe: Probe, split: Split) -> Option<[f32; 2]> {
-    const batches = check(split, probe.shape)?
-    const size = probe.shape.rows * probe.shape.columns
-    let outputs = List.filled(split.inputs.len(), zero)
-    for slot in 0..batches {
-        const start = slot * size
-        const stop = start + size
-        early probe.kind == 0 && !linear.forward(linear.Pass { shape: probe.shape, inputs: &split.inputs[start..stop], deltas: &split.deltas[start..stop], weights: probe.weights, outputs: &var outputs[start..stop] }, probe.host, probe.ledger) => Option.none
-        early probe.kind == 1 && !gate.forward(gate.Pass { shape: probe.shape, inputs: &split.inputs[start..stop], weights: probe.weights, outputs: &var outputs[start..stop] }, probe.host, probe.ledger) => Option.none
-        early probe.kind == 2 && !focus.forward(focus.Pass { shape: probe.shape, inputs: &split.inputs[start..stop], weights: probe.weights, outputs: &var outputs[start..stop] }, probe.host, probe.ledger) => Option.none
-        early probe.kind == 3 && !infer.forward(probe.host, probe.shape, layer.Pass { inputs: &split.inputs[start..stop], weights: probe.weights, deltas: &split.deltas[start..stop], entries: probe.entries, outputs: &var outputs[start..stop] }, probe.ledger) => Option.none
+Probe : Self {
+    fn sweep(self: &var Self, split: Split, mode: Mode) -> Option<[f32; 3]> {
+        const batches = check(split, self.shape)?
+        const size = self.shape.rows * self.shape.columns
+        let outputs = List.filled(split.inputs.len(), zero)
+        for slot in 0..batches {
+            const start = slot * size
+            const stop = start + size
+            early self.kind == 0 && !linear.forward(linear.Pass { shape: self.shape, inputs: &split.inputs[start..stop], deltas: &split.deltas[start..stop], weights: self.weights, outputs: &var outputs[start..stop] }, self.host, self.ledger) => Option.none
+            early self.kind == 1 && !gate.forward(gate.Pass { shape: self.shape, inputs: &split.inputs[start..stop], weights: self.weights, outputs: &var outputs[start..stop] }, self.host, self.ledger) => Option.none
+            early self.kind == 2 && !focus.forward(focus.Pass { shape: self.shape, inputs: &split.inputs[start..stop], weights: self.weights, outputs: &var outputs[start..stop] }, self.host, self.ledger) => Option.none
+            early self.kind == 3 && !infer.forward(self.host, self.shape, layer.Pass { inputs: &split.inputs[start..stop], weights: self.weights, deltas: &split.deltas[start..stop], entries: self.entries, outputs: &var outputs[start..stop] }, self.ledger) => Option.none
+        }
+        const base = measure(&outputs, split.targets, split.labels, self.shape.columns)?
+        early !mode.tagged => Option.some([base[0], base[0], base[1]])
+        let seeds = List.filled(size, zero)
+        let total = zero
+        for slot in 0..batches {
+            const start = slot * size
+            const mark = slot * self.shape.rows
+            total = total + loss.semantic(loss.head(self.shape.rows, self.shape.columns), mode.mix, loss.Target { outputs: &outputs[start..(start + size)], targets: &split.targets[start..(start + size)], labels: &split.labels[mark..(mark + self.shape.rows)], seeds: &var seeds })?.total
+        }
+        early !pair.bounded(total / batches.as<f32>()) => Option.none
+        Option.some([base[0], total / batches.as<f32>(), base[1]])
     }
-    measure(&outputs, split.targets, split.labels, probe.shape.columns)
-}
-
-fn grade(probe: Probe, suite: Suite, weights: usize) -> Option<Score> {
-    const train = sweep(probe, suite.train)?
-    const blind = sweep(probe, suite.blind)?
-    let masked = List.filled(suite.blind.inputs.len(), zero)
-    let total = zero
-    for channel in 0..3 {
-        early !drop(suite.blind.inputs, probe.shape.columns, channel, &var masked) => Option.none
-        total = total + sweep(probe, Split { inputs: &masked, deltas: suite.blind.deltas, targets: suite.blind.targets, labels: suite.blind.labels })?[0]
+    fn masked(self: &var Self, split: Split, mode: Mode) -> Option<[f32; 3]> {
+        let copy = List.filled(split.inputs.len(), zero)
+        let sum: [f32; 3] = [zero, zero, zero]
+        for channel in 0..3 {
+            early !drop(split.inputs, self.shape.columns, channel, &var copy) => Option.none
+            const part = self.sweep(Split { inputs: &copy, deltas: split.deltas, targets: split.targets, labels: split.labels }, mode)?
+            sum = [sum[0] + part[0], sum[1] + part[1], sum[2] + part[2]]
+        }
+        Option.some([sum[0] / 3.0, sum[1] / 3.0, sum[2] / 3.0])
     }
-    const trap = sweep(probe, suite.trap)?
-    Option.some(Score { weights, train: train[0], blind: blind[0], masked: total / 3.0, trap: trap[0], correct: blind[1] })
+    fn grade(self: &var Self, suite: Suite, weights: usize, mode: Mode) -> Option<Score> {
+        const blind = self.sweep(suite.blind, mode)?
+        Option.some(Score { weights, train: self.sweep(suite.train, mode)?[1], blind: blind[1], masked: self.masked(suite.blind, mode)?[1], trap: self.sweep(suite.trap, mode)?[1], correct: blind[2] })
+    }
 }
 
 pub fn score(host: &engine.Engine, model: format.Model, suite: Suite, ledger: &var budget.Budget) -> Option<Score> {
-    const sites = (&model).sites()?
-    const shape = model.shape
-    grade(Probe { host, shape, kind: 3, weights: model.weights, entries: model.entries, ledger }, suite, shape.depth * shape.stride() + sites)
+    let probe = Probe { host, shape: model.shape, kind: 3, weights: model.weights, entries: model.entries, ledger }
+    probe.grade(suite, model.shape.depth * model.shape.stride() + (&model).sites()?, Mode { tagged: false, mix: loss.factor() })
 }
 
-fn fit(stage: Stage, kind: usize, suite: Suite, weights: &var [f32]) -> Option<[f32; 2]> {
-    let ledger = budget.create(stage.limit)
-    early kind == 0 => linear.fit(linear.State { shape: stage.shape, weights, plan: stage.plan, ledger: &var ledger }, linear.Batch { inputs: suite.train.inputs, deltas: suite.train.deltas, targets: suite.train.targets }, stage.host)
-    early kind == 1 => gate.fit(gate.State { shape: stage.shape, weights, plan: stage.plan, ledger: &var ledger }, gate.Batch { inputs: suite.train.inputs, targets: suite.train.targets }, stage.host)
-    focus.fit(focus.State { shape: stage.shape, weights, plan: stage.plan, ledger: &var ledger }, focus.Batch { inputs: suite.train.inputs, targets: suite.train.targets }, stage.host)
+Stage : Self {
+    fn fit(self: &Self, kind: usize, suite: Suite, weights: &var [f32]) -> Option<[f32; 2]> {
+        let ledger = budget.create(self.limit)
+        const mix = [self.mode.mix.score, self.mode.mix.pair, self.mode.mix.error]
+        early self.mode.tagged && kind == 0 => linear.classify(linear.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, linear.Label { inputs: suite.train.inputs, deltas: suite.train.deltas, targets: suite.train.targets, labels: suite.train.labels, mix }, self.host)
+        early self.mode.tagged && kind == 1 => gate.classify(gate.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, gate.Label { inputs: suite.train.inputs, targets: suite.train.targets, labels: suite.train.labels, mix }, self.host)
+        early self.mode.tagged => focus.classify(focus.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, focus.Label { inputs: suite.train.inputs, targets: suite.train.targets, labels: suite.train.labels, mix }, self.host)
+        early kind == 0 => linear.fit(linear.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, linear.Batch { inputs: suite.train.inputs, deltas: suite.train.deltas, targets: suite.train.targets }, self.host)
+        early kind == 1 => gate.fit(gate.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, gate.Batch { inputs: suite.train.inputs, targets: suite.train.targets }, self.host)
+        focus.fit(focus.State { shape: self.shape, weights, plan: self.plan, ledger: &var ledger }, focus.Batch { inputs: suite.train.inputs, targets: suite.train.targets }, self.host)
+    }
+    fn rival(self: &Self, kind: usize, suite: Suite) -> Option<Score> {
+        const shape = self.shape
+        const size: usize = pick(kind == 0, linear.count(shape.depth, shape.rows, shape.columns), pick(kind == 1, gate.count(shape.depth, shape.columns), focus.count(shape.depth, shape.columns)))
+        let weights = List.filled(size, zero)
+        early kind == 0 && !linear.seed(&var weights, shape) => Option.none
+        early kind == 1 && !gate.seed(&var weights, shape) => Option.none
+        early kind == 2 && !focus.seed(&var weights, shape) => Option.none
+        const gain = self.fit(kind, suite, &var weights)?
+        early !pair.bounded(gain[0]) || !pair.bounded(gain[1]) => Option.none
+        let ledger = budget.create(self.limit)
+        let probe = Probe { host: self.host, shape, kind, weights: &weights, entries: self.entries, ledger: &var ledger }
+        probe.grade(suite, size, self.mode)
+    }
 }
 
-fn rival(stage: Stage, kind: usize, suite: Suite) -> Option<Score> {
-    const shape = stage.shape
-    const size: usize = pick(kind == 0, linear.count(shape.depth, shape.rows, shape.columns), pick(kind == 1, gate.count(shape.depth, shape.columns), focus.count(shape.depth, shape.columns)))
-    let weights = List.filled(size, zero)
-    early kind == 0 && !linear.seed(&var weights, shape) => Option.none
-    early kind == 1 && !gate.seed(&var weights, shape) => Option.none
-    early kind == 2 && !focus.seed(&var weights, shape) => Option.none
-    const gain = fit(stage, kind, suite, &var weights)?
-    early !pair.bounded(gain[0]) || !pair.bounded(gain[1]) => Option.none
-    let ledger = budget.create(stage.limit)
-    grade(Probe { host: stage.host, shape, kind, weights: &weights, entries: stage.entries, ledger: &var ledger }, suite, size)
+Run : Self {
+    fn run(self: &Self, model: format.Model, suite: Suite) -> Option<Outcome> {
+        const shape = model.shape
+        early !shape.valid() || self.plan.steps == 0 || !pair.bounded(self.plan.rate) => Option.none
+        early self.plan.rate <= zero || !pair.bounded(self.plan.clip) => Option.none
+        const size = shape.rows * shape.columns
+        const limit = shape.depth * (size * 16 + shape.columns * shape.columns * 4 + shape.rows * shape.rows * 8 + 256) * (self.plan.steps + (suite.train.inputs.len() + suite.blind.inputs.len() * 4 + suite.trap.inputs.len()) / size + 4) * 2
+        let base = budget.create(limit)
+        let probe = Probe { host: self.host, shape, kind: 3, weights: model.weights, entries: model.entries, ledger: &var base }
+        const native = probe.grade(suite, shape.depth * shape.stride() + (&model).sites()?, self.mode)?
+        const stage = Stage { host: self.host, shape, entries: &model.entries[..0], plan: self.plan, limit, mode: self.mode }
+        Option.some(Outcome { native, linear: stage.rival(0, suite)?, gate: stage.rival(1, suite)?, focus: stage.rival(2, suite)? })
+    }
 }
 
 pub fn compare(host: &engine.Engine, model: format.Model, plan: train.Plan, suite: Suite) -> Option<Outcome> {
-    const shape = model.shape
-    early !shape.valid() || plan.steps == 0 || !pair.bounded(plan.rate) => Option.none
-    early plan.rate <= zero || !pair.bounded(plan.clip) => Option.none
+    const work = Run { host, plan, mode: Mode { tagged: false, mix: loss.factor() } }
+    work.run(model, suite)
+}
+
+pub fn classify(task: Task) -> Option<Outcome> {
+    const work = Run { host: task.host, plan: task.plan, mode: Mode { tagged: true, mix: task.mix } }
+    work.run(task.model, task.suite)
+}
+
+pub fn mask(task: Mask) -> Option<[f32; 3]> {
+    const shape = task.model.shape
+    early !shape.valid() => Option.none
     const size = shape.rows * shape.columns
-    const unit = shape.depth * (size * 16 + shape.columns * shape.columns * 4 + shape.rows * shape.rows * 8 + 256)
-    const limit = unit * (plan.steps + (suite.train.inputs.len() + suite.blind.inputs.len() * 4 + suite.trap.inputs.len()) / size + 4) * 2
-    let base = budget.create(limit)
-    const native = score(host, model, suite, &var base)?
-    const stage = Stage { host, shape, entries: &model.entries[..0], plan, limit }
-    Option.some(Outcome { native, linear: rival(stage, 0, suite)?, gate: rival(stage, 1, suite)?, focus: rival(stage, 2, suite)? })
+    let ledger = budget.create(shape.depth * (size * 16 + shape.columns * shape.columns * 4 + 256) * (task.split.inputs.len() / size * 4 + 4) * 2)
+    let probe = Probe { host: task.host, shape, kind: 3, weights: task.model.weights, entries: task.model.entries, ledger: &var ledger }
+    probe.masked(task.split, Mode { tagged: true, mix: task.mix })
 }
 
 Page : Self {

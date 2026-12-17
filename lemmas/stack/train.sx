@@ -1,5 +1,5 @@
 import kernel.budget
-import stack.{hammer, layer, tape}
+import stack.{hammer, layer, loss, tape}
 import tensor.{pair, pocket}
 
 pub struct Plan {
@@ -48,12 +48,33 @@ pub struct Report {
 
 Report : Copy {}
 
+pub view Pocket {
+    pub entries: &var [pocket.Entry]
+    pub sites: &[hammer.Site]
+    pub carry: &var [pair.Carry]
+    pub scales: &var [f32]
+    pub slopes: &[f32]
+}
+
+pub view Grade {
+    pub outputs: &[f32]
+    pub targets: &[f32]
+    pub labels: &[usize]
+    pub seeds: &var [f32]
+}
+
+pub view Step {
+    pub carry: &var [pair.Carry]
+    pub weights: &var [f32]
+    pub scales: &var [f32]
+    pub slopes: &[f32]
+}
+
 const zero: f32 = 0.0
 
 pub fn update(carry: &var [pair.Carry], weights: &var [f32], slopes: &[f32], rate: f32) -> bool {
-    early carry.len() < weights.len() || slopes.len() < weights.len() => false
-    early weights.len() == 0 || !pair.bounded(rate) => false
-    early rate <= zero => false
+    early weights.len() == 0 || carry.len() < weights.len() || slopes.len() < weights.len() => false
+    early !pair.bounded(rate) || rate <= zero => false
     for index in 0..weights.len() {
         early !pair.bounded(slopes[index]) => false
         const next = carry[index].accumulate(zero - rate * slopes[index])
@@ -62,6 +83,43 @@ pub fn update(carry: &var [pair.Carry], weights: &var [f32], slopes: &[f32], rat
         weights[index] = next.collapse()
     }
     true
+}
+
+pub fn adapt(rate: loss.Rate, state: loss.State) -> bool {
+    loss.adapt(rate, state)
+}
+
+Pocket : Self {
+    pub fn advance(self: &var Self, rate: loss.Rate, active: bool) -> bool {
+        const count = self.entries.len()
+        early self.sites.len() < count || self.carry.len() < count => false
+        early self.scales.len() < count || self.slopes.len() < count => false
+        for index in 0..count {
+            const scale = self.sites[index].scale
+            let cell = loss.Cell { carry: self.carry[index], scale: self.scales[index], delta: self.slopes[index], gain: pick(active && scale > 1.0, pair.hammer(scale) * 3.0, 1.0) }
+            early !loss.step(rate, &var cell) => false
+            self.carry[index] = cell.carry
+            self.scales[index] = cell.scale
+            let entry = self.entries[index]
+            entry.weight = cell.carry.collapse()
+            self.entries[index] = entry
+        }
+        true
+    }
+}
+
+Grade : Self {
+    pub fn score(self: &var Self, shape: layer.Shape, factor: [f32; 3]) -> Option<f32> {
+        const weight = loss.Factor { score: factor[0], pair: factor[1], error: factor[2] }
+        Option.some(loss.semantic(loss.head(shape.rows, shape.columns), weight, loss.Target { outputs: self.outputs, targets: self.targets, labels: self.labels, seeds: self.seeds })?.total)
+    }
+}
+
+Step : Self {
+    pub fn advance(self: &var Self, plan: Plan, turn: usize) -> bool {
+        const limit: f32 = pick(plan.clip > zero, plan.clip, 0.5)
+        loss.adapt(loss.Rate { step: plan.rate, limit, ..loss.rate(plan.rate, turn) }, loss.State { carry: self.carry, weights: self.weights, scales: self.scales, slopes: self.slopes })
+    }
 }
 
 pub fn bound(slopes: &var [f32], limit: f32) -> f32 {
@@ -95,9 +153,7 @@ fn sample(shape: layer.Shape, inputs: &var [f32], targets: &var [f32]) {
     const high: f32 = 48.0
     const low: f32 = -32.0
     for index in 0..inputs.len() {
-        const row = index / shape.columns
-        const column = index % shape.columns
-        inputs[index] = ((row + column) % 3).as<f32>() * 0.15 + 0.45
+        inputs[index] = ((index / shape.columns + index % shape.columns) % 3).as<f32>() * 0.15 + 0.45
         targets[index] = inputs[index] * 1.15 + 0.25
     }
     inputs[0] = spike
@@ -126,8 +182,7 @@ fn measure(outputs: &[f32], targets: &[f32], seeds: &var [f32], scores: &var Sco
         peak = peak.add(pick(rare, square, pair.lift(zero)))
         base = base.add(pick(rare, pair.lift(zero), square))
     }
-    const half: f32 = 0.5
-    scores.loss = peak.add(base).collapse() * (half / total.as<f32>())
+    scores.loss = peak.add(base).collapse() * ((zero + 0.5) / total.as<f32>())
     scores.peak = peak.collapse() * 0.5
     scores.base = base.collapse() / (total - 2).as<f32>()
     pair.bounded(scores.loss)
@@ -159,8 +214,7 @@ fn clip(model: Model, trial: Trial, report: &var Report, ledger: &var budget.Bud
     let slopes = List.filled(size + model.extra.len(), zero)
     slopes[..size].copy(model.main)
     slopes[size..].copy(model.extra)
-    const limit: f32 = pick(plan.clip > zero, plan.clip, 0.5)
-    early !pair.bounded(bound(&var slopes, limit)) => false
+    early !pair.bounded(bound(&var slopes, pick(plan.clip > zero, plan.clip, 0.5))) => false
     for index in 0..size {
         const next = model.weights[index] - plan.rate * slopes[index]
         early !pair.bounded(next) => false
@@ -178,8 +232,6 @@ fn clip(model: Model, trial: Trial, report: &var Report, ledger: &var budget.Bud
 fn learn(model: Model, trial: Trial, report: &var Report, ledger: &var budget.Budget) -> Option<bool> {
     const plan = trial.plan
     early !plan.active => Option.some(clip(model, trial, report, ledger))
-    const rules = hammer.policy(trial.shape.tube)
-    const scores = report.scores
     const width = trial.shape.columns
     let errors = List.filled(model.extra.len(), zero)
     for index in 0..trial.outputs.len() {
@@ -187,32 +239,27 @@ fn learn(model: Model, trial: Trial, report: &var Report, ledger: &var budget.Bu
         const error = (trial.outputs[index] - trial.targets[index]).abs()
         errors[column] = pick(error > errors[column], error, errors[column])
     }
-    const start: f32 = pick(scores.initial > zero, scores.initial, 1.0)
-    const factor: f32 = pick(trial.step >= plan.steps / 2, scores.loss / start, 1.0)
+    const factor: f32 = pick(trial.step >= plan.steps / 2, report.scores.loss / pick(report.scores.initial > zero, report.scores.initial, 1.0), 1.0)
     for column in 0..width {
         errors[column] = errors[column] * factor
     }
     for index in width..errors.len() {
         errors[index] = errors[index % width]
     }
-    const result = hammer.step(rules, hammer.State { entries: model.entries, sites: model.sites, errors: &errors, loss: scores.loss }, ledger)?
+    const result = hammer.step(hammer.policy(trial.shape.tube), hammer.State { entries: model.entries, sites: model.sites, errors: &errors, loss: report.scores.loss }, ledger)?
     report.scores.level = result.level
-    report.scores.ratio = pick(result.ratio > scores.ratio, result.ratio, scores.ratio)
-    const active = result.counts.active
-    const high = report.limits.high
-    report.limits.high = pick(active > high, active, high)
-    report.limits.active = active
+    report.scores.ratio = pick(result.ratio > report.scores.ratio, result.ratio, report.scores.ratio)
+    report.limits.high = pick(result.counts.active > report.limits.high, result.counts.active, report.limits.high)
+    report.limits.active = result.counts.active
     report.status.shifts = result.counts.shifts
     report.status.faults += result.counts.faults
     early !update(model.carry, model.weights, model.main, plan.rate) => Option.none
     for index in 0..model.extra.len() {
         const scale = model.sites[index].scale
-        const gain: f32 = pick(scale > 1.0, pair.hammer(scale) * 3.0, 1.0)
-        const rate = plan.rate * gain
-        const slot = model.main.len() + index
-        const next = model.carry[slot].accumulate(zero - rate * model.extra[index])
+        const rate = plan.rate * pick(scale > 1.0, pair.hammer(scale) * 3.0, 1.0)
+        const next = model.carry[model.main.len() + index].accumulate(zero - rate * model.extra[index])
         early !pair.bounded(next.high) || !pair.bounded(next.collapse()) => Option.none
-        model.carry[slot] = next
+        model.carry[model.main.len() + index] = next
         let entry = model.entries[index]
         entry.weight = next.collapse()
         model.entries[index] = entry
@@ -224,10 +271,8 @@ pub fn run(shape: layer.Shape, plan: Plan, limit: usize, ledger: &var budget.Bud
     const local = shape
     early !local.valid() || plan.steps < 8 => Option.none
     early local.rows < 2 || local.columns < 2 => Option.none
-    early plan.rate <= zero || !pair.bounded(plan.rate) => Option.none
-    early !pair.bounded(plan.clip) => Option.none
-    early limit / 12 / local.rows / local.columns < local.depth => Option.none
-    early ledger.remaining() / local.rows / local.columns / local.columns < local.depth => Option.none
+    early plan.rate <= zero || !pair.bounded(plan.rate) || !pair.bounded(plan.clip) => Option.none
+    early limit / 12 / local.rows / local.columns < local.depth || ledger.remaining() / local.rows / local.columns / local.columns < local.depth => Option.none
     const total = local.rows * local.columns
     const stride = local.stride()
     const size = stride * local.depth
@@ -238,8 +283,7 @@ pub fn run(shape: layer.Shape, plan: Plan, limit: usize, ledger: &var budget.Bud
     let targets = List.filled(total, zero)
     sample(local, &var inputs, &var targets)
     let weights = List.filled(size, zero)
-    const delta: f32 = 0.15
-    const deltas = List.filled(total, delta)
+    const deltas = List.filled(total, zero + 0.15)
     const seed = pocket.Entry { left: 0, right: 0, extra: 0, depth: 1, grade: 0, weight: 0.20 }
     let tree = Pool.new<pocket.Entry>()
     let marks = Pool.new<hammer.Site>()
@@ -250,20 +294,15 @@ pub fn run(shape: layer.Shape, plan: Plan, limit: usize, ledger: &var budget.Bud
         early slot.index() != index => Option.none
     }
     for index in 0..count {
-        const column = index % local.columns
-        const entry = pocket.Entry { left: column, right: (column + 1) % local.columns, extra: column, ..seed }
+        const entry = pocket.Entry { left: index % local.columns, right: (index + 1) % local.columns, extra: index % local.columns, ..seed }
         const node: Id<pocket.Entry> = tree <- entry
         const site: Id<hammer.Site> = marks <- hammer.site(1.0)
         const slot: Id<pair.Carry> = bank <- pair.lift(entry.weight)
-        early node.index() != index || site.index() != index => Option.none
-        early slot.index() != size + index => Option.none
+        early node.index() != index || site.index() != index || slot.index() != size + index => Option.none
     }
-    const span = tree.all()
-    const range = marks.all()
-    const whole = bank.all()
-    let entries = &var tree[span]
-    let sites = &var marks[range]
-    let carry = &var bank[whole]
+    let entries = &var tree[tree.all()]
+    let sites = &var marks[marks.all()]
+    let carry = &var bank[bank.all()]
     let outputs = List.filled(total, zero)
     let seeds = List.filled(total, zero)
     let down = List.filled(total, zero)
@@ -271,11 +310,7 @@ pub fn run(shape: layer.Shape, plan: Plan, limit: usize, ledger: &var budget.Bud
     let main = List.filled(size, zero)
     let extra = List.filled(count, zero)
     let arena = tape.create(limit)
-    let result = Report {
-        scores: Scores { initial: zero, loss: zero, peak: zero, base: zero, level: zero, ratio: 1.0 },
-        limits: Limits { peak: 0, high: 0, active: 0, early: 0, cost: 0 },
-        status: Check { shifts: 0, faults: 0, clean: true },
-    }
+    let result = Report { scores: Scores { initial: zero, loss: zero, peak: zero, base: zero, level: zero, ratio: 1.0 }, limits: Limits { peak: 0, high: 0, active: 0, early: 0, cost: 0 }, status: Check { shifts: 0, faults: 0, clean: true } }
     let report = &var result
     for step in 0..plan.steps {
         const before = ledger.used
@@ -284,12 +319,9 @@ pub fn run(shape: layer.Shape, plan: Plan, limit: usize, ledger: &var budget.Bud
         early !measure(&outputs, &targets, &var seeds, &var report.scores) => Option.none
         report.scores.initial = pick(step == 0, report.scores.loss, report.scores.initial)
         early !local.backward(layer.Model { weights: &weights, deltas: &deltas, entries }, &arena, layer.Reverse { seeds: &seeds, inputs: &var down, main: &var main, steps: &var steps, extra: &var extra }) => Option.none
-        const done = learn(Model { weights: &var weights, entries, main: &main, extra: &extra, carry, sites }, Trial { plan, shape: local, step, outputs: &outputs, targets: &targets }, report, ledger)?
-        early !done => Option.none
-        const cost = ledger.used - before
-        report.limits.cost = cost
-        const busy = prior > 0 || report.limits.active > 0
-        report.limits.early = pick(busy && cost > report.limits.early, cost, report.limits.early)
+        early !learn(Model { weights: &var weights, entries, main: &main, extra: &extra, carry, sites }, Trial { plan, shape: local, step, outputs: &outputs, targets: &targets }, report, ledger)? => Option.none
+        report.limits.cost = ledger.used - before
+        report.limits.early = pick((prior > 0 || report.limits.active > 0) && report.limits.cost > report.limits.early, report.limits.cost, report.limits.early)
         arena.reset()
         const status = arena.status()
         early status.used != 0 || status.peak > limit => Option.none
