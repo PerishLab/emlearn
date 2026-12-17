@@ -81,7 +81,7 @@ pub fn size(shape: layer.Shape) -> Option<usize> {
 
 fn entry(item: pocket.Entry, columns: usize) -> bool {
     early item.left >= columns || item.right >= columns || item.extra >= columns => false
-    early item.grade > 2 || item.depth < 1 || item.depth > 3 => false
+    early item.grade > 4 || item.depth < 1 || item.depth > 3 => false
     pair.bounded(item.weight)
 }
 

@@ -65,9 +65,15 @@ fn leaf(left: f32, right: f32, tube: f32) -> f32 {
     pair.hammer(total)
 }
 
+fn fuse(values: [f32; 3], tube: f32) -> f32 {
+    leaf(leaf(values[0], values[1], tube), leaf(values[2], values[0], tube), tube)
+}
+
 fn evaluate(item: pocket.Entry, row: &[f32], tube: f32) -> f32 {
     const one: f32 = 1.0
     early item.weight == zero => zero
+    early item.grade == 3 => item.weight * fuse([row[item.left], row[item.right], row[item.extra]], tube)
+    early item.grade == 4 => item.weight * fuse([row[item.left], row[item.right], row[item.left]], tube)
     early item.depth == 1 && item.grade == 0 => item.weight * leaf(row[item.left], row[item.right], tube)
     pocket.step(item, row, one, tube).value
 }

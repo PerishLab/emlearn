@@ -5,7 +5,7 @@ import device.{engine, infer}
 import file
 import kernel.budget
 import mode
-import stack.{layer, loss, train}
+import stack.{grade, layer, loss, train}
 import tensor.pair
 
 const zero: f32 = 0.0
@@ -100,6 +100,7 @@ fn build(host: &engine.Engine, paths: corpus.Paths, full: bool) -> Option<bool> 
     const batch = infer.Label { inputs: &data.inputs, deltas: &data.deltas, targets: &data.targets, labels: &data.labels, mix: factor(shape.columns) }
     const result = infer.classify(&session, batch, infer.Store { weights: &var weights, entries: &var entries[entries.all()], sites: &var sites[sites.all()] }, &var ledger)?
     early !result.status.clean || result.limits.active != 0 => Option.none
+    const mined = grade.mine(&var entries[entries.all()], &sites[sites.all()], 2, &var ledger)?
     let records = mode.table(count)
     early !format.capture(shape, &entries[entries.all()], &sites[sites.all()], &var records[records.all()]) => Option.none
     const model = format.Model { shape, weights: &weights, deltas: &data.deltas[..total], entries: &entries[entries.all()], records: &records[records.all()] }
@@ -110,7 +111,7 @@ fn build(host: &engine.Engine, paths: corpus.Paths, full: bool) -> Option<bool> 
     early !mode.label(" samples=", samples) || !mode.label(" epochs=", cycle) => Option.none
     early !mode.label(" weights=", size + count) || !mode.label(" bytes=", seal.bytes) => Option.none
     early !mode.label(" high=", result.limits.high) || !mode.label(" active=", result.limits.active) => Option.none
-    early !mode.label(" chat=", result.status.shifts) => Option.none
+    early !mode.label(" chat=", result.status.shifts) || !mode.label(" crystal=", mined.total) => Option.none
     Option.some(mode.badge(" seal=", seal.word) && mode.put(" drift=0\n"))
 }
 

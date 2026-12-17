@@ -1,0 +1,316 @@
+import device.{engine, infer, runner, space}
+import kernel.budget
+import stack.{grade, hammer, layer, loss, tape, train}
+import tensor.{pair, pocket}
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+const empty: [usize; 1] = [0]
+
+pub view Split {
+    pub inputs: &[f32]
+    pub deltas: &[f32]
+    pub targets: &[f32]
+    pub labels: &[usize]
+}
+
+pub view Suite {
+    pub train: Split
+    pub test: Split
+    pub blind: Split
+}
+
+pub struct Plan {
+    pub steps: usize
+    pub rate: f32
+    pub clip: f32
+    pub limit: usize
+    pub mix: loss.Factor
+}
+
+Plan : Copy {}
+
+pub struct Score {
+    pub before: f32
+    pub after: f32
+}
+
+Score : Copy {}
+
+pub struct Report {
+    pub patched: usize
+    pub total: usize
+    pub drift: usize
+    pub solid: [grade.Summary; 2]
+    pub sparse: [Score; 2]
+    pub dense: [Score; 2]
+}
+
+Report : Copy {}
+
+pub view Task {
+    pub host: &engine.Engine
+    pub shape: layer.Shape
+    pub plan: Plan
+}
+
+pub view Store {
+    pub weights: &[f32]
+    pub entries: &var [pocket.Entry]
+    pub sites: &var [hammer.Site]
+}
+
+pub view Probe {
+    pub host: &engine.Engine
+    pub shape: layer.Shape
+    pub weights: &[f32]
+    pub entries: &[pocket.Entry]
+}
+
+fn peak(values: &[f32]) -> usize {
+    let best: usize = 0
+    let top = values[0]
+    for slot in 1..values.len() {
+        const value = values[slot]
+        best = pick(value > top, slot, best)
+        top = pick(value > top, value, top)
+    }
+    best
+}
+
+pub fn score(probe: Probe, split: Split, ledger: &var budget.Budget) -> Option<f32> {
+    const shape = probe.shape
+    const total = shape.rows * shape.columns
+    const batches = split.labels.len() / shape.rows
+    early batches == 0 || split.inputs.len() < batches * total || split.deltas.len() < batches * total => Option.none
+    const head = loss.head(shape.rows, shape.columns)
+    let outputs = List.filled(total, zero)
+    let hits: usize = 0
+    for batch in 0..batches {
+        const start = batch * total
+        early !infer.forward(probe.host, shape, layer.Pass { inputs: &split.inputs[start..(start + total)], weights: probe.weights, deltas: &split.deltas[start..(start + total)], entries: probe.entries, outputs: &var outputs }, ledger) => Option.none
+        for row in 0..shape.rows {
+            const offset = row * shape.columns + head.offset
+            hits += pick(peak(&outputs[offset..(offset + head.count)]) == split.labels[batch * shape.rows + row], 1, 0)
+        }
+    }
+    Option.some((zero + 100.0) * hits.as<f32>() / (batches * shape.rows).as<f32>())
+}
+
+view Buffer {
+    cache: &var space.Cache
+    outputs: &var [f32]
+    seeds: &var [f32]
+    slopes: &var [f32]
+    arena: &var tape.Arena
+}
+
+view Work {
+    host: &engine.Engine
+    shape: layer.Shape
+    plan: Plan
+    ledger: &var budget.Budget
+}
+
+Work : Self {
+    fn lane(self: &Self, inputs: &[f32], sites: &[hammer.Site]) -> usize {
+        const shape = self.shape
+        const columns = shape.columns
+        const rows = inputs.len() / columns
+        const head = loss.head(shape.rows, columns)
+        let best = head.offset + head.count
+        let peak = zero - 1.0
+        for column in best..columns {
+            early sites[column].scale > 1.5 => continue
+            let sum = pair.lift(zero)
+            for row in 0..rows {
+                sum = sum.add(pair.lift(inputs[row * columns + column].abs()))
+            }
+            const mean = sum.collapse() / rows.as<f32>()
+            early mean <= peak => continue
+            peak = mean
+            best = column
+        }
+        best
+    }
+    fn rewind(self: &var Self, store: &Store, deltas: &[f32], buffer: &var Buffer) -> bool {
+        const shape = self.shape
+        const total = shape.rows * shape.columns
+        const size = shape.depth * shape.stride()
+        early !self.ledger.charge(shape.depth * (total * 2 + shape.columns * shape.columns)) => false
+        let down = List.filled(total, zero)
+        let steps = List.filled(total, zero)
+        const machine = runner.Runner { host: self.host, shape }
+        const fine = machine.apply(runner.Trace { arena: buffer.arena, weights: store.weights, deltas, entries: store.entries }, layer.Reverse { seeds: buffer.seeds, inputs: &var down, main: &var buffer.slopes[..size], steps: &var steps, extra: &var buffer.slopes[size..] }, buffer.cache)
+        buffer.arena.reset()
+        switch fine {
+            Option.some(value) => value
+            Option.none => false
+        }
+    }
+    fn step(self: &var Self, store: &Store, part: Split, buffer: &var Buffer) -> bool {
+        const shape = self.shape
+        early !buffer.cache.process(layer.Pass { inputs: part.inputs, weights: store.weights, deltas: part.deltas, entries: store.entries, outputs: buffer.outputs }, space.Scope { host: self.host, shape }, space.Record { arena: buffer.arena, ledger: self.ledger }) => false
+        switch loss.semantic(loss.head(shape.rows, shape.columns), self.plan.mix, loss.Target { outputs: buffer.outputs, targets: part.targets, labels: part.labels, seeds: buffer.seeds }) {
+            Option.none => false
+            Option.some(value) => pair.bounded(value.total) && self.rewind(store, part.deltas, buffer)
+        }
+    }
+    fn calm(self: &var Self, store: &Store, guide: Split, buffer: &var Buffer) -> bool {
+        const shape = self.shape
+        early !buffer.cache.process(layer.Pass { inputs: guide.inputs, weights: store.weights, deltas: guide.deltas, entries: store.entries, outputs: buffer.outputs }, space.Scope { host: self.host, shape }, space.Record { arena: buffer.arena, ledger: self.ledger }) => false
+        const head = loss.head(shape.rows, shape.columns)
+        for index in 0..buffer.seeds.len() {
+            buffer.seeds[index] = zero
+        }
+        const factor: f32 = (zero + 1.5) / (shape.rows * head.count).as<f32>()
+        for row in 0..shape.rows {
+            for slot in 0..head.count {
+                const index = row * shape.columns + head.offset + slot
+                const gap = buffer.outputs[index] - guide.targets[index]
+                early !pair.bounded(gap) => false
+                buffer.seeds[index] = factor * gap
+            }
+        }
+        self.rewind(store, guide.deltas, buffer)
+    }
+    fn adapt(self: &var Self, store: &var Store, suite: Suite, cache: &var space.Cache) -> Option<usize> {
+        const shape = self.shape
+        const total = shape.rows * shape.columns
+        const size = shape.depth * shape.stride()
+        const count = shape.depth * shape.columns
+        const batches = suite.train.labels.len() / shape.rows
+        early batches == 0 || !cache.start(self.host, total) => Option.none
+        let arena = tape.create(self.plan.limit)
+        let outputs = List.filled(total, zero)
+        let seeds = List.filled(total, zero)
+        let slopes = List.filled(size + count, zero)
+        let extra = List.filled(size + count, zero)
+        let scores = List.filled(count, zero)
+        let mask = List.filled(count, blank)
+        const scan = pick(batches < 4, batches, 4)
+        for batch in 0..scan {
+            let buffer = Buffer { cache, outputs: &var outputs, seeds: &var seeds, slopes: &var slopes, arena: &var arena }
+            const part = Split { inputs: &suite.train.inputs[(batch * total)..((batch + 1) * total)], deltas: &suite.train.deltas[(batch * total)..((batch + 1) * total)], targets: &suite.train.targets[(batch * total)..((batch + 1) * total)], labels: &suite.train.labels[(batch * shape.rows)..((batch + 1) * shape.rows)] }
+            early !self.step(store, part, &var buffer) => Option.none
+            for index in 0..count {
+                scores[index] = scores[index] + slopes[size + index].abs()
+            }
+        }
+        let quiet = List.filled(total, zero)
+        const head = loss.head(shape.rows, shape.columns)
+        for index in 0..total {
+            const value = suite.train.inputs[index]
+            const column = index % shape.columns
+            const edge: f32 = pick(column >= head.offset && column < head.offset + head.count, zero + 0.8, zero + 4.0)
+            quiet[index] = pick(value.abs() > edge, zero, value)
+        }
+        let base = List.filled(total, zero)
+        early !infer.forward(self.host, shape, layer.Pass { inputs: &quiet, weights: store.weights, deltas: &suite.train.deltas[..total], entries: store.entries, outputs: &var base }, self.ledger) => Option.none
+        let prior = Pool.new<pocket.Entry>()
+        let pool = Pool.new<pair.Carry>()
+        for index in 0..count {
+            const kept: Id<pocket.Entry> = prior <- store.entries[index]
+            const item: Id<pair.Carry> = pool <- pair.lift(zero)
+            early kept.index() != index || item.index() != index => Option.none
+            const locked = store.entries[index].grade >= grade.fork || store.sites[index].turns > 0
+            const column = index % shape.columns
+            const focus = column >= head.offset && column < head.offset + head.count
+            const rank = (index / shape.columns + 1).as<f32>() * (zero + 10.0)
+            scores[index] = pick(locked, zero, pick(focus, scores[index] + zero + 100.0 + rank, scores[index]))
+        }
+        const cap = count / 20
+        early grade.rank(&scores, count, cap, &var mask) == 0 => Option.none
+        const first = self.lane(&suite.train.inputs[..(scan * total)], store.sites)
+        let chosen: usize = 0
+        for index in 0..count {
+            const active = mask[index] != 0 && scores[index] > zero
+            mask[index] = pick(active, 1, 0)
+            early !active => continue
+            const entry = store.entries[index]
+            store.entries[index] = pocket.Entry { depth: 3, grade: 1, extra: pick((index / shape.columns) % 4 == 3, entry.left, first), weight: zero, ..entry }
+            store.sites[index] = hammer.Site { frozen: false, ..store.sites[index] }
+            chosen += 1
+        }
+        early chosen == 0 || chosen * 20 > count => Option.none
+        let carry = &var pool[pool.all()]
+        let scales = List.filled(count, zero)
+        const one: f32 = zero + 1.0
+        for turn in 0..self.plan.steps {
+            const batch = turn % batches
+            let main = Buffer { cache, outputs: &var outputs, seeds: &var seeds, slopes: &var slopes, arena: &var arena }
+            const part = Split { inputs: &suite.train.inputs[(batch * total)..((batch + 1) * total)], deltas: &suite.train.deltas[(batch * total)..((batch + 1) * total)], targets: &suite.train.targets[(batch * total)..((batch + 1) * total)], labels: &suite.train.labels[(batch * shape.rows)..((batch + 1) * shape.rows)] }
+            early !self.step(store, part, &var main) => Option.none
+            let rest = Buffer { cache, outputs: &var outputs, seeds: &var seeds, slopes: &var extra, arena: &var arena }
+            early !self.calm(store, Split { inputs: &quiet, deltas: &suite.train.deltas[..total], targets: &base, labels: &empty[..0] }, &var rest) => Option.none
+            const pace = loss.Rate { step: self.plan.rate * (one - (zero + 0.75) * turn.as<f32>() / self.plan.steps.as<f32>()), limit: self.plan.clip, ..loss.rate(self.plan.rate, turn) }
+            for index in 0..count {
+                early mask[index] == 0 => continue
+                let cell = loss.Cell { carry: carry[index], scale: scales[index], delta: slopes[size + index] + extra[size + index], gain: one }
+                early !loss.step(pace, &var cell) => Option.none
+                carry[index] = cell.carry
+                scales[index] = cell.scale
+                store.entries[index] = pocket.Entry { weight: cell.carry.collapse(), ..store.entries[index] }
+            }
+        }
+        const held = &prior[prior.all()]
+        for index in 0..count {
+            early mask[index] == 0 && !grade.same(store.entries, held, index) => Option.none
+            early mask[index] == 0 => continue
+            store.entries[index] = pocket.Entry { grade: 0, ..store.entries[index] }
+            store.sites[index] = hammer.Site { frozen: true, turns: store.sites[index].turns + 1, ..store.sites[index] }
+        }
+        const mined = grade.mine(store.entries, store.sites, 2, self.ledger)?
+        early !pair.bounded(mined.ratio) => Option.none
+        Option.some(grade.scope(store.entries, held, &mask))
+    }
+}
+
+fn launch(task: Task, store: &var Store, suite: Suite, ledger: &var budget.Budget) -> Option<usize> {
+    const scope = space.Scope { host: task.host, shape: task.shape }
+    early !scope.valid() => Option.none
+    let local = runner.Runner { host: task.host, shape: task.shape }
+    let work = Work { host: task.host, shape: task.shape, plan: task.plan, ledger }
+    early !scope.host.accelerated() => work.adapt(store, suite, &var local)
+    let item = scope.create(true, work.ledger)?
+    const chosen = work.adapt(store, suite, &var item)
+    early !scope.close(item, false) => Option.none
+    chosen
+}
+
+pub fn run(task: Task, suite: Suite, store: Store, ledger: &var budget.Budget) -> Option<Report> {
+    const shape = task.shape
+    const size = shape.depth * shape.stride()
+    const count = shape.depth * shape.columns
+    early store.weights.len() < size || store.entries.len() < count || store.sites.len() < count => Option.none
+    let saved = List.filled(size, zero)
+    let clone = List.filled(size, zero)
+    for index in 0..size {
+        saved[index] = store.weights[index]
+        clone[index] = store.weights[index]
+    }
+    let copy = Pool.new<pocket.Entry>()
+    let marks = Pool.new<hammer.Site>()
+    for index in 0..count {
+        const left: Id<pocket.Entry> = copy <- store.entries[index]
+        const right: Id<hammer.Site> = marks <- store.sites[index]
+        early left.index() != index || right.index() != index => Option.none
+    }
+    const prior = score(Probe { host: task.host, shape, weights: &saved, entries: store.entries }, suite.test, ledger)?
+    const clean = score(Probe { host: task.host, shape, weights: &saved, entries: store.entries }, suite.blind, ledger)?
+    const initial = grade.tally(store.entries)
+    let state = store
+    const chosen = launch(Task { host: task.host, shape, plan: task.plan }, &var state, suite, ledger)?
+    const solid = grade.tally(state.entries)
+    early chosen * 20 > count || grade.delta(&copy[copy.all()], state.entries) != chosen => Option.none
+    for index in 0..size {
+        early saved[index].bits<u32>() != state.weights[index].bits<u32>() => Option.none
+    }
+    const next = score(Probe { host: task.host, shape, weights: &state.weights[..size], entries: state.entries }, suite.test, ledger)?
+    const kept = score(Probe { host: task.host, shape, weights: &state.weights[..size], entries: state.entries }, suite.blind, ledger)?
+    const session = infer.Session { host: task.host, shape, plan: train.Plan { steps: task.plan.steps, rate: task.plan.rate, clip: task.plan.clip, active: false }, limit: task.plan.limit }
+    early !pair.bounded(infer.classify(&session, infer.Label { inputs: suite.train.inputs, deltas: suite.train.deltas, targets: suite.train.targets, labels: suite.train.labels, mix: task.plan.mix }, infer.Store { weights: &var clone, entries: &var copy[copy.all()], sites: &var marks[marks.all()] }, ledger)?.scores.loss) => Option.none
+    const heavy = score(Probe { host: task.host, shape, weights: &clone, entries: &copy[copy.all()] }, suite.test, ledger)?
+    const lost = score(Probe { host: task.host, shape, weights: &clone, entries: &copy[copy.all()] }, suite.blind, ledger)?
+    Option.some(Report { patched: chosen, total: count, drift: 0, solid: [initial, solid], sparse: [Score { before: prior, after: next }, Score { before: clean, after: kept }], dense: [Score { before: prior, after: heavy }, Score { before: clean, after: lost }] })
+}
