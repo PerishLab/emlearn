@@ -5,6 +5,7 @@ import stack.{layer, train}
 import tensor.{matrix, pair}
 
 const zero: f32 = 0.0
+const empty: [usize; 1] = [0]
 
 pub view Pass {
     pub shape: layer.Shape
@@ -16,6 +17,13 @@ pub view Pass {
 pub view Batch {
     pub inputs: &[f32]
     pub targets: &[f32]
+}
+
+pub view Label {
+    pub inputs: &[f32]
+    pub targets: &[f32]
+    pub labels: &[usize]
+    pub mix: [f32; 3]
 }
 
 pub view State {
@@ -225,51 +233,78 @@ fn unwind(trace: Trace, store: &[f32]) -> bool {
     add(trace.seeds, &branch, one)
 }
 
-fn check(run: Run, batch: Batch) -> Option<f32> {
-    const size = run.shape.rows * run.shape.columns
-    let ledger = budget.create(batch.inputs.len() / size * run.shape.depth * (size * 8 + run.shape.rows * run.shape.rows * 4 + 256))
-    let sum = pair.lift(zero)
-    for slot in 0..(batch.inputs.len() / size) {
-        early !forward(Pass { shape: run.shape, inputs: &batch.inputs[(slot * size)..((slot + 1) * size)], weights: run.weights, outputs: run.outputs }, run.host, &var ledger) => Option.none
-        for index in 0..size {
-            sum = sum.add(pair.product(run.outputs[index] - batch.targets[slot * size + index], run.outputs[index] - batch.targets[slot * size + index]))
+Label : Self {
+    fn check(self: &Self, run: Run) -> Option<f32> {
+        const size = run.shape.rows * run.shape.columns
+        const batches = self.inputs.len() / size
+        const tagged = self.labels.len() > 0
+        let ledger = budget.create(batches * run.shape.depth * (size * 8 + run.shape.rows * run.shape.rows * 4 + 256))
+        let seeds = List.filled(size, zero)
+        let total = zero
+        for slot in 0..batches {
+            const start = slot * size
+            early !forward(Pass { shape: run.shape, inputs: &self.inputs[start..(start + size)], weights: run.weights, outputs: run.outputs }, run.host, &var ledger) => Option.none
+            const mark = pick(tagged, slot * run.shape.rows, 0)
+            total = total + linear.grade(run.shape, self.mix, train.Grade { outputs: run.outputs, targets: &self.targets[start..(start + size)], labels: &self.labels[mark..pick(tagged, mark + run.shape.rows, 0)], seeds: &var seeds })?
         }
+        Option.some(total / batches.as<f32>())
     }
-    const mean = sum.collapse() / batch.inputs.len().as<f32>()
-    early !pair.bounded(mean) => Option.none
-    Option.some(mean)
+    fn learn(self: &Self, state: State, host: &engine.Engine) -> Option<[f32; 2]> {
+        const one: f32 = 1.0
+        const shape = state.shape
+        const size = shape.rows * shape.columns
+        const total = count(shape.depth, shape.columns)
+        const width = stride(shape.columns)
+        const span = layout(shape.rows, shape.columns)[9]
+        early !shape.valid() || state.plan.steps == 0 || !pair.bounded(state.plan.rate) => Option.none
+        early state.plan.rate <= zero || !pair.bounded(state.plan.clip) || self.inputs.len() < size => Option.none
+        early self.inputs.len() % size != 0 || self.targets.len() != self.inputs.len() => Option.none
+        const batches = self.inputs.len() / size
+        const tagged = self.labels.len() > 0
+        early tagged && (self.labels.len() != batches * shape.rows || shape.columns < 14) => Option.none
+        early !linear.bounded(self.inputs, self.inputs.len()) || !linear.bounded(self.targets, self.targets.len()) || !linear.bounded(state.weights, total) => Option.none
+        let outputs = List.filled(size, zero)
+        const before = self.check(Run { host, shape, weights: state.weights, outputs: &var outputs, ledger: state.ledger })?
+        let store = List.filled(shape.depth * span, zero)
+        let seeds = List.filled(size, zero)
+        let slopes = List.filled(total, zero)
+        let scales = List.filled(pick(tagged, total, 1), zero)
+        let pool = Pool.new<pair.Carry>()
+        for index in 0..pick(tagged, total, 0) {
+            const slot: Id<pair.Carry> = pool <- pair.lift(state.weights[index])
+            early slot.index() != index => Option.none
+        }
+        let carry = &var pool[pool.all()]
+        for step in 0..state.plan.steps {
+            const batch = step % batches
+            const start = batch * size
+            outputs[..size].copy(&self.inputs[start..(start + size)])
+            for level in 0..shape.depth {
+                early !advance(Run { host, shape, weights: &state.weights[(level * width)..((level + 1) * width)], outputs: &var outputs, ledger: state.ledger }, &var store[(level * span)..((level + 1) * span)]) => Option.none
+            }
+            const mark = pick(tagged, batch * shape.rows, 0)
+            const current = linear.grade(shape, self.mix, train.Grade { outputs: &outputs, targets: &self.targets[start..(start + size)], labels: &self.labels[mark..pick(tagged, mark + shape.rows, 0)], seeds: &var seeds })?
+            early !pair.bounded(current) => Option.none
+            for offset in 0..shape.depth {
+                early !unwind(Trace { host, shape, weights: &state.weights[((shape.depth - 1 - offset) * width)..((shape.depth - offset) * width)], seeds: &var seeds, slopes: &var slopes[((shape.depth - 1 - offset) * width)..((shape.depth - offset) * width)], ledger: state.ledger }, &store[((shape.depth - 1 - offset) * span)..((shape.depth - offset) * span)]) => Option.none
+            }
+            early !linear.bounded(&slopes, total) => Option.none
+            let next = train.Step { carry, weights: &var state.weights[..total], scales: &var scales, slopes: &slopes }
+            early tagged && !next.advance(state.plan, step) => Option.none
+            early tagged => continue
+            early !pair.bounded(train.bound(&var slopes, pick(state.plan.clip > zero, state.plan.clip, one / (one + one)))) => Option.none
+            early !add(state.weights, &slopes, zero - state.plan.rate) => Option.none
+        }
+        Option.some([before, self.check(Run { host, shape, weights: state.weights, outputs: &var outputs, ledger: state.ledger })?])
+    }
 }
 
 pub fn fit(state: State, batch: Batch, host: &engine.Engine) -> Option<[f32; 2]> {
-    const one: f32 = 1.0
-    const shape = state.shape
-    const size = shape.rows * shape.columns
-    const total = count(shape.depth, shape.columns)
-    const width = stride(shape.columns)
-    const span = layout(shape.rows, shape.columns)[9]
-    early !shape.valid() || state.plan.steps == 0 || !pair.bounded(state.plan.rate) => Option.none
-    early state.plan.rate <= zero || !pair.bounded(state.plan.clip) || batch.inputs.len() < size => Option.none
-    early batch.inputs.len() % size != 0 || batch.targets.len() != batch.inputs.len() => Option.none
-    early !linear.bounded(batch.inputs, batch.inputs.len()) || !linear.bounded(batch.targets, batch.targets.len()) || !linear.bounded(state.weights, total) => Option.none
-    let outputs = List.filled(size, zero)
-    const before = check(Run { host, shape, weights: state.weights, outputs: &var outputs, ledger: state.ledger }, batch)?
-    let store = List.filled(shape.depth * span, zero)
-    let seeds = List.filled(size, zero)
-    let slopes = List.filled(total, zero)
-    for step in 0..state.plan.steps {
-        const start = (step % (batch.inputs.len() / size)) * size
-        outputs[..size].copy(&batch.inputs[start..(start + size)])
-        for level in 0..shape.depth {
-            early !advance(Run { host, shape, weights: &state.weights[(level * width)..((level + 1) * width)], outputs: &var outputs, ledger: state.ledger }, &var store[(level * span)..((level + 1) * span)]) => Option.none
-        }
-        for index in 0..size {
-            seeds[index] = (one + one) / size.as<f32>() * (outputs[index] - batch.targets[start + index])
-        }
-        for offset in 0..shape.depth {
-            early !unwind(Trace { host, shape, weights: &state.weights[((shape.depth - 1 - offset) * width)..((shape.depth - offset) * width)], seeds: &var seeds, slopes: &var slopes[((shape.depth - 1 - offset) * width)..((shape.depth - offset) * width)], ledger: state.ledger }, &store[((shape.depth - 1 - offset) * span)..((shape.depth - offset) * span)]) => Option.none
-        }
-        early !linear.bounded(&slopes, total) || !pair.bounded(train.bound(&var slopes, pick(state.plan.clip > zero, state.plan.clip, one / (one + one)))) => Option.none
-        early !add(state.weights, &slopes, zero - state.plan.rate) => Option.none
-    }
-    Option.some([before, check(Run { host, shape, weights: state.weights, outputs: &var outputs, ledger: state.ledger }, batch)?])
+    const item = Label { inputs: batch.inputs, targets: batch.targets, labels: &empty[..0], mix: [zero + 1.0, zero + 0.5, zero + 0.25] }
+    item.learn(state, host)
+}
+
+pub fn classify(state: State, batch: Label, host: &engine.Engine) -> Option<[f32; 2]> {
+    early batch.labels.len() == 0 => Option.none
+    (&batch).learn(state, host)
 }
