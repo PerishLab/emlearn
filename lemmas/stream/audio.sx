@@ -152,3 +152,12 @@ pub fn decode(bytes: &[u8], window: Window, target: &var [Slice], ledger: &var b
     }
     Option.some(count)
 }
+
+pub fn mono(bytes: &[u8], target: &var [f64], ledger: &var budget.Budget) -> Option<usize> {
+    const header = inspect(bytes)?
+    early header.frames != target.len() || !ledger.charge(header.frames * header.channels) => Option.none
+    for index in 0..header.frames {
+        target[index] = header.mix(bytes, index).as<f64>()
+    }
+    Option.some(header.frames)
+}

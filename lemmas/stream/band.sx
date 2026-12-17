@@ -1,0 +1,132 @@
+import kernel.{budget, scalar, wave}
+import stream.audio
+
+pub const width: usize = 86
+pub const frames: usize = 2048
+const bands: usize = 14
+const stages: usize = 5
+const bins: usize = 70
+const block: usize = 64
+
+struct Span {
+    start: usize
+    size: usize
+}
+
+Span : Copy {}
+
+fn align(samples: &[f64]) -> Span {
+    let mass = 0.0
+    let first = 0.0
+    let square = 0.0
+    for index in 0..(frames / block) {
+        let power = 0.0
+        for offset in 0..block {
+            power = power + scalar.square(samples[index * block + offset])
+        }
+        const weight = scalar.root(power)
+        const time = (index.as<f64>() + 0.5) * block.as<f64>()
+        mass = mass + weight
+        first = first + time * weight
+        square = square + time * time * weight
+    }
+    early mass <= 0.0 => Span { start: 0, size: frames }
+    const center = first / mass
+    const extent = 2.2 * scalar.root(scalar.maximum(16384.0, square / mass - center * center))
+    const start = scalar.maximum(0.0, center - extent).as<i64>().as<usize>()
+    const end = wave.minimum(frames.as<f64>(), center + extent).as<i64>().as<usize>()
+    Span { start, size: end - start }
+}
+
+struct Pole {
+    real: f64
+    turn: f64
+    gain: f64
+}
+
+Pole : Copy {}
+
+fn pole(index: usize) -> Pole {
+    const angle = 0.15707963267948966 * scalar.power(scalar.log(18.0) * index.as<f64>() / (bands - 1).as<f64>())
+    const decay = scalar.power(-0.08 * angle)
+    Pole { real: decay * wave.turn(angle), turn: decay * wave.sine(angle), gain: 1.0 - decay }
+}
+
+Pole : Self {
+    fn filter(self: &Self, samples: &[f64], span: Span) -> [f64; stages] {
+        let output = [0.0; stages]
+        let real = 0.0
+        let phase = 0.0
+        let last = 0.0
+        for stage in 0..stages {
+            const start = span.start + span.size * stage / stages
+            const end = span.start + span.size * (stage + 1) / stages
+            let sum = 0.0
+            for at in start..end {
+                const input = samples[at] - 0.95 * last
+                last = samples[at]
+                const next = self.real * real - self.turn * phase + input
+                phase = self.turn * real + self.real * phase
+                real = next
+                sum = sum + real * real + phase * phase
+            }
+            output[stage] = scalar.log(0.000000000001 + self.gain * self.gain * sum / (end - start).as<f64>())
+        }
+        output
+    }
+}
+
+fn compress(value: f64) -> f32 {
+    scalar.clamp(value * 0.16, -1.6, 1.6).as<f32>()
+}
+
+fn delta(values: &[f64], target: &var [f32]) {
+    for stage in 0..(stages - 1) {
+        let change = [0.0; 3]
+        let balance = 0.0
+        for index in 0..bands {
+            const at = stage * bands + index
+            const group = index * 3 / bands
+            change[group] = change[group] + values[at + bands] - values[at]
+            const level = values[at] + values[at + bands]
+            balance = balance + pick(index < bands / 2, -level, level)
+        }
+        for group in 0..3 {
+            target[stage * 4 + group] = compress(change[group] / pick(group == 2, 4.0, 5.0))
+        }
+        target[stage * 4 + 3] = compress(balance / bands.as<f64>())
+    }
+}
+
+fn project(span: Span, samples: &[f64], target: &var [f32]) {
+    let values = [0.0; bins]
+    let sum = 0.0
+    for index in 0..bands {
+        const channel = pole(index)
+        const power = channel.filter(samples, span)
+        for stage in 0..stages {
+            values[stage * bands + index] = power[stage]
+            sum = sum + power[stage]
+        }
+    }
+    const mean = sum / bins.as<f64>()
+    for index in 0..bins {
+        target[index] = compress(values[index] - mean)
+    }
+    delta(&values, &var target[bins..])
+}
+
+pub fn decode(bytes: &[u8], target: &var [f32], ledger: &var budget.Budget) -> Option<usize> {
+    early target.len() == 0 || target.len() % width != 0 => Option.none
+    const rows = target.len() / width
+    early rows > ledger.remaining() / frames / (bands + 1) => Option.none
+    early !ledger.charge(rows * frames * (bands + 1)) => Option.none
+    let samples = List.filled(rows * frames, 0.0)
+    const count = audio.mono(bytes, &var samples, ledger)?
+    early count != rows * frames => Option.none
+    for row in 0..rows {
+        const clip = &samples[row * frames..(row + 1) * frames]
+        project(align(clip), clip, &var target[row * width..(row + 1) * width])
+    }
+    Option.some(rows)
+}
