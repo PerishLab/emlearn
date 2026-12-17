@@ -1,0 +1,211 @@
+import kernel.budget
+import stack.{loss, train}
+import tensor.{matrix, pair}
+
+const zero: f32 = 0.0
+
+pub struct Node {
+    pub position: f32
+    pub speed: f32
+}
+
+Node : Copy {}
+
+pub view Span {
+    pub left: &[f32]
+    pub right: &[f32]
+    pub seeds: &[f32]
+    pub down: &var [f32]
+    pub kernel: &var [f32]
+}
+
+pub view Wave {
+    pub rates: &[f32]
+    pub deltas: &[f32]
+    pub drive: &[f32]
+    pub position: &var [f32]
+    pub speed: &var [f32]
+}
+
+pub view Echo {
+    pub rates: &[f32]
+    pub deltas: &[f32]
+    pub position: &[f32]
+    pub speed: &[f32]
+    pub seeds: &[f32]
+}
+
+pub view Drift {
+    pub down: &var [f32]
+    pub rate: &var [f32]
+    pub steps: &var [f32]
+}
+
+pub fn stride(width: usize) -> usize {
+    width * 3 + width * width
+}
+
+pub fn count(depth: usize, width: usize) -> usize {
+    depth * (stride(width) + width)
+}
+
+pub fn bounded(values: &[f32], size: usize) -> bool {
+    early values.len() < size || size == 0 => false
+    let good = true
+    for index in 0..size {
+        good = good && pair.bounded(values[index])
+    }
+    good
+}
+
+pub fn clear(values: &var [f32], size: usize) -> bool {
+    early size > values.len() => false
+    for index in 0..size {
+        values[size - 1 - index] = zero
+    }
+    true
+}
+
+pub fn flip(source: &[f32], shape: [usize; 2], target: &var [f32]) {
+    for index in 0..(shape[0] * shape[1]) {
+        target[index % shape[1] * shape[0] + index / shape[1]] = source[index]
+    }
+}
+
+pub fn add(target: &var [f32], source: &[f32], scale: f32) -> bool {
+    for index in 0..source.len() {
+        target[index] = target[index] + scale * source[index]
+        early !pair.bounded(target[index]) => false
+    }
+    true
+}
+
+pub fn schedule(turn: usize, total: usize, base: f32) -> f32 {
+    early total <= 1 => base
+    const warm: usize = pick(total * 15 / 100 > 0, total * 15 / 100, 1)
+    early turn < warm => base * ((turn + 1).as<f32>() / warm.as<f32>() * 0.95 + 0.05)
+    const rest: usize = pick(total > warm, total - warm, 1)
+    const part = (turn - warm).as<f32>() / rest.as<f32>()
+    const wave = pair.turn(part * 3.14159265)
+    base * ((wave + 1.0) * 0.45 + 0.10)
+}
+
+pub fn back(grid: matrix.Grid, span: Span, ledger: &var budget.Budget) -> bool {
+    let turn = List.filled(grid.inner * grid.columns, zero)
+    let pack = List.filled(grid.rows * grid.inner, zero)
+    flip(span.right, [grid.inner, grid.columns], &var turn)
+    const left = matrix.Grid { batches: 1, rows: grid.rows, inner: grid.columns, columns: grid.inner }
+    early !matrix.multiply(left, matrix.Product { left: span.seeds, right: &turn, output: span.down }, ledger) => false
+    flip(span.left, [grid.rows, grid.inner], &var pack)
+    const right = matrix.Grid { batches: 1, rows: grid.inner, inner: grid.rows, columns: grid.columns }
+    matrix.multiply(right, matrix.Product { left: &pack, right: span.seeds, output: span.kernel }, ledger)
+}
+
+pub fn pulse(prior: Node, rates: [f32; 2], delta: f32, drive: f32) -> Node {
+    const damp: f32 = pick(rates[0] > zero, rates[0], zero)
+    const gap: f32 = pick(delta > zero, delta, zero)
+    const decay = pair.power(zero - damp * gap)
+    const angle = rates[1] * gap
+    const sine = pair.sine(angle)
+    const turn = pair.turn(angle)
+    Node {
+        position: decay * (prior.position * turn - prior.speed * sine) + drive,
+        speed: decay * (prior.position * sine + prior.speed * turn),
+    }
+}
+
+pub fn scan(shape: [usize; 2], wave: Wave, ledger: &var budget.Budget) -> bool {
+    const rows = shape[0]
+    const width = shape[1]
+    const size = rows * width
+    early rows == 0 || width == 0 || !ledger.charge(size) => false
+    early !bounded(wave.rates, width * 2) || !bounded(wave.deltas, size) => false
+    early !bounded(wave.drive, size) || wave.position.len() < size || wave.speed.len() < size => false
+    for channel in 0..width {
+        let state = Node { position: zero, speed: zero }
+        const rates = [wave.rates[channel * 2], wave.rates[channel * 2 + 1]]
+        for row in 0..rows {
+            const index = row * width + channel
+            state = pulse(state, rates, wave.deltas[index], wave.drive[index])
+            early !pair.bounded(state.position) || !pair.bounded(state.speed) => false
+            wave.position[index] = state.position
+            wave.speed[index] = state.speed
+        }
+    }
+    true
+}
+
+pub fn advance(width: usize, wave: Wave, ledger: &var budget.Budget) -> bool {
+    early width == 0 || !ledger.charge(width) => false
+    early !bounded(wave.rates, width * 2) || !bounded(wave.deltas, width) => false
+    early !bounded(wave.drive, width) || wave.position.len() < width || wave.speed.len() < width => false
+    for channel in 0..width {
+        const prior = Node { position: wave.position[channel], speed: wave.speed[channel] }
+        const rates = [wave.rates[channel * 2], wave.rates[channel * 2 + 1]]
+        const next = pulse(prior, rates, wave.deltas[channel], wave.drive[channel])
+        early !pair.bounded(next.position) || !pair.bounded(next.speed) => false
+        wave.position[channel] = next.position
+        wave.speed[channel] = next.speed
+    }
+    true
+}
+
+pub fn rewind(shape: [usize; 2], echo: Echo, drift: Drift) -> bool {
+    const rows = shape[0]
+    const width = shape[1]
+    const size = rows * width
+    early rows == 0 || width == 0 => false
+    early !bounded(echo.rates, width * 2) || !bounded(echo.deltas, size) => false
+    early !bounded(echo.position, size) || !bounded(echo.speed, size) => false
+    early !bounded(echo.seeds, size) || drift.down.len() < size => false
+    early !clear(drift.rate, width * 2) || !clear(drift.steps, size) => false
+    for channel in 0..width {
+        const slot = channel * 2
+        const damp: f32 = pick(echo.rates[slot] > zero, echo.rates[slot], zero)
+        const pace = echo.rates[slot + 1]
+        let high = zero
+        let side = zero
+        for offset in 0..rows {
+            const row = rows - 1 - offset
+            const index = row * width + channel
+            const gap: f32 = pick(echo.deltas[index] > zero, echo.deltas[index], zero)
+            const decay = pair.power(zero - damp * gap)
+            const angle = pace * gap
+            const sine = pair.sine(angle)
+            const turn = pair.turn(angle)
+            const pull = pair.sum(echo.seeds[index], high).collapse()
+            const push = side
+            drift.down[index] = pull
+            high = decay * (turn * pull + sine * push)
+            side = decay * (turn * push - sine * pull)
+            early gap == zero || row == 0 => continue
+            const prior = (row - 1) * width + channel
+            const first = decay * (echo.position[prior] * turn - echo.speed[prior] * sine)
+            const second = decay * (echo.position[prior] * sine + echo.speed[prior] * turn)
+            const inner = pull * first + push * second
+            const twist = push * first - pull * second
+            drift.steps[index] = zero - damp * inner + pace * twist
+            drift.rate[slot + 1] = pair.sum(drift.rate[slot + 1], gap * twist).collapse()
+            early damp == zero => continue
+            drift.rate[slot] = pair.sum(drift.rate[slot], zero - gap * inner).collapse()
+        }
+    }
+    bounded(drift.down, size) && bounded(drift.steps, size) && bounded(drift.rate, width * 2)
+}
+
+pub fn tune(turn: usize, plan: train.Plan, state: loss.State) -> bool {
+    const rate = schedule(turn, plan.steps, plan.rate)
+    const clip: f32 = pick(plan.clip > zero, plan.clip, 0.5)
+    loss.adapt(loss.Rate { step: rate, limit: clip, ..loss.rate(rate, turn) }, state)
+}
+
+pub fn choice(values: &[f32]) -> usize {
+    let best: usize = 0
+    let peak = values[0]
+    for index in 1..values.len() {
+        const value = values[index]
+        best = pick(value > peak, index, best)
+        peak = pick(value > peak, value, peak)
+    }
+    best
+}
