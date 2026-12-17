@@ -1,6 +1,6 @@
 import bench.focus
 import kernel.budget
-import stack.{chain, layer, loss, step, train}
+import stack.{chain, layer, loss, project, step, train}
 import tensor.{matrix, pair}
 
 const zero: f32 = 0.0
@@ -292,7 +292,7 @@ pub fn fit(task: chain.Task, batch: chain.Batch, weights: &var [f32], ledger: &v
             early !block(Run { shape, weights: &weights[(level * width)..((level + 1) * width)], outputs: &var outputs, ledger }, &var store[(level * span)..((level + 1) * span)]) => Option.none
         }
         early batch.head.rows > shape.rows || !step.clear(&var seeds, size) => Option.none
-        last = loss.entropy(batch.head, &batch.labels[(slot * shape.rows + shape.rows - batch.head.rows)..((slot + 1) * shape.rows)], &outputs[((shape.rows - batch.head.rows) * shape.columns)..size], &var seeds[((shape.rows - batch.head.rows) * shape.columns)..size])?
+        last = project.grade(&batch.labels[(slot * shape.rows + shape.rows - batch.head.rows)..((slot + 1) * shape.rows)], batch.head, project.Pass { inputs: &outputs[((shape.rows - batch.head.rows) * shape.columns)..size], seeds: &var seeds[((shape.rows - batch.head.rows) * shape.columns)..size], weights: &var weights[total..] }, step.schedule(turn, task.plan.steps, 0.25))?
         for offset in 0..shape.depth {
             const level = shape.depth - 1 - offset
             early !unwind(Trace { shape, weights: &weights[(level * width)..((level + 1) * width)], seeds: &var seeds, slopes: &var slopes[(level * width)..((level + 1) * width)], ledger }, &store[(level * span)..((level + 1) * span)]) => Option.none

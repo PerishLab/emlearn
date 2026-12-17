@@ -98,7 +98,19 @@ simplex run emlearn bench full.emlc train.wav train.pgm train.txt blind.wav blin
 simplex run emlearn bench full.emlc train.wav train.pgm train.txt blind.wav blind.pgm blind.txt trap.wav trap.pgm trap.txt
 simplex run emlearn write write.emlc train.wav train.pgm train.txt blind.wav blind.pgm blind.txt
 simplex run emlearn recall recall.emlc train.wav train.pgm train.txt blind.wav blind.pgm blind.txt
+simplex run emlearn read text.emlc train.utf8 val.utf8 blind.utf8 long.utf8 full
+simplex run emlearn read text.emlc blind.utf8 long.utf8
 simplex run emlearn patch full.emlc patched.emlc shift_train.wav shift_train.pgm shift_train.txt shift_test.wav shift_test.pgm shift_test.txt blind.wav blind.pgm blind.txt [shift|raw]
 ```
 
 其中 `patch` 默认采用 `shift` 模式（对 `shift_train` 与 `shift_test` 施加固定确定性传感器漂移：列 `4..13` 零均值偏移与 `C18`/`C19` 轨压冲击），传入 `raw` 则直接按原始输入评测（用于已预畸变分卷）；两种模式均**不读取** `TEST` 或 `BLIND` 标签/成绩来控制训练输入。二次结晶严格限定在 `<= 5.00%` 掩码站点内，其余 `>= 95%` 口袋 `Entry` 与 `100%` 稠密主干保持逐比特 `0 ULP` 不变，回执同时报告总 `crystal` 与本次新增 `added`。
+
+### 原始字节语言模型
+
+`read` 在整卷通过 RFC 3629 校验后按字节预测，拒绝空卷、NUL 和畸形编码。省略训练模式时采用 `full`。四种模型共用长度为 64 的训练窗口、折扣后缀统计与 256 类输出。训练集至少需要 65 字节，盲测至少需要 64 字节以检查因果性，验证和长卷至少各需 2 字节。
+
+- `full` 用 8 层 16 通道主干和按当前字节选择的 256 个 16×256 投影，共 1,048,576 个条件投影权重。投影训练在可用的 CUDA 或 Metal 上常驻权重和激活，并与 CPU 同步校验。循环层和注意力层在 CPU 训练。`micro` 采用 4 层 8 通道和较短的后缀统计。
+- 条件概率由折扣后缀分布和神经读出联合归一化，覆盖全部 256 个原始字节。四模型从每卷起点开始逐字节维护相同的历史环（`full` 3,072 字节，`micro` 128 字节）和后缀路径。历史环用 12 位索引链寻找已见后缀的后继字节，窗口边界保留它们，新分卷重新初始化。每个评测窗口重置主干、胃部和 KV 缓存，最后一段按实际长度计分。
+- Emlearn 还在窗口内使用 512 字节局部记忆，按当前字节低 4 位分组，结合局部预测和加入历史环的预测。各组用 3 和 0.5 的先验计数保守估计跨窗信息的可靠性，读到下一字节后按两个预测的相对似然累计证据，不改动模型参数。
+- BPB 是按目标字节数平均的负对数概率，以 2 为底。STATE 统计随序列保留的数值和字节载荷，包含历史环与索引、后缀路径、局部记忆与混合后验、胃部记忆或 KV 缓存，不含共享的模型参数和临时计算空间。
+- 五参形式仅加载 EMLC v1，使用 CPU 对盲测卷和长卷评分，并从字母 T 生成 48 个可打印 ASCII 字节。归档的 weights 存放主干、投影和后缀边，deltas 存放对应频数。保留的输入数据仅来自训练卷的统计量。

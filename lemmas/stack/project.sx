@@ -1,0 +1,48 @@
+import stack.loss
+import tensor.pair
+
+const zero: f32 = 0.0
+
+pub view Pass {
+    pub inputs: &[f32]
+    pub seeds: &var [f32]
+    pub weights: &var [f32]
+}
+
+pub fn grade(labels: &[usize], head: loss.Head, pass: Pass, rate: f32) -> Option<f32> {
+    early head.rows == 0 => Option.none
+    const width = pass.inputs.len() / head.rows
+    early width == head.columns => loss.entropy(head, labels, pass.inputs, pass.seeds)
+    early head.columns != 256 || pass.weights.len() < width * 256 || width == 0 => Option.none
+    let scores = List.filled(head.rows * 256, zero)
+    let errors = List.filled(head.rows * 256, zero)
+    let slopes = List.filled(width * 256, zero)
+    for row in 0..head.rows {
+        for lane in 0..width {
+            const value = pass.inputs[row * width + lane]
+            for label in 0..256 {
+                const index = row * 256 + label
+                scores[index] = scores[index] + value * pass.weights[lane * 256 + label]
+            }
+        }
+    }
+    const value = loss.entropy(head, labels, &scores, &var errors)?
+    for row in 0..head.rows {
+        for lane in 0..width {
+            const index = row * width + lane
+            let sum = zero
+            for label in 0..256 {
+                const drift = errors[row * 256 + label]
+                const at = lane * 256 + label
+                sum = sum + drift * pass.weights[at]
+                slopes[at] = slopes[at] + drift * pass.inputs[index]
+            }
+            pass.seeds[index] = sum
+        }
+    }
+    for index in 0..slopes.len() {
+        pass.weights[index] = pass.weights[index] - rate * slopes[index]
+        early !pair.bounded(pass.weights[index]) => Option.none
+    }
+    Option.some(value)
+}

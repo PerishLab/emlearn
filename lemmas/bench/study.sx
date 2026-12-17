@@ -1,0 +1,101 @@
+import bench.{arena, book, cache, recall}
+import device.{engine, letter}
+import digest.{history, model, train}
+import kernel.budget
+import stack.{chain, layer, loss}
+import tensor.pair
+
+const zero: f32 = 0.0
+const blank: usize = 0
+
+pub view Run {
+    pub host: &engine.Engine
+    pub tree: &history.Tree
+    pub data: &[u8]
+    pub shape: layer.Shape
+    pub kind: usize
+}
+
+struct Series {
+    inputs: List<f32>
+    deltas: List<f32>
+    labels: List<usize>
+    bytes: List<usize>
+}
+
+fn learn(kind: usize, task: chain.Task, batch: chain.Batch, store: chain.Store) -> Option<f32> {
+    let ledger = budget.create(100000000000)
+    early kind == 0 => train.fit(task, batch, store, &var ledger)
+    early kind == 3 => cache.fit(task, batch, store.weights, &var ledger)
+    arena.fit(kind - 1, task, batch, store.weights)
+}
+
+fn seed(kind: usize, store: chain.Store, shape: layer.Shape) -> bool {
+    early kind == 0 => model.seed(store.weights, store.entries, shape)
+    early kind == 3 => cache.seed(store.weights, shape)
+    arena.seed(kind - 1, shape, store.weights)
+}
+
+Run : Self {
+    fn series(self: &Self, steps: usize) -> Option<Series> {
+        const width = self.shape.columns
+        const count = self.shape.rows * steps
+        early self.data.len() < 65 => Option.none
+        let inputs = List.filled(count * width, zero)
+        let deltas = List.filled(count * width, zero)
+        let labels = List.filled(count, blank)
+        let bytes = List.filled(count, blank)
+        for turn in 0..steps {
+            const start = turn * 64
+            const base = ((turn * 7919) % steps) * (self.data.len() - 65) / steps
+            const stop = (start + 64) * width
+            early !book.encode(self.kind, &self.data[base..(base + 64)], &var inputs[(start * width)..stop], &var deltas[(start * width)..stop]) => Option.none
+            for row in 0..64 {
+                bytes[start + row] = self.data[base + row].as<usize>()
+                labels[start + row] = self.data[base + row + 1].as<usize>()
+            }
+        }
+        Option.some(Series { inputs, deltas, labels, bytes })
+    }
+    fn collect(self: &Self, series: &Series, store: chain.Store, ledger: &var budget.Budget) -> Option<f32> {
+        const width = self.shape.columns
+        const rows = width
+        const size = width * 64
+        const start = book.count(self.kind, self.shape) + width * 256
+        let counts = List.filled(256, blank)
+        let labels = List.filled(rows * 256, blank + 256)
+        let inputs = List.filled(rows * 256 * width, zero)
+        let outputs = List.filled(size, zero)
+        const net = book.Net { kind: self.kind, shape: self.shape, weights: &store.weights[..start], entries: store.entries, tree: self.tree }
+        for turn in 0..(series.labels.len() / 64) {
+            const base = turn * size
+            const run = recall.Batch { inputs: &series.inputs[base..(base + size)], deltas: &series.deltas[base..(base + size)], outputs: &var outputs, ledger }
+            early !net.batch(64, run) => Option.none
+            for row in 0..64 {
+                const index = turn * 64 + row
+                const byte = series.bytes[index]
+                early counts[byte] == rows => continue
+                const at = byte * rows + counts[byte]
+                counts[byte] += 1
+                labels[at] = series.labels[index]
+                inputs[(at * width)..((at + 1) * width)].copy(&outputs[(row * width)..((row + 1) * width)])
+            }
+        }
+        let batch = letter.Batch { width, rows, inputs: &inputs, labels: &labels, weights: &var store.weights[start..] }
+        batch.fit(self.host, ledger)
+    }
+    pub fn fit(self: &Self, store: chain.Store, ledger: &var budget.Budget) -> Option<f32> {
+        const width = self.shape.columns
+        const steps: usize = pick(width == 16, 256, 32)
+        early !ledger.charge(steps * 64 * width * (self.shape.depth * width * 16 + 768)) => Option.none
+        early self.shape.rows != 64 || store.weights.len() != book.size(self.kind, self.shape) => Option.none
+        early !seed(self.kind, store, self.shape) => Option.none
+        const series = self.series(steps)?
+        const head = loss.Head { rows: 64, columns: 256, offset: 0, count: 256, scale: 1.0, floor: 0.000001 }
+        const batch = chain.Batch { inputs: &series.inputs, deltas: &series.deltas, labels: &series.labels, head }
+        const task = chain.Task { shape: self.shape, plan: recall.plan(steps, 0.005, 0.5) }
+        const value = learn(self.kind, task, batch, store)?
+        early !pair.bounded(value) => Option.none
+        self.collect(&series, store, ledger)
+    }
+}

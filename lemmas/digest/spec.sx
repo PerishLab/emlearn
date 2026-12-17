@@ -1,4 +1,4 @@
-import digest.{gate, model, train}
+import digest.{echo, gate, history, model, score, train}
 import kernel.budget
 import stack.{chain, layer, loss}
 
@@ -172,7 +172,47 @@ fn labels() -> bool {
     !train.valid(shape, chain.Batch { inputs: &data, deltas: &data, labels: &tags, head })
 }
 
+fn memory() -> bool {
+    let tree = history.create(256)
+    let ledger = budget.create(10000)
+    const bytes: [u8; 65] = [97; 65]
+    early !tree.train(&bytes, 8, &var ledger) => false
+    let keys = List.filled(tree.size, zero)
+    let mass = List.filled(tree.size, zero)
+    early !tree.save(&var keys, &var mass) => false
+    let copy = history.create(tree.size)
+    early !copy.load(&keys, &mass, &var ledger) => false
+    let path: [usize; 13] = [0; 13]
+    let scores = List.filled(256, zero)
+    early !copy.predict(&var path, 97, &var scores) => false
+    let state = score.create(true, true)
+    let weights = List.filled(257 * 256, zero)
+    const inputs: [f32; 1] = [1.0]
+    early !state.predict(97, score.Head { tree: &copy, weights: &weights, inputs: &inputs, scores: &var scores }, &var ledger) => false
+    const half: f32 = 0.5
+    half < scores[97] && scores[97] < 1.0
+}
+
+fn repeat() -> bool {
+    let ring = echo.create(true)
+    let ledger = budget.create(8000000)
+    const size = ring.size()
+    let scores = List.filled(256, zero)
+    for index in 0..4096 {
+        const byte = (index % 251 + 1).as<u8>()
+        early !ring.apply(byte, &var scores, &var ledger) => false
+        const label = (index + 1) % 251 + 1
+        early index < 251 && scores[label] != zero => false
+        early index >= 251 && scores[label] <= zero => false
+        scores[label] = zero
+    }
+    let empty = budget.create(0)
+    size == ring.size() && !ring.apply(1, &var scores, &var empty)
+}
+
 pub fn main() -> i64 {
+    early !repeat() => 1
+    early !memory() => 1
     early !labels() => 1
     const left = limits() && check() && scale()
     const right = back() && flow()

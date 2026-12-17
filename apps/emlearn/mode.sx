@@ -129,7 +129,7 @@ pub fn inspect(path: &[u8]) -> i64 {
 }
 
 fn scan(path: &[u8]) -> Option<bool> {
-    let raw = List.filled(limit, blank)
+    let raw = List.filled(limit * 4, blank)
     const used = file.load(path, &var raw)?
     const shape = format.header(&raw[..used])?
     const count = shape.depth * shape.columns

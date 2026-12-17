@@ -1,5 +1,12 @@
 import fs
 
+pub fn argument(index: i64, target: &var [u8]) -> Option<usize> {
+    early Host.span(index) >= target.len().as<i64>() => Option.none
+    const length = Host.load(index, target)
+    early length <= 0 || length >= target.len().as<i64>() => Option.none
+    Option.some(length.as<usize>())
+}
+
 fn count(result: Result<usize, Fault>) -> Option<usize> {
     switch result {
         Result.ok(value) => Option.some(value)

@@ -1,0 +1,188 @@
+import bench.{arena, cache, recall}
+import digest.{history, model, score}
+import kernel.budget
+import stack.{chain, layer, step}
+import tensor.{code, pair, pocket}
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+
+pub view Net {
+    pub kind: usize
+    pub shape: layer.Shape
+    pub weights: &[f32]
+    pub entries: &[pocket.Entry]
+    pub tree: &history.Tree
+}
+
+view Output {
+    state: &var score.State
+    scores: &var [f32]
+    ledger: &var budget.Budget
+}
+
+struct State {
+    native: model.State
+    linear: chain.State
+    gate: arena.Memory
+    focus: cache.Cache
+}
+
+pub fn shape(full: bool) -> layer.Shape {
+    layer.Shape { depth: pick(full, 8, 4), rows: 64, columns: pick(full, 16, 8), floor: 0.00001, tube: 0.02, gain: 0.5 }
+}
+
+pub fn count(kind: usize, form: layer.Shape) -> usize {
+    const width = form.columns
+    early kind == 0 => form.depth * model.stride(width)
+    early kind == 3 => cache.count(form.depth, width)
+    arena.count(form.depth, width)
+}
+
+pub fn size(kind: usize, form: layer.Shape) -> usize {
+    count(kind, form) + form.columns * 257 * 256
+}
+
+pub fn encode(kind: usize, data: &[u8], inputs: &var [f32], deltas: &var [f32]) -> bool {
+    early data.len() == 0 || inputs.len() != deltas.len() => false
+    const width = inputs.len() / data.len()
+    for row in 0..data.len() {
+        const start = row * width
+        const stop = start + width
+        early !code.encode(data[row], &var inputs[start..stop], &var deltas[start..stop]) => false
+        early kind != 3 => continue
+        for lane in 0..(width / 2) {
+            const phase = row.as<f32>() / (lane + 1).as<f32>()
+            const at = start + lane * 2
+            inputs[at] = inputs[at] + pair.sine(phase) * 0.25
+            inputs[at + 1] = inputs[at + 1] + pair.turn(phase) * 0.25
+        }
+    }
+    true
+}
+
+fn check(result: Option<usize>) -> bool {
+    switch result {
+        Option.none => false
+        Option.some(value) => value == value
+    }
+}
+
+Net : Self {
+    fn create(self: &Self, rows: usize) -> State {
+        const width = self.shape.columns
+        const depth = self.shape.depth
+        State { native: model.create(pick(self.kind == 0, depth, 0), width), linear: chain.create(pick(self.kind == 1, depth, 0), width), gate: arena.create(pick(self.kind == 2, depth, 0), width), focus: cache.create(pick(self.kind == 3, depth, 0), rows, width) }
+    }
+    pub fn bytes(self: &Self, rows: usize) -> usize {
+        const state = self.create(rows)
+        const extra = score.create(self.kind == 0, self.shape.columns == 16).size()
+        (state.native.size() + state.linear.size() + state.gate.size() + state.focus.size()) * 4 + extra
+    }
+    pub fn total(self: &Self) -> usize {
+        self.tree.count() - 1 + self.weights.len() + pick(self.kind == 0, self.shape.depth * self.shape.columns, 0)
+    }
+    pub fn batch(self: &Self, rows: usize, run: recall.Batch) -> bool {
+        const form = layer.Shape { rows, ..self.shape }
+        const weights = &self.weights[..count(self.kind, form)]
+        early self.kind == 0 => check(model.forward(chain.Pass { shape: form, inputs: run.inputs, weights, deltas: run.deltas, entries: self.entries, outputs: run.outputs }, run.ledger))
+        early self.kind == 3 => cache.forward(cache.Pass { shape: form, inputs: run.inputs, weights, outputs: run.outputs }, run.ledger)
+        arena.forward(self.kind - 1, arena.Pass { shape: form, inputs: run.inputs, weights, deltas: run.deltas, outputs: run.outputs, ledger: run.ledger })
+    }
+    fn single(self: &Self, state: &var State, run: recall.Batch) -> bool {
+        const form = layer.Shape { rows: 1, ..self.shape }
+        const weights = &self.weights[..count(self.kind, form)]
+        early self.kind == 0 => model.single(chain.Pass { shape: form, inputs: run.inputs, weights, deltas: run.deltas, entries: self.entries, outputs: run.outputs }, &var state.native, run.ledger)
+        early self.kind == 3 => cache.single(cache.Pass { shape: form, inputs: run.inputs, weights, outputs: run.outputs }, &var state.focus, run.ledger)
+        const pass = arena.Pass { shape: form, inputs: run.inputs, weights, deltas: run.deltas, outputs: run.outputs, ledger: run.ledger }
+        early self.kind == 1 => arena.linear(pass, &var state.linear)
+        arena.cell(pass, &var state.gate)
+    }
+    fn drive(self: &Self, rows: usize, run: recall.Batch) -> bool {
+        const width = self.shape.columns
+        let state = self.create(rows)
+        for row in 0..rows {
+            const start = row * width
+            const stop = start + width
+            early !self.single(&var state, recall.Batch { inputs: &run.inputs[start..stop], deltas: &run.deltas[start..stop], outputs: &var run.outputs[start..stop], ledger: run.ledger }) => false
+        }
+        true
+    }
+    fn predict(self: &Self, data: &[u8], single: bool, result: Output) -> bool {
+        const width = self.shape.columns
+        const length = data.len() * width
+        let inputs = List.filled(length, zero)
+        let deltas = List.filled(length, zero)
+        let outputs = List.filled(length, zero)
+        early !encode(self.kind, data, &var inputs, &var deltas) => false
+        const run = recall.Batch { inputs: &inputs, deltas: &deltas, outputs: &var outputs, ledger: result.ledger }
+        early single && !self.drive(data.len(), run) => false
+        early !single && !self.batch(data.len(), run) => false
+        result.state.reset()
+        const weights = &self.weights[count(self.kind, self.shape)..]
+        for row in 0..data.len() {
+            const head = score.Head { tree: self.tree, weights, inputs: &outputs[(row * width)..((row + 1) * width)], scores: &var result.scores[(row * 256)..((row + 1) * 256)] }
+            early !result.state.predict(data[row], head, result.ledger) => false
+        }
+        true
+    }
+    pub fn probe(self: &Self, data: &[u8], ledger: &var budget.Budget) -> Option<[usize; 2]> {
+        early data.len() < 64 => Option.none
+        let copy = List.filled(64, blank)
+        copy[..64].copy(&data[..64])
+        for index in 32..64 {
+            copy[index] = 255 - data[index]
+        }
+        let base = List.filled(16384, zero)
+        let other = List.filled(16384, zero)
+        let first = score.create(self.kind == 0, self.shape.columns == 16)
+        let changed = score.create(self.kind == 0, self.shape.columns == 16)
+        let single = score.create(self.kind == 0, self.shape.columns == 16)
+        early !self.predict(&data[..64], false, Output { state: &var first, scores: &var base, ledger }) => Option.none
+        early !self.predict(&copy, false, Output { state: &var changed, scores: &var other, ledger }) => Option.none
+        const fault = arena.drift(&base, &other, 8192)
+        early !self.predict(&data[..64], true, Output { state: &var single, scores: &var other, ledger }) => Option.none
+        Option.some([fault, arena.drift(&base, &other, 16384)])
+    }
+    pub fn measure(self: &Self, data: &[u8], rows: usize, ledger: &var budget.Budget) -> Option<[f32; 2]> {
+        early data.len() < 2 || rows == 0 || rows > 512 => Option.none
+        const count = data.len() - 1
+        let scores = List.filled(rows * 256, zero)
+        let sum: f64 = 0.0
+        let hits: usize = 0
+        let state = score.create(self.kind == 0, self.shape.columns == 16)
+        for window in 0..((count + rows - 1) / rows) {
+            const start = window * rows
+            const span = pick(count - start < rows, count - start, rows)
+            early !self.predict(&data[start..(start + span)], self.kind == 3, Output { state: &var state, scores: &var scores, ledger }) => Option.none
+            for row in 0..span {
+                const label = data[start + row + 1].as<usize>()
+                const base = row * 256
+                const loss = pair.log(scores[base + label])
+                early !pair.bounded(loss) => Option.none
+                sum = sum - loss.as<f64>()
+                hits += pick(step.choice(&scores[base..(base + 256)]) == label, 1, 0)
+            }
+        }
+        Option.some([(sum * 1.4426950408889634 / count.as<f64>()).as<f32>(), hits.as<f32>() / count.as<f32>()])
+    }
+    pub fn sample(self: &Self, target: &var [u8], ledger: &var budget.Budget) -> bool {
+        const width = self.shape.columns
+        let state = self.create(64)
+        let bank = score.create(true, self.shape.columns == 16)
+        let inputs = List.filled(width, zero)
+        let outputs = List.filled(width, zero)
+        let deltas = List.filled(width, zero)
+        let scores = List.filled(256, zero)
+        const weights = &self.weights[count(self.kind, self.shape)..]
+        let byte: u8 = 84
+        for index in 0..target.len() {
+            early !code.encode(byte, &var inputs, &var deltas) => false
+            early !self.single(&var state, recall.Batch { inputs: &inputs, deltas: &deltas, outputs: &var outputs, ledger }) => false
+            early !bank.predict(byte, score.Head { tree: self.tree, weights, inputs: &outputs, scores: &var scores }, ledger) => false
+            byte = (32 + step.choice(&scores[32..127])).as<u8>()
+            target[index] = byte
+        }
+        true
+    }
+}

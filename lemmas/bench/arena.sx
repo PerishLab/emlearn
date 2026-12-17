@@ -1,5 +1,5 @@
 import kernel.{budget, scalar}
-import stack.{chain, layer, loss, step, train}
+import stack.{chain, layer, loss, project, step, train}
 import tensor.{matrix, pair}
 
 const zero: f32 = 0.0
@@ -295,7 +295,7 @@ pub fn fit(kind: usize, task: chain.Task, batch: chain.Batch, weights: &var [f32
             early kind != 0 && !gate(run, &var store[(level * frame)..((level + 1) * frame)]) => Option.none
         }
         early batch.head.rows > shape.rows || !step.clear(&var seeds, size) => Option.none
-        last = loss.entropy(batch.head, &batch.labels[(mark + shape.rows - batch.head.rows)..(mark + shape.rows)], &outputs[((shape.rows - batch.head.rows) * shape.columns)..size], &var seeds[((shape.rows - batch.head.rows) * shape.columns)..size])?
+        last = project.grade(&batch.labels[(mark + shape.rows - batch.head.rows)..(mark + shape.rows)], batch.head, project.Pass { inputs: &outputs[((shape.rows - batch.head.rows) * shape.columns)..size], seeds: &var seeds[((shape.rows - batch.head.rows) * shape.columns)..size], weights: &var weights[total..] }, step.schedule(turn, task.plan.steps, 0.25))?
         for offset in 0..shape.depth {
             const level = shape.depth - 1 - offset
             const trace = Trace { shape, weights: &weights[(level * span)..((level + 1) * span)], deltas: &batch.deltas[start..(start + size)], seeds: &var seeds, slopes: &var slopes[(level * span)..((level + 1) * span)], ledger: &var ledger }

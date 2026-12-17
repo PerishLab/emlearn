@@ -1,0 +1,145 @@
+import device.engine
+import gpu
+import kernel.budget
+import stack.step
+import tensor.{driver, matrix, pair}
+
+const zero: f32 = 0.0
+
+pub view Batch {
+    pub width: usize
+    pub rows: usize
+    pub inputs: &[f32]
+    pub labels: &[usize]
+    pub weights: &var [f32]
+}
+
+struct Space {
+    source: gpu.Buffer
+    reverse: gpu.Buffer
+    weights: gpu.Buffer
+    scores: gpu.Buffer
+    slopes: gpu.Buffer
+}
+
+fn open(batch: &Batch, host: &engine.Engine) -> Option<Space> {
+    let plan = engine.Batch { failed: false }
+    const source = host.acquire(batch.inputs.len(), &var plan)
+    const reverse = host.acquire(batch.inputs.len(), &var plan)
+    const weights = host.acquire(batch.weights.len(), &var plan)
+    const scores = host.acquire(batch.labels.len() * 256, &var plan)
+    switch host.acquire(batch.weights.len(), &var plan) {
+        Option.none => {
+            const lost = host.discard(source) + host.discard(reverse) + host.discard(weights) + host.discard(scores)
+            early lost > 0 => Option.none
+            Option.none
+        }
+        Option.some(slopes) => Option.some(Space { source: source?, reverse: reverse?, weights: weights?, scores: scores?, slopes })
+    }
+}
+
+fn close(space: Space, host: &engine.Engine) -> bool {
+    const a = pick(host.release(space.source), 0, 1)
+    const b = pick(host.release(space.reverse), 0, 1)
+    const c = pick(host.release(space.weights), 0, 1)
+    const d = pick(host.release(space.scores), 0, 1)
+    const e = pick(host.release(space.slopes), 0, 1)
+    a + b + c + d + e == 0
+}
+
+fn grade(labels: &[usize], scores: &var [f32]) -> bool {
+    for row in 0..labels.len() {
+        const label = labels[row]
+        const base = row * 256
+        let sum = zero
+        for slot in 0..256 {
+            const index = base + slot
+            const value = pick(label == 256, zero, pair.power(scores[index]))
+            scores[index] = value
+            sum = sum + value
+        }
+        early label == 256 => continue
+        early !pair.bounded(sum) || sum <= zero => false
+        for slot in 0..256 {
+            const index = base + slot
+            scores[index] = scores[index] / sum - pick(slot == label, 1.0, zero)
+        }
+    }
+    true
+}
+
+fn bind(a: u64, b: u64, c: u64) -> engine.Tensors {
+    engine.Tensors { slots: [a, b, c, 0, 0, 0] }
+}
+
+fn gap(local: &[f32], device: &[f32]) -> f32 {
+    let peak = zero
+    for index in 0..local.len() {
+        const delta = (local[index] - device[index]).abs()
+        early !pair.bounded(delta) => 1.0
+        peak = pick(peak < delta, delta, peak)
+    }
+    peak
+}
+
+Space : Self {
+    fn learn(self: &var Self, host: &engine.Engine, batch: Batch, reverse: &[f32]) -> bool {
+        early !host.store(&var self.source, batch.inputs) || !host.store(&var self.reverse, reverse) => false
+        early !host.store(&var self.weights, batch.weights) => false
+        const forward = matrix.Grid { batches: 256, rows: batch.rows, inner: batch.width, columns: 256 }
+        const back = matrix.Grid { batches: 256, rows: batch.width, inner: batch.rows, columns: 256 }
+        let scores = List.filled(batch.labels.len() * 256, zero)
+        for turn in 0..6 {
+            early !host.product(forward, bind(self.source.raw(), self.weights.raw(), self.scores.raw())) => false
+            early !host.fetch(&self.scores, &var scores) || !grade(batch.labels, &var scores) => false
+            early !host.store(&var self.scores, &scores) => false
+            early !host.product(back, bind(self.reverse.raw(), self.scores.raw(), self.slopes.raw())) => false
+            const rate = step.schedule(turn, 6, 0.4) / batch.rows.as<f32>()
+            const slots = engine.Tensors { slots: [self.weights.raw(), self.slopes.raw(), self.slopes.raw(), self.weights.raw(), 0, 0] }
+            early !host.blend(driver.Blend { count: batch.weights.len(), scale: zero - rate, live: false, source: 0, offset: 0, target: 0 }, slots) => false
+        }
+        host.fetch(&self.weights, batch.weights)
+    }
+}
+
+Batch : Self {
+    fn local(self: &Self, reverse: &[f32], weights: &var [f32], ledger: &var budget.Budget) -> bool {
+        const forward = matrix.Grid { batches: 256, rows: self.rows, inner: self.width, columns: 256 }
+        const back = matrix.Grid { batches: 256, rows: self.width, inner: self.rows, columns: 256 }
+        let scores = List.filled(self.labels.len() * 256, zero)
+        let slopes = List.filled(weights.len(), zero)
+        for turn in 0..6 {
+            early !matrix.multiply(forward, matrix.Product { left: self.inputs, right: weights, output: &var scores }, ledger) => false
+            early !grade(self.labels, &var scores) => false
+            early !matrix.multiply(back, matrix.Product { left: reverse, right: &scores, output: &var slopes }, ledger) => false
+            const rate = step.schedule(turn, 6, 0.4) / self.rows.as<f32>()
+            for index in 0..weights.len() {
+                weights[index] = weights[index] - rate * slopes[index]
+            }
+        }
+        step.bounded(weights, weights.len())
+    }
+    pub fn fit(self: &var Self, host: &engine.Engine, ledger: &var budget.Budget) -> Option<f32> {
+        early self.width == 0 || self.rows == 0 || self.labels.len() != 256 * self.rows => Option.none
+        early self.inputs.len() != self.labels.len() * self.width || self.weights.len() != 65536 * self.width => Option.none
+        early !ledger.charge(self.inputs.len() * 256 * 12) => Option.none
+        const area = self.rows * self.width
+        let reverse = List.filled(self.inputs.len(), zero)
+        for index in 0..256 {
+            const start = index * area
+            step.flip(&self.inputs[start..(start + area)], [self.rows, self.width], &var reverse[start..(start + area)])
+        }
+        let copy = List.filled(self.weights.len(), zero)
+        copy[..self.weights.len()].copy(self.weights)
+        early !self.local(&reverse, &var copy, ledger) => Option.none
+        early !host.accelerated() => self.restore(&copy)
+        let space = open(self, host)?
+        const ok = space.learn(host, Batch { width: self.width, rows: self.rows, inputs: self.inputs, labels: self.labels, weights: self.weights }, &reverse)
+        early !close(space, host) || !ok => Option.none
+        Option.some(gap(&copy, self.weights))
+    }
+    fn restore(self: &var Self, values: &[f32]) -> Option<f32> {
+        self.weights[..values.len()].copy(values)
+        Option.some(zero)
+    }
+}

@@ -1,0 +1,145 @@
+import kernel.budget
+import tensor.pair
+
+const zero: f32 = 0.0
+const blank: u32 = 0
+pub const limit: usize = 6000000
+pub const span: usize = 12
+
+pub struct Tree {
+    pub size: usize
+    pub keys: List<u32>
+    pub mass: List<f32>
+    start: List<u32>
+    next: List<u32>
+    index: List<u32>
+}
+
+pub fn create(count: usize) -> Tree {
+    Tree { size: 1, keys: List.filled(count, blank), mass: List.filled(count, zero), start: List.filled(count, blank), next: List.filled(count, blank), index: List.filled(count * 2, blank) }
+}
+
+Tree : Self {
+    pub fn count(self: &Self) -> usize {
+        self.size
+    }
+    fn find(self: &Self, key: u32) -> usize {
+        const count = self.index.len()
+        const mixed = key.as<usize>() * 2654435761
+        let slot = ((mixed >> 24) ^ mixed) % count
+        loop {
+            const node = self.index[slot].as<usize>()
+            early node == 0 || self.keys[node] == key => break
+            slot = (slot + 1) % count
+        }
+        slot
+    }
+    fn insert(self: &var Self, key: u32, mass: f32) -> usize {
+        const slot = self.find(key)
+        const node = self.index[slot].as<usize>()
+        early node != 0 => self.add(node, mass)
+        const parent = (key >> 8).as<usize>()
+        const at = self.size
+        early at >= self.keys.len() || parent >= at => 0
+        self.keys[at] = key
+        self.mass[at] = mass
+        self.next[at] = self.start[parent]
+        self.start[parent] = at.as<u32>()
+        self.index[slot] = at.as<u32>()
+        self.size += 1
+        at
+    }
+    fn add(self: &var Self, node: usize, mass: f32) -> usize {
+        self.mass[node] = self.mass[node] + mass
+        node
+    }
+    pub fn train(self: &var Self, data: &[u8], order: usize, ledger: &var budget.Budget) -> bool {
+        early order == 0 || order > span || data.len() < 65 => false
+        early self.keys.len() == 0 || self.keys.len() > limit => false
+        const windows = (data.len() - 1 + 63) / 64
+        early !ledger.charge(windows * 65 * (order + 1)) => false
+        let path: [usize; 13] = [0; 13]
+        for item in 0..(windows * 65) {
+            const start = item % 65
+            const base = (item / 65) * 64
+            const row = pick(base + 65 <= data.len(), base, data.len() - 65) + start
+            const depth = pick(start < order, start, order)
+            for back in 0..(depth + 1) {
+                const level = depth - back
+                const key = (path[level] * 256 + data[row].as<usize>()).as<u32>()
+                const node = self.insert(key, 1.0)
+                early node == 0 => false
+                path[level + 1] = node
+            }
+        }
+        true
+    }
+    pub fn save(self: &Self, keys: &var [f32], mass: &var [f32]) -> bool {
+        early keys.len() < self.size || mass.len() < self.size => false
+        keys[0] = self.size.as<f32>()
+        for node in 1..self.size {
+            keys[node] = (self.keys[node] + 8388608).bits<f32>()
+            mass[node] = self.mass[node]
+        }
+        true
+    }
+    pub fn load(self: &var Self, keys: &[f32], mass: &[f32], ledger: &var budget.Budget) -> bool {
+        const count = self.keys.len()
+        early keys.len() < count || mass.len() < count || !ledger.charge(count) => false
+        for node in 1..count {
+            const bits = keys[node].bits<u32>()
+            const value = mass[node]
+            early bits < 8388608 || value < 1.0 || !pair.bounded(value) => false
+            early self.insert(bits - 8388608, value) != node => false
+        }
+        true
+    }
+    fn spread(self: &Self, parent: usize, scores: &var [f32], prior: f32) -> f32 {
+        let node = self.start[parent].as<usize>()
+        early node == 0 => prior
+        let total = zero
+        let count = zero
+        loop {
+            early node == 0 => break
+            total = total + self.mass[node]
+            count = count + 1.0
+            node = self.next[node].as<usize>()
+        }
+        const escape = count * 0.65 / total
+        const scale = prior / total
+        node = self.start[parent].as<usize>()
+        loop {
+            early node == 0 => break
+            const label = (self.keys[node] & 255).as<usize>()
+            scores[label] = scores[label] + scale * (self.mass[node] - 0.65)
+            node = self.next[node].as<usize>()
+        }
+        prior * escape
+    }
+    pub fn predict(self: &Self, path: &var [usize; 13], byte: u8, scores: &var [f32]) -> bool {
+        early scores.len() != 256 || self.size < 2 => false
+        for label in 0..256 {
+            scores[label] = zero
+        }
+        let prior: f32 = 1.0
+        let last = zero
+        for back in 0..(span - 1) {
+            const level = span - 2 - back
+            const parent = path[level]
+            early parent >= self.size => false
+            path[level + 1] = 0
+            early level != 0 && parent == 0 => continue
+            const slot = self.find((parent * 256 + byte.as<usize>()).as<u32>())
+            const node = self.index[slot].as<usize>()
+            path[level + 1] = node
+            early node == 0 || self.start[node] == 0 || last == self.mass[node] => continue
+            last = self.mass[node]
+            prior = self.spread(node, scores, prior)
+        }
+        prior = self.spread(0, scores, prior)
+        for label in 0..256 {
+            scores[label] = scores[label] + prior / 256.0
+        }
+        true
+    }
+}

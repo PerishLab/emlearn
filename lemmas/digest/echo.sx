@@ -1,0 +1,78 @@
+import kernel.budget
+
+const blank: u8 = 0
+
+pub struct Ring {
+    bytes: List<u8>
+    links: List<u8>
+    length: usize
+}
+
+pub fn create(full: bool) -> Ring {
+    const capacity: usize = pick(full, 3072, 128)
+    Ring { bytes: List.filled(capacity, blank), links: List.filled((capacity + 256) * 3 / 2, blank), length: 0 }
+}
+
+fn weight(length: usize) -> f32 {
+    const table: [f32; 12] = [0.0, 0.001, 0.0125, 0.08, 0.25, 0.55, 1.0, 1.8, 3.0, 4.0, 6.0, 8.0]
+    table[pick(length < 12, length, 11)]
+}
+
+Ring : Self {
+    pub fn size(self: &Self) -> usize {
+        self.bytes.len() + self.links.len() + 8
+    }
+    fn read(self: &Self, index: usize) -> usize {
+        const base = index / 2 * 3
+        const low = self.links[base + index % 2].as<usize>()
+        const high = self.links[base + 2].as<usize>()
+        low + (pick(index % 2 == 0, high & 15, high >> 4) << 8)
+    }
+    fn write(self: &var Self, index: usize, value: usize) {
+        const base = index / 2 * 3
+        const high = self.links[base + 2].as<usize>()
+        const upper = value >> 8
+        self.links[base + index % 2] = (value & 255).as<u8>()
+        self.links[base + 2] = pick(index % 2 == 0, (high & 240) + upper, (high & 15) + (upper << 4)).as<u8>()
+    }
+    fn span(self: &Self, offset: usize, remaining: usize) -> usize {
+        const capacity = self.bytes.len()
+        let length: usize = 1
+        loop {
+            early length >= remaining || length >= 24 => break
+            const left = self.bytes[(offset + capacity - length) % capacity]
+            const right = self.bytes[(self.length - length) % capacity]
+            early left != right => break
+            length += 1
+        }
+        length
+    }
+    pub fn apply(self: &var Self, byte: u8, scores: &var [f32], ledger: &var budget.Budget) -> bool {
+        early scores.len() != 256 || !ledger.charge(1) => false
+        const capacity = self.bytes.len()
+        const slot = capacity + byte.as<usize>()
+        const at = self.length % capacity
+        const size = pick(self.length < capacity, self.length, capacity)
+        const head = self.read(slot)
+        let node = head
+        let prior: usize = 0
+        loop {
+            early node == 0 => break
+            const offset = node - 1
+            early self.bytes[offset] != byte => break
+            const distance = (at + capacity - offset) % capacity
+            early distance <= prior || distance > size => break
+            early !ledger.charge(24) => false
+            const length = self.span(offset, size - distance + 1)
+            const label = pick(distance == 1, byte.as<usize>(), self.bytes[(offset + 1) % capacity].as<usize>())
+            scores[label] = scores[label] + weight(length)
+            node = self.read(offset)
+            prior = distance
+        }
+        self.write(at, head)
+        self.write(slot, at + 1)
+        self.bytes[at] = byte
+        self.length += 1
+        true
+    }
+}

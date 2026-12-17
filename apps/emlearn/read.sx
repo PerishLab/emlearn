@@ -1,0 +1,150 @@
+import archive.format
+import bench.{book, page, study}
+import device.engine
+import digest.history
+import file
+import kernel.budget
+import mode
+import stack.chain
+import stream.prose
+
+const blank: u8 = 0
+const zero: f32 = 0.0
+
+view Session {
+    path: &[u8]
+    test: page.Test
+}
+
+fn load(index: i64, target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+    let path = List.filled(4096, blank)
+    const size = file.argument(index, &var path)?
+    const bytes = file.load(&path[..size], target)?
+    early bytes < 2 => Option.none
+    prose.validate(&target[..bytes], ledger)
+}
+
+fn scale(count: i64) -> Option<bool> {
+    early count == 7 => Option.some(true)
+    let value = List.filled(16, blank)
+    const size = file.argument(7, &var value)?
+    early &value[..size] == "full" => Option.some(true)
+    early &value[..size] == "micro" => Option.some(false)
+    Option.none
+}
+
+fn show(bytes: &[u8]) -> bool {
+    for index in 0..bytes.len() {
+        early bytes[index] == 0 => mode.write(&bytes[..index])
+    }
+    false
+}
+
+Session : Self {
+    fn infer(self: &Self, raw: &[u8], sample: &var [u8], ledger: &var budget.Budget) -> Option<page.Score> {
+        const flat = format.header(raw)?
+        const shape = book.shape(flat.columns == 16)
+        early flat.columns != shape.columns || flat.depth != shape.depth => Option.none
+        const count = shape.depth * shape.columns
+        let weights = List.filled(flat.depth * flat.stride(), zero)
+        let mass = List.filled(flat.rows * flat.columns, zero)
+        let entries = mode.tree(count)
+        let records = mode.table(count)
+        const loaded = format.unpack(raw, format.Target { weights: &var weights, deltas: &var mass, entries: &var entries[entries.all()], records: &var records[records.all()] }, ledger)?
+        const tree = page.restore(loaded, &weights, &mass, ledger)?
+        let net = book.Net { kind: 0, shape, weights: &weights[..book.size(0, shape)], entries: &entries[entries.all()], tree: &tree }
+        let test = page.Test { valid: self.test.valid, blind: self.test.blind, long: self.test.long }
+        let sheet = page.Sheet { net, test, gap: zero }
+        early !sheet.net.sample(sample, ledger) => Option.none
+        sheet.evaluate(ledger)
+    }
+    fn check(self: &Self, source: &[u8], score: page.Score, sample: &[u8]) -> Option<bool> {
+        let ledger = budget.create(1000000000000)
+        let bytes = List.filled(mode.limit * 4, blank)
+        const length = file.load(self.path, &var bytes)?
+        const raw = &bytes[..length]
+        const train = source.len() != 0
+        early train && source != raw => Option.none
+        let copy = List.filled(48, blank)
+        const other = self.infer(raw, &var copy, &var ledger)?
+        early train && !other.exact(score) => Option.none
+        early train && sample != &copy[..48] => Option.none
+        let line = List.filled(512, blank)
+        const size = other.render(raw, train, &var line)?
+        early train && !mode.put("SAMPLE text=") => Option.none
+        early !train && !mode.write(&line[..size]) => Option.none
+        early !mode.write(&copy) || !mode.put("\n") => Option.none
+        Option.some(!train || mode.write(&line[..size]))
+    }
+    fn save(self: &Self, sheet: page.Sheet, score: page.Score, ledger: &var budget.Budget) -> Option<bool> {
+        let raw = List.filled(mode.limit * 4, blank)
+        const count = sheet.net.shape.columns * sheet.net.shape.depth
+        let records = mode.table(count)
+        let sites = mode.marks(count)
+        early !format.capture(sheet.net.shape, sheet.net.entries, &sites[sites.all()], &var records[records.all()]) => Option.none
+        const table: &[format.Record] = &records[records.all()]
+        const size = (&sheet).pack(table, &var raw, ledger)?
+        let sample = List.filled(48, blank)
+        early !sheet.net.sample(&var sample, ledger) => Option.none
+        early !file.save(self.path, &raw[..size]) => Option.none
+        self.check(&raw[..size], score, &sample)
+    }
+    fn compare(self: &Self, run: study.Run, ledger: &var budget.Budget) -> Option<bool> {
+        let weights = List.filled(book.size(run.kind, run.shape), zero)
+        let entries = mode.tree(run.shape.depth * run.shape.columns)
+        const gap = (&run).fit(chain.Store { weights: &var weights, entries: &var entries[entries.all()] }, ledger)?
+        let net = book.Net { kind: run.kind, shape: run.shape, weights: &weights, entries: &entries[entries.all()], tree: run.tree }
+        let test = page.Test { valid: self.test.valid, blind: self.test.blind, long: self.test.long }
+        let sheet = page.Sheet { net, test, gap }
+        let line = List.filled(1024, blank)
+        const score = sheet.show(&var line, ledger)?
+        early !show(&line) => Option.none
+        early run.kind == 0 => self.save(sheet, score, ledger)
+        Option.some(true)
+    }
+    fn train(self: &Self, host: &engine.Engine, data: &[u8], full: bool) -> Option<bool> {
+        early !mode.put(pick(full, "READ v1 mode=full", "READ v1 mode=micro")) => Option.none
+        early !mode.label(" accelerated=", pick(host.accelerated(), 1, 0)) => Option.none
+        early !mode.put(" train_window=64 long4x=256 long8x=512 vocab=256\n") => Option.none
+        early !mode.label("CORPUS train_bytes=", data.len()) || !mode.label(" val_bytes=", self.test.valid.len()) => Option.none
+        early !mode.label(" blind_bytes=", self.test.blind.len()) || !mode.label(" long_bytes=", self.test.long.len()) => Option.none
+        early !mode.put("\n") => Option.none
+        let ledger = budget.create(1000000000000)
+        const order: usize = pick(full, 9, 4)
+        const capacity = data.len() * (order + 1) + 1
+        let tree = history.create(pick(capacity < history.limit, capacity, history.limit))
+        early !tree.train(data, order, &var ledger) => Option.none
+        for index in 0..4 {
+            const kind = (index + 1) % 4
+            const run = study.Run { host, data, shape: book.shape(full), kind, tree: &tree }
+            early !self.compare(run, &var ledger)? => Option.none
+        }
+        Option.some(true)
+    }
+}
+
+pub fn run(path: &[u8], count: i64) -> Option<i64> {
+    early count != 5 && count != 7 && count != 8 => Option.none
+    let ledger = budget.create(1000000000)
+    let blind = List.filled(mode.limit, blank)
+    let long = List.filled(mode.limit, blank)
+    const start: i64 = pick(count == 5, 3, 5)
+    const left = load(start, &var blind, &var ledger)?
+    const right = load(start + 1, &var long, &var ledger)?
+    let test = page.Test { valid: &blind[..0], blind: &blind[..left], long: &long[..right] }
+    const session = Session { path, test }
+    const empty = page.Score { blind: zero, rate: zero, short: zero, long: zero }
+    early count == 5 => Option.some(mode.ready(session.check(&blind[..0], empty, &blind[..0])))
+    const full = scale(count)?
+    let data = List.filled(mode.limit, blank)
+    let valid = List.filled(mode.limit, blank)
+    const bytes = load(3, &var data, &var ledger)?
+    const size = load(4, &var valid, &var ledger)?
+    early bytes < 65 || left < 64 => Option.none
+    let held = page.Test { valid: &valid[..size], blind: &blind[..left], long: &long[..right] }
+    const job = Session { path, test: held }
+    const host = engine.open(4)
+    const result = mode.ready(job.train(&host, &data[..bytes], full))
+    early !engine.close(host) => Option.none
+    Option.some(result)
+}

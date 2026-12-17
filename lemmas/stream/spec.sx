@@ -1,0 +1,49 @@
+import kernel.budget
+import stream.prose
+
+const zero: f32 = 0.0
+
+fn reject(data: &[u8], limit: usize) -> bool {
+    let ledger = budget.create(limit)
+    switch prose.validate(data, &var ledger) {
+        Option.some(size) => size != size
+        Option.none => true
+    }
+}
+
+fn check(data: &[u8]) -> Option<bool> {
+    let ledger = budget.create(128)
+    early prose.validate(data, &var ledger)? != 4 => Option.none
+    let inputs = List.filled(16, zero)
+    let deltas = List.filled(16, zero)
+    let labels: [usize; 2] = [0, 0]
+    let other = List.filled(16, zero)
+    let times = List.filled(16, zero)
+    const changed: [u8; 4] = [65, 228, 185, 160]
+    early prose.window(data, 0, prose.Window { inputs: &var inputs, deltas: &var deltas, labels: &var labels }, &var ledger)? != 2 => Option.none
+    early labels[0] != 228 || labels[1] != 184 => Option.none
+    early prose.window(&changed, 0, prose.Window { inputs: &var other, deltas: &var times, labels: &var labels }, &var ledger)? != 2 => Option.none
+    early labels[1] != 185 => Option.none
+    early !prose.encode(data[1], &var other[8..], &var times[8..]) => Option.none
+    for lane in 0..16 {
+        early inputs[lane].bits<u32>() != other[lane].bits<u32>() => Option.none
+        early deltas[lane] <= zero || deltas[lane].bits<u32>() != times[lane].bits<u32>() => Option.none
+    }
+    Option.some(true)
+}
+
+pub fn main() -> i64 {
+    const data: [u8; 4] = [65, 228, 184, 173]
+    const over: [u8; 2] = [192, 175]
+    const bad: [u8; 2] = [255, 0]
+    const high: [u8; 3] = [237, 160, 128]
+    const maximum: [u8; 4] = [244, 143, 191, 191]
+    const outside: [u8; 4] = [244, 144, 128, 128]
+    early reject(&maximum, 4) || !reject(&outside, 4) || !reject(&data[2..], 4) => 1
+    early !reject(&data[..0], 8) || !reject(&data, 3) || !reject(&data[..3], 8) => 1
+    early !reject(&over, 8) || !reject(&high, 8) || !reject(&bad[..1], 8) || !reject(&bad[1..], 8) => 1
+    switch check(&data) {
+        Option.none => 1
+        Option.some(ok) => pick(ok, 0, 1)
+    }
+}
