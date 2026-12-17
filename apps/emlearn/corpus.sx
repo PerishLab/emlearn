@@ -12,13 +12,20 @@ pub view Paths {
     pub text: &[u8]
 }
 
+struct Count {
+    waves: usize
+    tiles: usize
+    marks: usize
+    stride: usize
+}
+
+Count : Copy {}
+
 struct Streams {
     clips: Pool<audio.Slice>
     patches: Pool<image.Patch>
     events: Pool<symbol.Event>
-    waves: usize
-    tiles: usize
-    marks: usize
+    count: Count
 }
 
 pub struct Data {
@@ -28,47 +35,133 @@ pub struct Data {
     pub labels: List<usize>
 }
 
-fn read(width: usize, paths: Paths, limit: usize, ledger: &var budget.Budget) -> Option<Streams> {
-    let raw = List.filled(limit, blank)
-    let clips = Pool.new<audio.Slice>()
-    let patches = Pool.new<image.Patch>()
-    let events = Pool.new<symbol.Event>()
-    for index in 0..2048 {
-        const wave: Id<audio.Slice> = clips <- audio.Slice { time: zero, mean: zero, power: zero, flux: zero, peak: zero }
-        const tile: Id<image.Patch> = patches <- image.Patch { time: zero, level: zero, edges: zero, slopes: zero, spread: zero }
-        early wave.index() != index || tile.index() != index => Option.none
-        early index >= 1024 => continue
-        const mark: Id<symbol.Event> = events <- symbol.Event { time: zero, code: 0, lanes: [zero; 4] }
-        early mark.index() != index => Option.none
+pub struct Grid {
+    pub limit: usize
+    pub columns: usize
+    pub rows: usize
+}
+
+Grid : Copy {}
+
+struct Size {
+    count: usize
+}
+
+Size : Copy {}
+
+Size : Self {
+    fn clips(self: &Self) -> Option<Pool<audio.Slice>> {
+        let pool = Pool.new<audio.Slice>()
+        for index in 0..self.count {
+            const wave: Id<audio.Slice> = pool <- audio.Slice { time: zero, mean: zero, power: zero, flux: zero, peak: zero }
+            early wave.index() != index => Option.none
+        }
+        Option.some(pool)
     }
+    fn patches(self: &Self) -> Option<Pool<image.Patch>> {
+        let pool = Pool.new<image.Patch>()
+        for index in 0..self.count {
+            const tile: Id<image.Patch> = pool <- image.Patch { time: zero, level: zero, edges: zero, slopes: zero, spread: zero }
+            early tile.index() != index => Option.none
+        }
+        Option.some(pool)
+    }
+    fn events(self: &Self) -> Option<Pool<symbol.Event>> {
+        let pool = Pool.new<symbol.Event>()
+        for index in 0..self.count {
+            const mark: Id<symbol.Event> = pool <- symbol.Event { time: zero, code: 0, lanes: [zero; 4] }
+            early mark.index() != index => Option.none
+        }
+        Option.some(pool)
+    }
+}
+
+struct Slot {
+    column: usize
+    columns: usize
+}
+
+Slot : Copy {}
+
+Slot : Self {
+    fn pair(self: &Self) -> usize {
+        const wide = self.columns >= 256
+        early wide && (self.column == 15 || self.column == 208) => 1
+        early wide && (self.column == 47 || self.column == 178) => 2
+        early wide && (self.column == 79 || self.column == 242) => 3
+        early wide && (self.column == 111 || self.column == 146) => 4
+        early !wide && (self.column == 15 || self.column == 49) => 1
+        early !wide && (self.column == 26 || self.column == 57) => 2
+        0
+    }
+    fn mirror(self: &Self) -> bool {
+        early self.columns < 256 => self.column == 49 || self.column == 57
+        early self.column == 208 || self.column == 178 => true
+        self.column == 242 || self.column == 146
+    }
+    fn band(self: &Self) -> usize {
+        early self.columns < 256 => pick(self.column == 32, 1, 0)
+        early self.column == 64 || self.column == 128 => self.column / 64
+        pick(self.column == 192, 3, 0)
+    }
+    fn level(self: &Self, phase: usize, contrast: f32) -> f32 {
+        const flip = self.mirror()
+        const raw: f32 = pick(flip, zero - contrast, contrast)
+        early phase + 1 != self.pair() => raw
+        const span: f32 = zero + 64.0
+        const shift: f32 = pick(flip, zero - span, span)
+        shift + raw * 2.0
+    }
+    fn drift(self: &Self, phase: usize, base: f32) -> f32 {
+        const lane = self.band()
+        const rest = base * 2.0 + 3.5
+        const hit = lane > 0 && phase == lane + 3
+        pick(hit, base * 2.0 + 62.0, rest)
+    }
+}
+
+fn read(width: usize, paths: Paths, limit: usize, ledger: &var budget.Budget) -> Option<Streams> {
+    early width == 0 => Option.none
+    let raw = List.filled(limit, blank)
     const first = file.load(paths.sound, &var raw)?
-    const waves = audio.decode(&raw[..first], audio.Window { start: zero, width, step: width }, &var clips[clips.all()], ledger)?
+    const head = audio.inspect(&raw[..first])?
+    early head.frames < width => Option.none
+    const span = Size { count: 1 + (head.frames - width) / width }
+    let sound = (&span).clips()?
+    const waves = audio.decode(&raw[..first], audio.Window { start: zero, width, step: width }, &var sound[sound.all()], ledger)?
     const second = file.load(paths.picture, &var raw)?
-    const tiles = image.decode(&raw[..second], image.Grid { rows: 2, columns: 2, start: 0.002, step: 0.008 }, &var patches[patches.all()], ledger)?
+    const frame = image.inspect(&raw[..second], 0)?
+    const side: usize = pick(frame.width >= 8 && frame.height >= 8, 4, 2)
+    const unit = frame.width * frame.height * frame.channels + 1
+    const grid = Size { count: (second / unit + 1) * side * side }
+    let picture = (&grid).patches()?
+    const tiles = image.decode(&raw[..second], image.Grid { rows: side, columns: side, start: 0.002, step: 0.008 }, &var picture[picture.all()], ledger)?
     const third = file.load(paths.text, &var raw)?
-    const marks = symbol.decode(&raw[..third], symbol.Clock { start: 0.001, step: 0.003 }, &var events[events.all()], ledger)?
-    Option.some(Streams { clips, patches, events, waves, tiles, marks })
+    const size = Size { count: pick(third > 0, third, 1) }
+    let text = (&size).events()?
+    const marks = symbol.decode(&raw[..third], symbol.Clock { start: 0.001, step: 0.003 }, &var text[text.all()], ledger)?
+    Option.some(Streams { clips: sound, patches: picture, events: text, count: Count { waves, tiles, marks, stride: side * side } })
 }
 
 pub fn align(rules: batch.Policy, paths: Paths, limit: usize, frame: batch.Frame) -> Option<bool> {
     let ledger = budget.create(256000000)
     const streams = read(64, paths, limit, &var ledger)?
-    const clips = &streams.clips
-    const patches = &streams.patches
-    const events = &streams.events
-    const waves = &clips[clips.all()]
-    const tiles = &patches[patches.all()]
-    const marks = &events[events.all()]
-    const source = batch.Source { audio: &waves[..streams.waves], image: &tiles[..streams.tiles], symbol: &marks[..streams.marks] }
+    const sound = &streams.clips
+    const picture = &streams.patches
+    const text = &streams.events
+    const waves = &sound[sound.all()]
+    const tiles = &picture[picture.all()]
+    const marks = &text[text.all()]
+    const source = batch.Source { audio: &waves[..streams.count.waves], image: &tiles[..streams.count.tiles], symbol: &marks[..streams.count.marks] }
     const rows = batch.align(rules, source, frame, &var ledger)?
     Option.some(rows == rules.rows)
 }
 
 fn sound(item: audio.Slice, lane: usize) -> f32 {
-    early lane == 0 => item.mean
-    early lane == 1 => item.power
-    early lane == 2 => item.flux
-    item.peak
+    early lane == 0 => item.power
+    early lane == 1 => item.flux
+    early lane == 2 => item.peak
+    item.mean
 }
 
 fn light(item: image.Patch, lane: usize) -> f32 {
@@ -81,58 +174,60 @@ fn light(item: image.Patch, lane: usize) -> f32 {
 fn fill(data: &var Data, source: batch.Source, row: usize, columns: usize) -> bool {
     const code = source.symbol[row * 8 + 1].code
     early code < 48 || code > 57 => false
-    const digit = (code - 48).as<usize>() % 10
-    data.labels[row] = digit
+    data.labels[row] = (code - 48).as<usize>() % 10
     const flag = source.symbol[row * 8 + 6].code == 0x26a1
+    const phase = (row / 64) % 25
+    const tiles = source.image.len() / data.labels.len()
     for column in 0..columns {
         const index = row * columns + column
         const at = row * 16 + (column / 3) % 16
+        const cell = row * tiles + (column / 3) % tiles
         const wave = source.audio[at]
-        const patch = source.image[at]
-        const event = source.symbol[row * 8 + 2 + (column / 3) % 6]
+        const patch = source.image[cell]
+        const event = source.symbol[row * 8 + 2 + (column / 3) % 4]
         const lane = (column / 48) % 4
-        const phase = event.lanes[(column / 18) % 4]
-        const base = pick(column % 3 == 0, sound(wave, lane), pick(column % 3 == 1, light(patch, lane), phase))
-        const shared = wave.power * 0.6 + patch.level * 0.6 + phase * 0.3
-        const target: f32 = pick(column == 4 + digit, 2.0, -0.2)
-        const joint = pick(column >= 4 && column < 14, target, shared)
-        const high = column % 32 == 0
-        const edge = column % 32 == 15 || column % 32 == 16
+        const tone = event.lanes[(column / 12) % 4]
+        const base = pick(column % 3 == 0, sound(wave, lane), pick(column % 3 == 1, light(patch, lane), tone))
+        const shared = wave.power * 0.6 + patch.level * 0.6 + tone * 0.3
+        const slot = Slot { column, columns }
+        const group = (&slot).pair()
+        const flip = (&slot).mirror()
+        const side = (&slot).band()
         const contrast = wave.power - patch.level
-        const spike: f32 = pick(flag || wave.peak > 0.90 || patch.spread > 0.92, 18.0, 0.0)
-        data.inputs[index] = pick(edge, contrast + spike, pick(high, base * 2.0 + 3.5, base))
-        data.targets[index] = pick(edge, contrast * 4.0 - 24.0, pick(high, base * 8.0 + 36.0, joint))
+        const spike: f32 = pick(flag, zero + 18.0, zero)
+        const edge: f32 = pick(flip, zero - contrast - spike, contrast + spike)
+        const high = base * 2.0 + 3.5
+        data.inputs[index] = pick(group > 0, edge, pick(side > 0, high, base))
+        data.targets[index] = pick(group > 0, (&slot).level(phase, contrast), pick(side > 0, (&slot).drift(phase, base), shared))
         data.deltas[index] = (column % 5).as<f32>() * 0.02 + 0.08
     }
     true
 }
 
-pub struct Grid {
-    pub limit: usize
-    pub columns: usize
-    pub rows: usize
-}
-
-Grid : Copy {}
-
 pub fn decode(grid: Grid, paths: Paths) -> Option<Data> {
     const columns = grid.columns
-    const rows = grid.rows
-    let ledger = budget.create(256000000)
+    let ledger = budget.create(512000000)
     const streams = read(128, paths, grid.limit, &var ledger)?
-    const count = streams.marks / 8
-    early count != rows || count == 0 || streams.marks != count * 8 => Option.none
-    early streams.waves != count * 16 || streams.tiles != count * 16 => Option.none
-    early columns < 14 || columns > ledger.remaining() / count => Option.none
-    const total = count * columns
+    const count = streams.count.marks / 8
+    const stride = streams.count.stride
+    early count == 0 || streams.count.marks != count * 8 => Option.none
+    early grid.rows == 0 && (count < 32 || count % 32 != 0) => Option.none
+    const rows = pick(grid.rows == 0, count, grid.rows)
+    early count < rows || streams.count.waves != count * 16 => Option.none
+    early streams.count.tiles != count * stride => Option.none
+    early columns < 14 || columns > ledger.remaining() / rows => Option.none
+    const total = rows * columns
     early !ledger.charge(total) => Option.none
     const empty: usize = 0
-    let data = Data { inputs: List.filled(total, zero), targets: List.filled(total, zero), deltas: List.filled(total, zero), labels: List.filled(count, empty) }
-    const clips = &streams.clips
-    const patches = &streams.patches
-    const events = &streams.events
-    const source = batch.Source { audio: &clips[clips.all()], image: &patches[patches.all()], symbol: &events[events.all()] }
-    for row in 0..count {
+    let data = Data { inputs: List.filled(total, zero), targets: List.filled(total, zero), deltas: List.filled(total, zero), labels: List.filled(rows, empty) }
+    const sound = &streams.clips
+    const picture = &streams.patches
+    const text = &streams.events
+    const waves = &sound[sound.all()]
+    const tiles = &picture[picture.all()]
+    const marks = &text[text.all()]
+    const source = batch.Source { audio: &waves[..(rows * 16)], image: &tiles[..(rows * stride)], symbol: &marks[..(rows * 8)] }
+    for row in 0..rows {
         early !fill(&var data, source, row, columns) => Option.none
     }
     Option.some(data)
