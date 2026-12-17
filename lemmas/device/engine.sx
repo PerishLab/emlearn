@@ -42,8 +42,8 @@ fn load(workers: usize) -> Result<Deck, Fault> {
     early length == 0 => Result.err(Fault.fault)
     const unit = card.load(&source[..length])?
     const pipe = card.queue()?
-    const names: [Text; 11] = ["multiply", "scan", "pocket", "reduce", "blend", "adjoint", "sprout", "scatter", "rewind", "restore", "adapt"]
-    for index in 0..11 {
+    const names: [Text; 13] = ["multiply", "scan", "pocket", "reduce", "blend", "adjoint", "sprout", "scatter", "rewind", "restore", "adapt", "latch", "drain"]
+    for index in 0..13 {
         early !has(&unit, names[index]) => Result.err(Fault.fault)
     }
     Result.ok(Deck { card, unit, pipe })
@@ -101,7 +101,7 @@ pub fn open(workers: usize) -> Engine {
             const active = (&[workers]).map((count) { must(count) })
             const items: &[Deck] = &active
             const deck = &items[0]
-            const names: [Text; 11] = ["multiply", "scan", "pocket", "reduce", "blend", "adjoint", "sprout", "scatter", "rewind", "restore", "adapt"]
+            const names: [Text; 13] = ["multiply", "scan", "pocket", "reduce", "blend", "adjoint", "sprout", "scatter", "rewind", "restore", "adapt", "latch", "drain"]
             const kernels = (&names).map((name) { resolve(name, &deck.unit) })
             Engine { active, kernels, workers, unified }
         }

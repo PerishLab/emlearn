@@ -1,0 +1,201 @@
+const capacity: usize = 131072
+const width: usize = 512
+const blank: u8 = 0
+
+view Page {
+    data: &var [u8]
+    cursor: usize
+    failed: bool
+}
+
+view Script {
+    target: &var [u8]
+    source: &[u8]
+    cursor: usize
+}
+
+Page : Self {
+    fn write(self: &var Self, text: Text) {
+        const next = text.write(self.data, self.cursor)
+        self.failed = self.failed || next <= self.cursor || next >= self.data.len()
+        self.cursor = next
+    }
+    fn latch(self: &var Self) {
+        self.write("\n.visible .entry latch(\n.param .u64 p_in, .param .u64 p_bank, .param .u64 p_out, .param .u64 p_tr, .param .u64 p_met,\n.param .u64 p_b, .param .u64 p_r, .param .u64 p_d, .param .u64 p_k, .param .u64 p_w, .param .u64 p_t, .param .u64 p_f) {\n")
+        self.write(".reg .pred %p<6>;\n.reg .u32 %r<8>;\n.reg .u64 %d<24>;\n.reg .f32 %f<22>;\n")
+        self.write("mov.u32 %r0, %ctaid.x;\ncvt.u64.u32 %d0, %r0;\nld.param.u64 %d1, [p_b];\nsetp.ge.u64 %p0, %d0, %d1;\n@%p0 ret;\n")
+        self.write("ld.param.u64 %d2, [p_r];\nld.param.u64 %d3, [p_d];\nld.param.u64 %d4, [p_k];\nld.param.u64 %d5, [p_w];\n")
+        self.write("ld.param.u64 %d6, [p_in];\nld.param.u64 %d7, [p_bank];\nld.param.u64 %d8, [p_out];\nld.param.u64 %d9, [p_tr];\nld.param.u64 %d10, [p_met];\n")
+        self.write("ld.param.u64 %d11, [p_t];\ncvt.u32.u64 %r1, %d11;\nmov.b32 %f0, %r1;\nld.param.u64 %d11, [p_f];\ncvt.u32.u64 %r1, %d11;\nmov.b32 %f1, %r1;\nmax.f32 %f1, %f1, 0f358637BD;\n")
+        self.write("mul.lo.u64 %d12, %d2, %d3;\nadd.u64 %d13, %d3, %d3;\nadd.u64 %d14, %d13, 1;\nadd.u64 %d15, %d13, 2;\n")
+        self.write("mul.lo.u64 %d16, %d12, 3;\nadd.u64 %d16, %d16, %d2;\nmul.lo.u64 %d16, %d16, %d0;\nshl.b64 %d16, %d16, 2;\nadd.u64 %d6, %d6, %d16;\n")
+        self.write("mul.lo.u64 %d16, %d4, %d14;\nmul.lo.u64 %d16, %d16, %d0;\nshl.b64 %d16, %d16, 2;\nadd.u64 %d7, %d7, %d16;\n")
+        self.write("mul.lo.u64 %d16, %d12, %d0;\nshl.b64 %d16, %d16, 2;\nadd.u64 %d8, %d8, %d16;\n")
+        self.write("mul.lo.u64 %d16, %d2, %d15;\nmul.lo.u64 %d16, %d16, %d0;\nshl.b64 %d16, %d16, 2;\nadd.u64 %d9, %d9, %d16;\n")
+        self.write("shl.b64 %d16, %d0, 3;\nadd.u64 %d10, %d10, %d16;\n")
+        self.write("cvt.rn.f32.u64 %f2, %d3;\nsqrt.rn.f32 %f2, %f2;\ndiv.rn.f32 %f2, 0f3F800000, %f2;\n")
+        self.write("cvt.rn.f32.u64 %f3, %d5;\ncall (%f4), f_ln, (%f3);\nmul.rn.f32 %f4, %f4, 0f40000000;\nsqrt.rn.f32 %f4, %f4;\n")
+        self.write("sub.rn.f32 %f5, %f3, 0f3F800000;\ndiv.rn.f32 %f5, %f5, %f3;\nsub.rn.f32 %f6, 0f3F800000, %f5;\n")
+        self.write("ld.global.f32 %f7, [%d10];\nld.global.f32 %f8, [%d10+4];\nmov.u32 %r2, smem;\nmov.u64 %d17, 0;\n")
+        self.write("L_lt_row:\nsetp.ge.u64 %p0, %d17, %d2;\n@%p0 bra L_lt_done;\n")
+        self.write("shl.b64 %d18, %d17, 2;\nadd.u64 %d18, %d6, %d18;\nld.global.f32 %f9, [%d18];\n")
+        self.write("setp.le.f32 %p1, %f8, 0f00000000;\nsetp.gt.f32 %p2, %f9, %f1;\nselp.f32 %f10, %f9, 0f3E800000, %p2;\nselp.f32 %f10, %f10, %f7, %p1;\nmul.rn.f32 %f11, %f10, %f4;\n")
+        self.write("mul.lo.u64 %d19, %d17, %d3;\nadd.u64 %d20, %d2, %d19;\nshl.b64 %d20, %d20, 2;\nadd.u64 %d20, %d6, %d20;\n")
+        self.write("mov.u32 %r3, 0;\nmov.f32 %f12, 0f00000000;\nmov.u64 %d21, 0;\n")
+        self.write("L_lt_sc:\nsetp.ge.u64 %p2, %d21, %d4;\n@%p2 bra L_lt_scd;\nmul.lo.u64 %d22, %d21, %d14;\nadd.u64 %d23, %d22, %d13;\nshl.b64 %d23, %d23, 2;\nadd.u64 %d23, %d7, %d23;\nld.global.f32 %f13, [%d23];\n")
+        self.write("setp.le.f32 %p3, %f13, 0f00000000;\n@%p3 bra L_lt_scn;\nmov.f32 %f14, 0f00000000;\nmov.u64 %d16, 0;\n")
+        self.write("L_lt_dot:\nsetp.ge.u64 %p3, %d16, %d3;\n@%p3 bra L_lt_dotd;\nshl.b64 %d18, %d16, 2;\nadd.u64 %d23, %d20, %d18;\nld.global.f32 %f15, [%d23];\nadd.u64 %d23, %d22, %d16;\nshl.b64 %d23, %d23, 2;\nadd.u64 %d23, %d7, %d23;\nld.global.f32 %f16, [%d23];\n")
+        self.write("mul.rn.f32 %f15, %f15, %f16;\nadd.rn.f32 %f14, %f14, %f15;\nadd.u64 %d16, %d16, 1;\nbra L_lt_dot;\n")
+        self.write("L_lt_dotd:\nmul.rn.f32 %f14, %f14, %f2;\nsub.rn.f32 %f15, 0f3F800000, %f13;\ncall (%f16, %f17, %f18), f_op, (%f14, %f15, %f0);\n")
+        self.write("cvt.u32.u64 %r4, %d21;\nshl.b32 %r4, %r4, 2;\nadd.u32 %r4, %r2, %r4;\nst.shared.f32 [%r4], %f16;\nsetp.eq.u32 %p3, %r3, 0;\nsetp.gt.f32 %p4, %f16, %f12;\nor.pred %p3, %p3, %p4;\nselp.f32 %f12, %f16, %f12, %p3;\nadd.u32 %r3, %r3, 1;\n")
+        self.write("L_lt_scn:\nadd.u64 %d21, %d21, 1;\nbra L_lt_sc;\nL_lt_scd:\nmov.u64 %d16, 0;\n")
+        self.write("L_lt_z:\nsetp.ge.u64 %p2, %d16, %d3;\n@%p2 bra L_lt_zd;\nadd.u64 %d18, %d19, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d18, %d8, %d18;\nst.global.f32 [%d18], 0f00000000;\nadd.u64 %d16, %d16, 1;\nbra L_lt_z;\n")
+        self.write("L_lt_zd:\nsetp.eq.u32 %p2, %r3, 0;\n@%p2 bra L_lt_gate;\nmov.f32 %f14, 0f00000000;\nmov.u64 %d21, 0;\n")
+        self.write("L_lt_ex:\nsetp.ge.u64 %p2, %d21, %d4;\n@%p2 bra L_lt_exd;\nmul.lo.u64 %d22, %d21, %d14;\nadd.u64 %d23, %d22, %d13;\nshl.b64 %d23, %d23, 2;\nadd.u64 %d23, %d7, %d23;\nld.global.f32 %f13, [%d23];\n")
+        self.write("cvt.u32.u64 %r4, %d21;\nshl.b32 %r4, %r4, 2;\nadd.u32 %r4, %r2, %r4;\nmov.f32 %f15, 0f00000000;\nsetp.gt.f32 %p3, %f13, 0f00000000;\n@!%p3 bra L_lt_exs;\nld.shared.f32 %f16, [%r4];\nsub.rn.f32 %f16, %f16, %f12;\ncall (%f15), f_exp, (%f16);\n")
+        self.write("L_lt_exs:\nst.shared.f32 [%r4], %f15;\nadd.rn.f32 %f14, %f14, %f15;\nadd.u64 %d21, %d21, 1;\nbra L_lt_ex;\nL_lt_exd:\nsetp.le.f32 %p2, %f14, 0f00000000;\n@%p2 bra L_lt_gate;\nmov.u64 %d21, 0;\n")
+        self.write("L_lt_ac:\nsetp.ge.u64 %p2, %d21, %d4;\n@%p2 bra L_lt_gate;\ncvt.u32.u64 %r4, %d21;\nshl.b32 %r4, %r4, 2;\nadd.u32 %r4, %r2, %r4;\nld.shared.f32 %f15, [%r4];\ndiv.rn.f32 %f15, %f15, %f14;\n")
+        self.write("mul.lo.u64 %d22, %d21, %d14;\nadd.u64 %d22, %d22, %d3;\nmov.u64 %d16, 0;\nL_lt_al:\nsetp.ge.u64 %p3, %d16, %d3;\n@%p3 bra L_lt_acn;\nadd.u64 %d23, %d22, %d16;\nshl.b64 %d23, %d23, 2;\nadd.u64 %d23, %d7, %d23;\nld.global.f32 %f16, [%d23];\n")
+        self.write("add.u64 %d18, %d19, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d18, %d8, %d18;\nld.global.f32 %f17, [%d18];\nmul.rn.f32 %f16, %f15, %f16;\nadd.rn.f32 %f17, %f17, %f16;\nst.global.f32 [%d18], %f17;\nadd.u64 %d16, %d16, 1;\nbra L_lt_al;\nL_lt_acn:\nadd.u64 %d21, %d21, 1;\nbra L_lt_ac;\n")
+        self.write("L_lt_gate:\nsetp.gt.f32 %p2, %f9, %f11;\nnot.pred %p3, %p1;\nand.pred %p2, %p2, %p3;\nsub.rn.f32 %f15, %f9, %f11;\nselp.f32 %f15, %f15, 0f00000000, %p2;\nadd.rn.f32 %f16, %f15, %f10;\ndiv.rn.f32 %f16, %f15, %f16;\nselp.f32 %f16, %f16, 0f00000000, %p2;\n")
+        self.write("min.f32 %f17, %f9, %f11;\nmul.rn.f32 %f18, %f5, %f10;\nmul.rn.f32 %f19, %f6, %f17;\nadd.rn.f32 %f18, %f18, %f19;\nselp.f32 %f18, %f10, %f18, %p1;\nmax.f32 %f7, %f18, %f1;\nadd.rn.f32 %f8, %f8, 0f3F800000;\n")
+        self.write("mov.u64 %d22, 0;\nshl.b64 %d23, %d13, 2;\nadd.u64 %d23, %d7, %d23;\nld.global.f32 %f20, [%d23];\nmov.u64 %d21, 1;\n")
+        self.write("L_lt_ch:\nsetp.ge.u64 %p2, %d21, %d4;\n@%p2 bra L_lt_chd;\nmul.lo.u64 %d18, %d21, %d14;\nadd.u64 %d18, %d18, %d13;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d18, %d7, %d18;\nld.global.f32 %f13, [%d18];\nsetp.lt.f32 %p3, %f13, %f20;\nselp.u64 %d22, %d21, %d22, %p3;\nselp.f32 %f20, %f13, %f20, %p3;\nadd.u64 %d21, %d21, 1;\nbra L_lt_ch;\n")
+        self.write("L_lt_chd:\nsetp.gt.f32 %p2, %f16, 0f00000000;\nsetp.ge.f32 %p3, %f16, %f20;\nand.pred %p2, %p2, %p3;\nmul.lo.u64 %d18, %d22, %d14;\nmul.lo.u64 %d23, %d17, %d15;\nmov.u64 %d16, 0;\n")
+        self.write("L_lt_st:\nsetp.ge.u64 %p3, %d16, %d3;\n@%p3 bra L_lt_std;\nadd.u64 %d21, %d18, %d16;\nshl.b64 %d21, %d21, 2;\nadd.u64 %d21, %d7, %d21;\nld.global.f32 %f13, [%d21];\nadd.u64 %d20, %d23, %d16;\nshl.b64 %d20, %d20, 2;\nadd.u64 %d20, %d9, %d20;\nst.global.f32 [%d20], %f13;\n")
+        self.write("add.u64 %d21, %d18, %d3;\nadd.u64 %d21, %d21, %d16;\nshl.b64 %d21, %d21, 2;\nadd.u64 %d21, %d7, %d21;\nld.global.f32 %f13, [%d21];\nadd.u64 %d20, %d23, %d3;\nadd.u64 %d20, %d20, %d16;\nshl.b64 %d20, %d20, 2;\nadd.u64 %d20, %d9, %d20;\nst.global.f32 [%d20], %f13;\nadd.u64 %d16, %d16, 1;\nbra L_lt_st;\n")
+        self.write("L_lt_std:\nadd.u64 %d20, %d23, %d13;\nshl.b64 %d20, %d20, 2;\nadd.u64 %d20, %d9, %d20;\nst.global.f32 [%d20], %f20;\ncvt.rn.f32.u64 %f21, %d22;\nselp.f32 %f21, %f21, 0fBF800000, %p2;\nst.global.f32 [%d20+4], %f21;\n@!%p2 bra L_lt_next;\n")
+        self.write("mov.u64 %d16, 0;\nL_lt_wr:\nsetp.ge.u64 %p3, %d16, %d3;\n@%p3 bra L_lt_wrd;\nadd.u64 %d20, %d2, %d12;\nadd.u64 %d20, %d20, %d19;\nadd.u64 %d20, %d20, %d16;\nshl.b64 %d20, %d20, 2;\nadd.u64 %d21, %d6, %d20;\nld.global.f32 %f13, [%d21];\n")
+        self.write("add.u64 %d21, %d18, %d16;\nshl.b64 %d21, %d21, 2;\nadd.u64 %d21, %d7, %d21;\nst.global.f32 [%d21], %f13;\nshl.b64 %d23, %d12, 2;\nadd.u64 %d21, %d6, %d20;\nadd.u64 %d21, %d21, %d23;\nld.global.f32 %f13, [%d21];\nadd.u64 %d21, %d18, %d3;\nadd.u64 %d21, %d21, %d16;\nshl.b64 %d21, %d21, 2;\nadd.u64 %d21, %d7, %d21;\nst.global.f32 [%d21], %f13;\nadd.u64 %d16, %d16, 1;\nbra L_lt_wr;\n")
+        self.write("L_lt_wrd:\nadd.u64 %d21, %d18, %d13;\nshl.b64 %d21, %d21, 2;\nadd.u64 %d21, %d7, %d21;\nst.global.f32 [%d21], %f16;\nL_lt_next:\nadd.u64 %d17, %d17, 1;\nbra L_lt_row;\nL_lt_done:\nst.global.f32 [%d10], %f7;\nst.global.f32 [%d10+4], %f8;\nret;\n}\n")
+    }
+    fn drain(self: &var Self) {
+        self.write("\n.visible .entry drain(\n.param .u64 p_in, .param .u64 p_bank, .param .u64 p_tr, .param .u64 p_grad, .param .u64 p_work,\n.param .u64 p_b, .param .u64 p_r, .param .u64 p_d, .param .u64 p_k, .param .u64 p_t) {\n")
+        self.write(".reg .pred %p<5>;\n.reg .u32 %r<8>;\n.reg .u64 %d<24>;\n.reg .f32 %f<18>;\n")
+        self.write("mov.u32 %r0, %ctaid.x;\ncvt.u64.u32 %d0, %r0;\nld.param.u64 %d1, [p_b];\nsetp.ge.u64 %p0, %d0, %d1;\n@%p0 ret;\n")
+        self.write("ld.param.u64 %d2, [p_r];\nld.param.u64 %d3, [p_d];\nld.param.u64 %d4, [p_k];\nld.param.u64 %d5, [p_t];\ncvt.u32.u64 %r1, %d5;\nmov.b32 %f0, %r1;\n")
+        self.write("ld.param.u64 %d6, [p_in];\nld.param.u64 %d7, [p_bank];\nld.param.u64 %d8, [p_tr];\nld.param.u64 %d9, [p_grad];\nld.param.u64 %d10, [p_work];\n")
+        self.write("mul.lo.u64 %d11, %d2, %d3;\nmul.lo.u64 %d12, %d4, %d3;\nadd.u64 %d13, %d3, %d3;\nadd.u64 %d14, %d13, 1;\nadd.u64 %d15, %d13, 2;\n")
+        self.write("mul.lo.u64 %d16, %d11, 2;\nmul.lo.u64 %d16, %d16, %d0;\nshl.b64 %d16, %d16, 2;\nadd.u64 %d6, %d6, %d16;\n")
+        self.write("mul.lo.u64 %d16, %d4, %d14;\nmul.lo.u64 %d16, %d16, %d0;\nshl.b64 %d16, %d16, 2;\nadd.u64 %d7, %d7, %d16;\n")
+        self.write("mul.lo.u64 %d16, %d2, %d15;\nmul.lo.u64 %d16, %d16, %d0;\nshl.b64 %d16, %d16, 2;\nadd.u64 %d8, %d8, %d16;\n")
+        self.write("mul.lo.u64 %d16, %d11, 3;\nmul.lo.u64 %d16, %d16, %d0;\nshl.b64 %d16, %d16, 2;\nadd.u64 %d9, %d9, %d16;\n")
+        self.write("mul.lo.u64 %d16, %d12, 2;\nmul.lo.u64 %d16, %d16, %d0;\nshl.b64 %d16, %d16, 2;\nadd.u64 %d10, %d10, %d16;\n")
+        self.write("cvt.rn.f32.u64 %f1, %d3;\nsqrt.rn.f32 %f1, %f1;\ndiv.rn.f32 %f1, 0f3F800000, %f1;\nmov.u32 %r2, smem;\ncvt.u32.u64 %r6, %d4;\nshl.b32 %r6, %r6, 2;\n")
+        self.write("mul.lo.u64 %d16, %d11, 3;\nmov.u64 %d17, 0;\nL_dr_zg:\nsetp.ge.u64 %p0, %d17, %d16;\n@%p0 bra L_dr_zgd;\nshl.b64 %d18, %d17, 2;\nadd.u64 %d18, %d9, %d18;\nst.global.f32 [%d18], 0f00000000;\nadd.u64 %d17, %d17, 1;\nbra L_dr_zg;\n")
+        self.write("L_dr_zgd:\nadd.u64 %d16, %d12, %d12;\nmov.u64 %d17, 0;\nL_dr_zw:\nsetp.ge.u64 %p0, %d17, %d16;\n@%p0 bra L_dr_zwd;\nshl.b64 %d18, %d17, 2;\nadd.u64 %d18, %d10, %d18;\nst.global.f32 [%d18], 0f00000000;\nadd.u64 %d17, %d17, 1;\nbra L_dr_zw;\n")
+        self.write("L_dr_zwd:\nmov.u64 %d5, %d2;\nL_dr_row:\nsetp.eq.u64 %p0, %d5, 0;\n@%p0 ret;\nsub.u64 %d5, %d5, 1;\nmul.lo.u64 %d19, %d5, %d3;\nmul.lo.u64 %d20, %d5, %d15;\n")
+        self.write("add.u64 %d18, %d20, %d13;\nadd.u64 %d18, %d18, 1;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d18, %d8, %d18;\nld.global.f32 %f2, [%d18];\nsetp.lt.f32 %p1, %f2, 0f00000000;\n@%p1 bra L_dr_pull;\n")
+        self.write("cvt.rni.u64.f32 %d21, %f2;\nmul.lo.u64 %d22, %d21, %d14;\nmul.lo.u64 %d21, %d21, %d3;\nmov.u64 %d16, 0;\nL_dr_rs:\nsetp.ge.u64 %p1, %d16, %d3;\n@%p1 bra L_dr_rsd;\n")
+        self.write("add.u64 %d18, %d21, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d10, %d18;\nld.global.f32 %f3, [%d23];\nst.global.f32 [%d23], 0f00000000;\nadd.u64 %d17, %d11, %d19;\nadd.u64 %d17, %d17, %d16;\nshl.b64 %d17, %d17, 2;\nadd.u64 %d23, %d9, %d17;\nst.global.f32 [%d23], %f3;\n")
+        self.write("shl.b64 %d0, %d12, 2;\nadd.u64 %d23, %d10, %d18;\nadd.u64 %d23, %d23, %d0;\nld.global.f32 %f3, [%d23];\nst.global.f32 [%d23], 0f00000000;\nshl.b64 %d0, %d11, 2;\nadd.u64 %d23, %d9, %d17;\nadd.u64 %d23, %d23, %d0;\nst.global.f32 [%d23], %f3;\n")
+        self.write("add.u64 %d18, %d20, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d8, %d18;\nld.global.f32 %f3, [%d23];\nadd.u64 %d18, %d22, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d7, %d18;\nst.global.f32 [%d23], %f3;\n")
+        self.write("add.u64 %d18, %d20, %d3;\nadd.u64 %d18, %d18, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d8, %d18;\nld.global.f32 %f3, [%d23];\nadd.u64 %d18, %d22, %d3;\nadd.u64 %d18, %d18, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d7, %d18;\nst.global.f32 [%d23], %f3;\nadd.u64 %d16, %d16, 1;\nbra L_dr_rs;\n")
+        self.write("L_dr_rsd:\nadd.u64 %d18, %d20, %d13;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d8, %d18;\nld.global.f32 %f3, [%d23];\nadd.u64 %d18, %d22, %d13;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d7, %d18;\nst.global.f32 [%d23], %f3;\n")
+        self.write("L_dr_pull:\nmov.u32 %r3, 0;\nmov.f32 %f4, 0f00000000;\nmov.u64 %d21, 0;\nL_dr_sc:\nsetp.ge.u64 %p1, %d21, %d4;\n@%p1 bra L_dr_scd;\nmul.lo.u64 %d22, %d21, %d14;\nadd.u64 %d18, %d22, %d13;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d7, %d18;\nld.global.f32 %f5, [%d23];\n")
+        self.write("setp.le.f32 %p2, %f5, 0f00000000;\n@%p2 bra L_dr_scn;\nmov.f32 %f6, 0f00000000;\nmov.u64 %d16, 0;\nL_dr_dt:\nsetp.ge.u64 %p2, %d16, %d3;\n@%p2 bra L_dr_dtd;\nadd.u64 %d18, %d19, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d6, %d18;\nld.global.f32 %f7, [%d23];\n")
+        self.write("add.u64 %d18, %d22, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d7, %d18;\nld.global.f32 %f8, [%d23];\nmul.rn.f32 %f7, %f7, %f8;\nadd.rn.f32 %f6, %f6, %f7;\nadd.u64 %d16, %d16, 1;\nbra L_dr_dt;\n")
+        self.write("L_dr_dtd:\nmul.rn.f32 %f6, %f6, %f1;\nsub.rn.f32 %f7, 0f3F800000, %f5;\ncall (%f8, %f9, %f10), f_op, (%f6, %f7, %f0);\ncvt.u32.u64 %r4, %d21;\nshl.b32 %r4, %r4, 2;\nadd.u32 %r4, %r2, %r4;\nst.shared.f32 [%r4], %f8;\nadd.u32 %r5, %r4, %r6;\nst.shared.f32 [%r5], %f9;\n")
+        self.write("setp.eq.u32 %p2, %r3, 0;\nsetp.gt.f32 %p3, %f8, %f4;\nor.pred %p2, %p2, %p3;\nselp.f32 %f4, %f8, %f4, %p2;\nadd.u32 %r3, %r3, 1;\nL_dr_scn:\nadd.u64 %d21, %d21, 1;\nbra L_dr_sc;\n")
+        self.write("L_dr_scd:\nsetp.eq.u32 %p1, %r3, 0;\n@%p1 bra L_dr_row;\nmov.f32 %f11, 0f00000000;\nmov.u64 %d21, 0;\nL_dr_ex:\nsetp.ge.u64 %p1, %d21, %d4;\n@%p1 bra L_dr_exd;\nmul.lo.u64 %d22, %d21, %d14;\nadd.u64 %d18, %d22, %d13;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d7, %d18;\nld.global.f32 %f5, [%d23];\n")
+        self.write("cvt.u32.u64 %r4, %d21;\nshl.b32 %r4, %r4, 2;\nadd.u32 %r4, %r2, %r4;\nmov.f32 %f6, 0f00000000;\nsetp.gt.f32 %p2, %f5, 0f00000000;\n@!%p2 bra L_dr_exs;\nld.shared.f32 %f7, [%r4];\nsub.rn.f32 %f7, %f7, %f4;\ncall (%f6), f_exp, (%f7);\nL_dr_exs:\nst.shared.f32 [%r4], %f6;\nadd.rn.f32 %f11, %f11, %f6;\nadd.u64 %d21, %d21, 1;\nbra L_dr_ex;\n")
+        self.write("L_dr_exd:\nsetp.le.f32 %p1, %f11, 0f00000000;\n@%p1 bra L_dr_row;\nmov.f32 %f12, 0f00000000;\nmov.u64 %d21, 0;\nL_dr_mn:\nsetp.ge.u64 %p1, %d21, %d4;\n@%p1 bra L_dr_mnd;\ncvt.u32.u64 %r4, %d21;\nshl.b32 %r4, %r4, 2;\nadd.u32 %r4, %r2, %r4;\nld.shared.f32 %f6, [%r4];\ndiv.rn.f32 %f6, %f6, %f11;\nst.shared.f32 [%r4], %f6;\n")
+        self.write("mul.lo.u64 %d22, %d21, %d14;\nadd.u64 %d22, %d22, %d3;\nmov.f32 %f7, 0f00000000;\nmov.u64 %d16, 0;\nL_dr_mg:\nsetp.ge.u64 %p2, %d16, %d3;\n@%p2 bra L_dr_mgd;\nadd.u64 %d18, %d11, %d19;\nadd.u64 %d18, %d18, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d6, %d18;\nld.global.f32 %f8, [%d23];\n")
+        self.write("add.u64 %d18, %d22, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d7, %d18;\nld.global.f32 %f9, [%d23];\nmul.rn.f32 %f8, %f8, %f9;\nadd.rn.f32 %f7, %f7, %f8;\nadd.u64 %d16, %d16, 1;\nbra L_dr_mg;\nL_dr_mgd:\nmul.rn.f32 %f6, %f6, %f7;\nadd.rn.f32 %f12, %f12, %f6;\nadd.u64 %d21, %d21, 1;\nbra L_dr_mn;\n")
+        self.write("L_dr_mnd:\nmov.u64 %d21, 0;\nL_dr_bp:\nsetp.ge.u64 %p1, %d21, %d4;\n@%p1 bra L_dr_row;\ncvt.u32.u64 %r4, %d21;\nshl.b32 %r4, %r4, 2;\nadd.u32 %r4, %r2, %r4;\nld.shared.f32 %f6, [%r4];\nsetp.le.f32 %p2, %f6, 0f00000000;\n@%p2 bra L_dr_bpn;\n")
+        self.write("mul.lo.u64 %d22, %d21, %d14;\nmul.lo.u64 %d17, %d21, %d3;\nmov.f32 %f7, 0f00000000;\nmov.u64 %d16, 0;\nL_dr_bv:\nsetp.ge.u64 %p2, %d16, %d3;\n@%p2 bra L_dr_bvd;\nadd.u64 %d18, %d11, %d19;\nadd.u64 %d18, %d18, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d6, %d18;\nld.global.f32 %f8, [%d23];\n")
+        self.write("add.u64 %d18, %d22, %d3;\nadd.u64 %d18, %d18, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d7, %d18;\nld.global.f32 %f9, [%d23];\nmul.rn.f32 %f9, %f8, %f9;\nadd.rn.f32 %f7, %f7, %f9;\n")
+        self.write("add.u64 %d18, %d12, %d17;\nadd.u64 %d18, %d18, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d10, %d18;\nld.global.f32 %f10, [%d23];\nmul.rn.f32 %f9, %f6, %f8;\nadd.rn.f32 %f10, %f10, %f9;\nst.global.f32 [%d23], %f10;\nadd.u64 %d16, %d16, 1;\nbra L_dr_bv;\n")
+        self.write("L_dr_bvd:\nadd.u32 %r5, %r4, %r6;\nld.shared.f32 %f13, [%r5];\nsub.rn.f32 %f7, %f7, %f12;\nmul.rn.f32 %f7, %f6, %f7;\nmul.rn.f32 %f7, %f7, %f13;\nmul.rn.f32 %f7, %f7, %f1;\nmov.u64 %d16, 0;\n")
+        self.write("L_dr_bq:\nsetp.ge.u64 %p2, %d16, %d3;\n@%p2 bra L_dr_bpn;\nadd.u64 %d18, %d22, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d7, %d18;\nld.global.f32 %f8, [%d23];\nadd.u64 %d18, %d19, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d9, %d18;\nld.global.f32 %f9, [%d23];\nmul.rn.f32 %f8, %f7, %f8;\nadd.rn.f32 %f9, %f9, %f8;\nst.global.f32 [%d23], %f9;\n")
+        self.write("add.u64 %d23, %d6, %d18;\nld.global.f32 %f8, [%d23];\nadd.u64 %d18, %d17, %d16;\nshl.b64 %d18, %d18, 2;\nadd.u64 %d23, %d10, %d18;\nld.global.f32 %f9, [%d23];\nmul.rn.f32 %f8, %f7, %f8;\nadd.rn.f32 %f9, %f9, %f8;\nst.global.f32 [%d23], %f9;\nadd.u64 %d16, %d16, 1;\nbra L_dr_bq;\nL_dr_bpn:\nadd.u64 %d21, %d21, 1;\nbra L_dr_bp;\n}\n")
+    }
+}
+
+Script : Self {
+    fn write(self: &var Self, text: Text) -> usize {
+        let bytes: [u8; width] = [blank; width]
+        const size = text.write(&var bytes, 0)
+        const end = self.cursor + size
+        early size == width || end > capacity => capacity + 1
+        early self.source.len() > 0 => self.check(text, end)
+        early end > self.target.len() => capacity + 1
+        for index in 0..size {
+            self.target[self.cursor + index] = bytes[index]
+        }
+        end
+    }
+    fn check(self: &Self, text: Text, end: usize) -> usize {
+        early end > self.source.len() || &self.source[self.cursor..end] != text => capacity + 1
+        end
+    }
+    fn put(self: &var Self, text: Text) {
+        self.cursor = self.write(text)
+    }
+    fn latch(self: &var Self) {
+        self.put("\nkernel void latch(device const float* inp [[buffer(0)]], device float* bank [[buffer(1)]], device float* out [[buffer(2)]], device float* tr [[buffer(3)]], device float* met [[buffer(4)]],\n")
+        self.put("    constant ulong& batches [[buffer(5)]], constant ulong& rows [[buffer(6)]], constant ulong& span [[buffer(7)]], constant ulong& slots [[buffer(8)]], constant ulong& width [[buffer(9)]],\n")
+        self.put("    constant ulong& tbits [[buffer(10)]], constant ulong& fbits [[buffer(11)]], uint3 bid [[threadgroup_position_in_grid]], threadgroup float* smem [[threadgroup(0)]]) {\n")
+        self.put("    ulong b = bid.x; if (b >= batches) return;\n    ulong size = rows * span, unit = span * 2 + 1, line = span * 2 + 2;\n")
+        self.put("    device const float* en = inp + b * (rows + size * 3); device const float* q = en + rows; device const float* k = q + size; device const float* v = k + size;\n")
+        self.put("    bank += b * slots * unit; out += b * size; tr += b * rows * line; met += b * 2;\n")
+        self.put("    float tube = max(as_type<float>(uint(tbits)), 0.0001f), safe = max(as_type<float>(uint(fbits)), 0.000001f);\n")
+        self.put("    float scale = 1.0f / precise::sqrt(float(span)), root = precise::sqrt(2.0f * precise::log(float(width))), keep = (float(width) - 1.0f) / float(width);\n")
+        self.put("    float ms = met[0], seen = met[1];\n    for (ulong r = 0; r < rows; ++r) {\n        float lv = en[r]; bool fresh = seen <= 0.0f;\n")
+        self.put("        float sigma = fresh ? (lv > safe ? lv : 0.25f) : ms; float lim = sigma * root;\n")
+        self.put("        uint cnt = 0; float peak = 0.0f;\n        for (ulong s = 0; s < slots; ++s) { float w = bank[s * unit + span * 2]; if (w <= 0.0f) continue;\n")
+        self.put("            float dot = 0.0f; for (ulong l = 0; l < span; ++l) dot = dot + q[r * span + l] * bank[s * unit + l];\n")
+        self.put("            Sample sp = evaluate(dot * scale, 1.0f - w, tube); smem[s] = sp.value; if (cnt == 0 || sp.value > peak) peak = sp.value; cnt += 1; }\n")
+        self.put("        for (ulong l = 0; l < span; ++l) out[r * span + l] = 0.0f;\n        if (cnt > 0) { float sum = 0.0f;\n")
+        self.put("            for (ulong s = 0; s < slots; ++s) { float t = bank[s * unit + span * 2] > 0.0f ? precise::exp(smem[s] - peak) : 0.0f; smem[s] = t; sum = sum + t; }\n")
+        self.put("            if (sum > 0.0f) for (ulong s = 0; s < slots; ++s) { float p = smem[s] / sum; for (ulong l = 0; l < span; ++l) out[r * span + l] = out[r * span + l] + p * bank[s * unit + span + l]; } }\n")
+        self.put("        float ex = (!fresh && lv > lim) ? (lv - lim) : 0.0f; float g = ex > 0.0f ? ex / (ex + sigma) : 0.0f;\n")
+        self.put("        float cl = lv < lim ? lv : lim; float nx = fresh ? sigma : keep * sigma + (1.0f - keep) * cl; ms = nx > safe ? nx : safe; seen = seen + 1.0f;\n")
+        self.put("        ulong best = 0; float low = bank[span * 2]; for (ulong s = 1; s < slots; ++s) { float w = bank[s * unit + span * 2]; if (w < low) { best = s; low = w; } }\n")
+        self.put("        bool wr = g > 0.0f && g >= low; device float* dst = tr + r * line;\n")
+        self.put("        for (ulong l = 0; l < span; ++l) { dst[l] = bank[best * unit + l]; dst[span + l] = bank[best * unit + span + l]; }\n")
+        self.put("        dst[span * 2] = low; dst[span * 2 + 1] = wr ? float(best) : -1.0f;\n")
+        self.put("        if (wr) { for (ulong l = 0; l < span; ++l) { bank[best * unit + l] = k[r * span + l]; bank[best * unit + span + l] = v[r * span + l]; } bank[best * unit + span * 2] = g; }\n")
+        self.put("    }\n    met[0] = ms; met[1] = seen;\n}\n")
+    }
+    fn drain(self: &var Self) {
+        self.put("\nkernel void drain(device const float* inp [[buffer(0)]], device float* bank [[buffer(1)]], device const float* tr [[buffer(2)]], device float* grad [[buffer(3)]], device float* work [[buffer(4)]],\n")
+        self.put("    constant ulong& batches [[buffer(5)]], constant ulong& rows [[buffer(6)]], constant ulong& span [[buffer(7)]], constant ulong& slots [[buffer(8)]], constant ulong& tbits [[buffer(9)]],\n")
+        self.put("    uint3 bid [[threadgroup_position_in_grid]], threadgroup float* smem [[threadgroup(0)]]) {\n")
+        self.put("    ulong b = bid.x; if (b >= batches) return;\n    ulong size = rows * span, split = slots * span, unit = span * 2 + 1, line = span * 2 + 2;\n")
+        self.put("    device const float* q = inp + b * size * 2; device const float* sd = q + size; bank += b * slots * unit; tr += b * rows * line;\n")
+        self.put("    device float* dq = grad + b * size * 3; device float* dk = dq + size; device float* dv = dk + size; work += b * split * 2;\n")
+        self.put("    float tube = max(as_type<float>(uint(tbits)), 0.0001f), scale = 1.0f / precise::sqrt(float(span));\n")
+        self.put("    for (ulong i = 0; i < size * 3; ++i) dq[i] = 0.0f; for (ulong i = 0; i < split * 2; ++i) work[i] = 0.0f;\n")
+        self.put("    for (ulong off = 0; off < rows; ++off) { ulong r = rows - 1 - off; device const float* src = tr + r * line; float tag = src[span * 2 + 1];\n")
+        self.put("        if (tag >= 0.0f) { ulong t = ulong(tag); for (ulong l = 0; l < span; ++l) { dk[r * span + l] = work[t * span + l]; dv[r * span + l] = work[split + t * span + l];\n")
+        self.put("            work[t * span + l] = 0.0f; work[split + t * span + l] = 0.0f; bank[t * unit + l] = src[l]; bank[t * unit + span + l] = src[span + l]; } bank[t * unit + span * 2] = src[span * 2]; }\n")
+        self.put("        uint cnt = 0; float peak = 0.0f; for (ulong s = 0; s < slots; ++s) { float w = bank[s * unit + span * 2]; if (w <= 0.0f) continue;\n")
+        self.put("            float dot = 0.0f; for (ulong l = 0; l < span; ++l) dot = dot + q[r * span + l] * bank[s * unit + l];\n")
+        self.put("            Sample sp = evaluate(dot * scale, 1.0f - w, tube); smem[s] = sp.value; smem[slots + s] = sp.left; if (cnt == 0 || sp.value > peak) peak = sp.value; cnt += 1; }\n")
+        self.put("        if (cnt == 0) continue; float sum = 0.0f; for (ulong s = 0; s < slots; ++s) { float t = bank[s * unit + span * 2] > 0.0f ? precise::exp(smem[s] - peak) : 0.0f; smem[s] = t; sum = sum + t; }\n")
+        self.put("        if (sum <= 0.0f) continue; float mean = 0.0f; for (ulong s = 0; s < slots; ++s) { float p = smem[s] / sum; smem[s] = p;\n")
+        self.put("            float g = 0.0f; for (ulong l = 0; l < span; ++l) g = g + sd[r * span + l] * bank[s * unit + span + l]; mean = mean + p * g; }\n")
+        self.put("        for (ulong s = 0; s < slots; ++s) { float p = smem[s]; if (p <= 0.0f) continue; float g = 0.0f;\n")
+        self.put("            for (ulong l = 0; l < span; ++l) { float sv = sd[r * span + l]; g = g + sv * bank[s * unit + span + l]; work[split + s * span + l] = work[split + s * span + l] + p * sv; }\n")
+        self.put("            float push = p * (g - mean) * smem[slots + s] * scale;\n")
+        self.put("            for (ulong l = 0; l < span; ++l) { dq[r * span + l] = dq[r * span + l] + push * bank[s * unit + l]; work[s * span + l] = work[s * span + l] + push * q[r * span + l]; } }\n")
+        self.put("    }\n}\n")
+    }
+}
+
+pub fn emit(target: &var [u8], start: usize) -> usize {
+    let page = Page { data: target, cursor: start, failed: false }
+    page.latch()
+    page.drain()
+    early page.failed => 0
+    page.cursor
+}
+
+pub fn metal(target: &var [u8], source: &[u8], start: usize) -> usize {
+    let script = Script { target, source, cursor: start }
+    script.latch()
+    script.drain()
+    early script.cursor > capacity => 0
+    script.cursor
+}

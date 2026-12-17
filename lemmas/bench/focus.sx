@@ -119,7 +119,7 @@ fn mix(span: [usize; 2], table: &var [f32]) -> bool {
         const base = row * span[0]
         let top = table[base] * factor
         for column in 1..span[0] {
-            top = pick(table[base + column] * factor > top, table[base + column] * factor, top)
+            top = pick(top < table[base + column] * factor, table[base + column] * factor, top)
         }
         let sum = zero
         for column in 0..span[0] {
@@ -167,7 +167,7 @@ fn advance(run: Run, store: &var [f32]) -> bool {
     store[(map[0] * 3)..(map[0] * 4)].copy(&work)
     early !run.host.multiply(matrix.Grid { batches: 1, rows: run.shape.rows, inner: run.shape.columns, columns: map[2] }, matrix.Product { left: &work, right: &run.weights[(map[4] + run.shape.columns)..(map[4] + run.shape.columns + run.shape.columns * map[2])], output: &var store[map[8]..map[9]] }, run.ledger) => false
     for index in 0..(run.shape.rows * map[2]) {
-        store[map[8] + index] = pick(store[map[8] + index] > zero, store[map[8] + index], zero)
+        store[map[8] + index] = pick(zero < store[map[8] + index], store[map[8] + index], zero)
     }
     early !run.host.multiply(matrix.Grid { batches: 1, rows: run.shape.rows, inner: map[2], columns: run.shape.columns }, matrix.Product { left: &store[map[8]..map[9]], right: &run.weights[(map[4] + run.shape.columns + run.shape.columns * map[2])..], output: &var work }, run.ledger) => false
     add(run.outputs, &work, run.shape.scale())
@@ -201,7 +201,7 @@ fn unwind(trace: Trace, store: &[f32]) -> bool {
     early !add(&var work, trace.seeds, trace.shape.scale()) => false
     early !back(matrix.Grid { batches: 1, rows: trace.shape.rows, inner: map[2], columns: trace.shape.columns }, Step { left: &store[map[8]..map[9]], right: &trace.weights[(map[4] + trace.shape.columns + trace.shape.columns * map[2])..], seeds: &work, down: &var unit, kernel: &var trace.slopes[(map[4] + trace.shape.columns + trace.shape.columns * map[2])..], ledger: trace.ledger }, trace.host) => false
     for index in 0..(trace.shape.rows * map[2]) {
-        unit[index] = pick(store[map[8] + index] > zero, unit[index], zero)
+        unit[index] = pick(zero < store[map[8] + index], unit[index], zero)
     }
     early !back(matrix.Grid { batches: 1, rows: trace.shape.rows, inner: trace.shape.columns, columns: map[2] }, Step { left: &store[(map[0] * 3)..(map[0] * 4)], right: &trace.weights[(map[4] + trace.shape.columns)..(map[4] + trace.shape.columns + trace.shape.columns * map[2])], seeds: &unit, down: &var down, kernel: &var trace.slopes[(map[4] + trace.shape.columns)..(map[4] + trace.shape.columns + trace.shape.columns * map[2])], ledger: trace.ledger }, trace.host) => false
     early !layer.reduce(matrix.Extent { rows: trace.shape.rows, columns: trace.shape.columns, floor: trace.shape.floor }, layer.Norm { inputs: &store[(map[0] * 2)..(map[0] * 3)], weights: &trace.weights[map[4]..(map[4] + trace.shape.columns)], scales: &store[(map[0] * 4 + trace.shape.rows)..map[5]], seeds: &down, down: &var branch, scale: &var trace.slopes[map[4]..(map[4] + trace.shape.columns)] }) => false
@@ -292,7 +292,7 @@ Label : Self {
             let next = train.Step { carry, weights: &var state.weights[..total], scales: &var scales, slopes: &slopes }
             early tagged && !next.advance(state.plan, step) => Option.none
             early tagged => continue
-            early !pair.bounded(train.bound(&var slopes, pick(state.plan.clip > zero, state.plan.clip, one / (one + one)))) => Option.none
+            early !pair.bounded(train.bound(&var slopes, pick(zero < state.plan.clip, state.plan.clip, one / (one + one)))) => Option.none
             early !add(state.weights, &slopes, zero - state.plan.rate) => Option.none
         }
         Option.some([before, self.check(Run { host, shape, weights: state.weights, outputs: &var outputs, ledger: state.ledger })?])

@@ -160,7 +160,9 @@ pub fn valid(source: &[u8]) -> bool {
     early !contains(source, ".visible .entry scatter(") => false
     early !contains(source, ".visible .entry rewind(") => false
     early !contains(source, ".visible .entry restore(") => false
-    contains(source, ".visible .entry adapt(")
+    early !contains(source, ".visible .entry adapt(") => false
+    early !contains(source, ".visible .entry latch(") => false
+    contains(source, ".visible .entry drain(")
 }
 
 pub view Data {

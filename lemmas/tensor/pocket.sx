@@ -63,7 +63,7 @@ Entry : Self {
         pair.bounded(self.weight)
     }
     fn promote(self: &Self, value: f32) -> bool {
-        value.abs() > 20.0 || self.depth > 1 || self.grade > 0
+        !(value.abs() <= 20.0) || self.depth > 1 || self.grade > 0
     }
 }
 
@@ -164,7 +164,7 @@ fn fold(high: &var [f32], low: &var [f32], index: usize, delta: f32) {
 }
 
 fn maximum(left: f32, right: f32) -> f32 {
-    early left > right => left
+    early right < left => left
     right
 }
 

@@ -1,0 +1,152 @@
+import digest.{gate, model}
+import kernel.budget
+import stack.{chain, layer, loss, step, train}
+import tensor.{matrix, pair, pocket}
+
+const zero: f32 = 0.0
+
+fn unwind(trace: chain.Trace, store: &[f32], bank: chain.Bank) -> bool {
+    const shape = trace.shape
+    const width = shape.columns
+    const rows = shape.rows
+    const size = rows * width
+    const map = model.plan(shape)
+    const span = map.span
+    const slab = rows * span
+    const rates = width
+    const mix = width * 3
+    const scale = (&shape).scale()
+    let pull = List.filled(size, zero)
+    let work = List.filled(size, zero)
+    let side = List.filled(size, zero)
+    let extra = List.filled(size, zero)
+    let beam = List.filled(slab, zero)
+    let drift = List.filled(slab, zero)
+    let shift = List.filled(slab, zero)
+    let turn = List.filled(slab, zero)
+    let scratch = List.filled(gate.slots * span * 2, zero)
+    let copy = List.filled(map.bank, zero)
+    for index in 0..size {
+        pull[index] = scale * trace.seeds[index]
+    }
+    const mark = size * 5 + rows
+    const band = mark + slab * 4
+    const tail = band + map.bank
+    copy[..map.bank].copy(&store[band..tail])
+    const lift = matrix.Grid { batches: 1, rows, inner: span, columns: width }
+    early !step.back(lift, step.Span { left: &store[(mark + slab * 3)..band], right: &trace.weights[(map.base + map.area * 3)..], seeds: &pull, down: &var beam, kernel: &var trace.slopes[(map.base + map.area * 3)..] }, bank.ledger) => false
+    const rule = model.rule(shape)
+    const pulse = gate.Pulse { query: &store[mark..(mark + slab)], seed: &beam, trace: &store[tail..(tail + map.trace)] }
+    const curve = gate.Curve { bank: &var copy, query: &var drift, key: &var shift, value: &var turn, work: &var scratch }
+    early !(&rule).backward(pulse, curve, bank.ledger) => false
+    const down = matrix.Grid { batches: 1, rows, inner: width, columns: span }
+    early !step.back(down, step.Span { left: &store[size..(size * 2)], right: &trace.weights[map.base..(map.base + map.area)], seeds: &drift, down: &var extra, kernel: &var trace.slopes[map.base..(map.base + map.area)] }, bank.ledger) => false
+    early !step.back(down, step.Span { left: &store[size..(size * 2)], right: &trace.weights[(map.base + map.area)..(map.base + map.area * 2)], seeds: &shift, down: &var work, kernel: &var trace.slopes[(map.base + map.area)..(map.base + map.area * 2)] }, bank.ledger) => false
+    early !step.add(&var extra, &work, 1.0) => false
+    early !step.back(down, step.Span { left: &store[size..(size * 2)], right: &trace.weights[(map.base + map.area * 2)..(map.base + map.area * 3)], seeds: &turn, down: &var work, kernel: &var trace.slopes[(map.base + map.area * 2)..(map.base + map.area * 3)] }, bank.ledger) => false
+    early !step.add(&var extra, &work, 1.0) => false
+    const local = pocket.Frame { rows, columns: width, count: width, tube: shape.tube }
+    early !layer.evaluate(local, layer.Branch { inputs: &store[(size * 4)..(size * 5)], entries: trace.entries, seeds: &pull, down: &var side, weights: bank.extra }) => false
+    early !step.add(&var pull, &side, 1.0) => false
+    const square = matrix.Grid { batches: 1, rows, inner: width, columns: width }
+    let core = List.filled(size, zero)
+    early !step.back(square, step.Span { left: &store[(size * 2)..(size * 3)], right: &trace.weights[mix..map.base], seeds: &pull, down: &var core, kernel: &var trace.slopes[mix..map.base] }, bank.ledger) => false
+    const echo = step.Echo { rates: &trace.weights[rates..mix], deltas: trace.deltas, position: &store[(size * 2)..(size * 3)], speed: &store[(size * 3)..(size * 4)], seeds: &core }
+    early !step.rewind([rows, width], echo, step.Drift { down: &var work, rate: &var trace.slopes[rates..mix], steps: bank.steps }) => false
+    early !step.add(&var work, &extra, 1.0) => false
+    const extent = matrix.Extent { rows, columns: width, floor: shape.floor }
+    early !layer.reduce(extent, layer.Norm { inputs: &store[..size], weights: &trace.weights[..width], scales: &store[(size * 5)..(size * 5 + rows)], seeds: &work, down: &var side, scale: &var trace.slopes[..width] }) => false
+    step.add(trace.seeds, &side, 1.0)
+}
+
+pub fn backward(trace: chain.Trace, store: &[f32], bank: chain.Bank) -> bool {
+    const shape = trace.shape
+    const width = shape.columns
+    const size = shape.rows * width
+    const frame = model.plan(shape).frame
+    const total = model.stride(width)
+    early !(&shape).valid() || !step.bounded(trace.seeds, size) || !step.bounded(trace.deltas, size) => false
+    early !step.bounded(trace.weights, shape.depth * total) || trace.slopes.len() < shape.depth * total => false
+    early trace.entries.len() < shape.depth * width || bank.extra.len() < shape.depth * width || store.len() < shape.depth * frame => false
+    early !step.clear(bank.steps, size) => false
+    let local = List.filled(size, zero)
+    for offset in 0..shape.depth {
+        const level = shape.depth - 1 - offset
+        const at = level * total
+        const slot = level * width
+        const sub = chain.Trace { shape, weights: &trace.weights[at..(at + total)], deltas: trace.deltas, entries: &trace.entries[slot..(slot + width)], seeds: trace.seeds, slopes: &var trace.slopes[at..(at + total)] }
+        early !unwind(sub, &store[(level * frame)..((level + 1) * frame)], chain.Bank { extra: &var bank.extra[slot..(slot + width)], steps: &var local, ledger: bank.ledger }) => false
+        early !step.add(bank.steps, &local, 1.0) => false
+    }
+    true
+}
+
+pub fn valid(shape: layer.Shape, batch: chain.Batch) -> bool {
+    const size = shape.rows * shape.columns
+    early !(&shape).valid() || size == 0 => false
+    early batch.inputs.len() < size || batch.inputs.len() % size != 0 => false
+    const batches = batch.inputs.len() / size
+    early batch.deltas.len() < batch.inputs.len() || batch.labels.len() < batches * shape.rows => false
+    early !(&batch.head).valid() || batch.head.columns != shape.columns || batch.head.rows > shape.rows => false
+    const tail = shape.rows - batch.head.rows
+    for item in 0..batches {
+        for row in tail..shape.rows {
+            early batch.labels[item * shape.rows + row] >= batch.head.count => false
+        }
+    }
+    true
+}
+
+pub fn fit(task: chain.Task, batch: chain.Batch, store: chain.Store, ledger: &var budget.Budget) -> Option<f32> {
+    const shape = task.shape
+    const width = shape.columns
+    const size = shape.rows * width
+    const total = shape.depth * model.stride(width)
+    const extra = shape.depth * width
+    const frame = model.plan(shape).frame
+    early task.plan.steps == 0 || !valid(shape, batch) => Option.none
+    early store.weights.len() < total || store.entries.len() < extra => Option.none
+    const batches = batch.inputs.len() / size
+    const tail = shape.rows - batch.head.rows
+    let outputs = List.filled(size, zero)
+    let seeds = List.filled(size, zero)
+    let slopes = List.filled(total + extra, zero)
+    let scales = List.filled(total + extra, zero)
+    let gains = List.filled(extra, zero)
+    let steps = List.filled(size, zero)
+    let cache = List.filled(shape.depth * frame, zero)
+    let pool = Pool.new<pair.Carry>()
+    for index in 0..total {
+        const slot: Id<pair.Carry> = pool <- pair.lift(store.weights[index])
+        early slot.index() != index => Option.none
+    }
+    for index in 0..extra {
+        const slot: Id<pair.Carry> = pool <- pair.lift(store.entries[index].weight)
+        early slot.index() != total + index => Option.none
+    }
+    let carry = &var pool[pool.all()]
+    let last = zero
+    for turn in 0..task.plan.steps {
+        const slot = turn % batches
+        const start = slot * size
+        const mark = slot * shape.rows
+        const run = model.Run { shape, weights: store.weights, deltas: &batch.deltas[start..(start + size)], entries: store.entries, outputs: &var outputs, ledger }
+        const marks = model.record(&batch.inputs[start..(start + size)], run, &var cache)?
+        early marks > shape.depth * shape.rows => Option.none
+        early !step.clear(&var seeds, size) => Option.none
+        last = loss.entropy(batch.head, &batch.labels[(mark + tail)..(mark + shape.rows)], &outputs[(tail * width)..size], &var seeds[(tail * width)..size])?
+        early !backward(chain.Trace { shape, weights: store.weights, deltas: &batch.deltas[start..(start + size)], entries: store.entries, seeds: &var seeds, slopes: &var slopes[..total] }, &cache, chain.Bank { extra: &var slopes[total..(total + extra)], steps: &var steps, ledger }) => Option.none
+        early train.bound(&var slopes, 1.0) < zero => Option.none
+        early !step.tune(turn, task.plan, loss.State { carry: &var carry[..total], weights: &var store.weights[..total], scales: &var scales[..total], slopes: &slopes[..total] }) => Option.none
+        for index in 0..extra {
+            gains[index] = store.entries[index].weight
+        }
+        early !step.tune(turn, task.plan, loss.State { carry: &var carry[total..(total + extra)], weights: &var gains, scales: &var scales[total..(total + extra)], slopes: &slopes[total..(total + extra)] }) => Option.none
+        for index in 0..extra {
+            let entry = store.entries[index]
+            entry.weight = gains[index]
+            store.entries[index] = entry
+        }
+    }
+    Option.some(last)
+}

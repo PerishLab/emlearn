@@ -139,8 +139,8 @@ fn wrap(angle: f32) -> f32 {
 }
 
 fn positive(value: f32) -> f32 {
-    early value > 0.0 => value
-    0.0
+    early value <= 0.0 => 0.0
+    value
 }
 
 fn compose(left: State, right: State) -> State {
@@ -279,7 +279,7 @@ pub fn row(extent: Extent, inputs: &[f32], index: usize) -> f32 {
         }
     }
     const minimum: f32 = 1.0e-12
-    const floor = pick(extent.floor > minimum, extent.floor, minimum)
+    const floor = pick(minimum < extent.floor, extent.floor, minimum)
     1.0 / (tree[0] / extent.columns.as<f32>() + floor).sqrt()
 }
 

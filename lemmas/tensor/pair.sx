@@ -126,7 +126,8 @@ fn expand(value: f64) -> f32 {
 }
 
 pub fn power(value: f32) -> f32 {
-    early value > 88.7228 => scalar.infinity().as<f32>()
+    const flip: f32 = 0.0 - value
+    early flip < -88.7228 => scalar.infinity().as<f32>()
     early value < -103.97 => 0.0
     early !bounded(value) => value
     early scalar.floor(0.5) != 0.0 => expand(value.as<f64>())
@@ -138,14 +139,16 @@ pub fn log(value: f32) -> f32 {
 }
 
 pub fn margin(value: f32) -> f32 {
+    const zero: f32 = 0.0
     const delta = value.as<f64>()
-    early value.abs() >= 0.25 => scalar.log(1.0 + delta).as<f32>()
+    early zero + 0.25 <= value.abs() => scalar.log(1.0 + delta).as<f32>()
     const tail = 0.25 - delta * (0.2 - delta / 6.0)
     (delta * (1.0 - delta * (0.5 - delta * (1.0 / 3.0 - delta * tail)))).as<f32>()
 }
 
 fn mirror(angle: f64) -> f64 {
-    early angle > 1.5707963267948966 => 3.141592653589793 - angle
+    const half: f64 = 1.5707963267948966
+    early half < angle => 3.141592653589793 - angle
     early angle < -1.5707963267948966 => -3.141592653589793 - angle
     angle
 }
@@ -177,9 +180,10 @@ pub fn turn(angle: f32) -> f32 {
 }
 
 pub fn hammer(value: f32) -> f32 {
+    const zero: f32 = 0.0
     early !bounded(value) => value
     const size = value.abs()
-    early size > 65536.0 => (scalar.log(size.as<f64>()) + 0.6931471805599453).as<f32>().copysign(value)
+    early zero + 65536.0 < size => (scalar.log(size.as<f64>()) + 0.6931471805599453).as<f32>().copysign(value)
     const square = size * size
     const root = (square + 1.0).sqrt()
     margin(size + square / (root + 1.0)).copysign(value)
@@ -196,15 +200,17 @@ fn decay(value: f32) -> f32 {
 }
 
 fn valve(value: f32) -> Gain {
-    early value > 32.0 => Gain { value, rate: 1.0 }
+    const zero: f32 = 0.0
+    early zero + 32.0 < value => Gain { value, rate: 1.0 }
     const rate = decay(0.0 - value.abs())
     early value < -32.0 => Gain { value: rate, rate }
-    early value > 0.0 => Gain { value: value + margin(rate), rate: 1.0 / (rate + 1.0) }
+    early zero < value => Gain { value: value + margin(rate), rate: 1.0 / (rate + 1.0) }
     Gain { value: margin(rate), rate: rate / (rate + 1.0) }
 }
 
 fn floor(tube: f32) -> f32 {
-    early tube > 0.0001 => tube
+    const zero: f32 = 0.0
+    early zero + 0.0001 < tube => tube
     0.0001
 }
 
@@ -216,10 +222,11 @@ fn upper(value: f32, gain: Gain) -> Sample {
 }
 
 pub fn operator(operands: Operands, tube: f32) -> Sample {
+    const flip: f32 = 0.0 - operands.left
     const gate = valve(operands.right)
     const width = floor(tube) + gate.value
     const gain = Gain { value: 0.0 - log(width), rate: (gate.rate * -1.0) / width }
-    early operands.left > 20.0 => upper(operands.left, gain)
+    early flip < -20.0 => upper(operands.left, gain)
     const rate = decay(operands.left)
     const total = sum(rate, gain.value).collapse()
     const root = (total * total + 1.0).sqrt()

@@ -81,7 +81,7 @@ Shape : Self {
         early self.depth == 0 || self.rows == 0 => false
         early self.columns == 0 || !pair.bounded(self.floor) => false
         early !pair.bounded(self.tube) || !pair.bounded(self.gain) => false
-        self.tube > 0.0 && self.gain > 0.0
+        zero < self.tube && zero < self.gain
     }
     pub fn stride(self: &Self) -> usize {
         self.columns + self.rows * 2 + self.columns * self.columns
@@ -246,12 +246,12 @@ pub fn scan(wave: matrix.Wave, state: Wave, step: Pulse) -> bool {
     early step.drift.len() < size || !clear(step.rate, wave.channels * 2) => false
     for channel in 0..wave.channels {
         const slot = channel * 2
-        const loss: f32 = pick(state.rates[slot] > zero, state.rates[slot], zero)
+        const loss: f32 = pick(zero < state.rates[slot], state.rates[slot], zero)
         let position = zero
         let speed = zero
         for offset in 0..wave.steps {
             const index = (channel + 1) * wave.steps - 1 - offset
-            const delta: f32 = pick(state.deltas[index] > zero, state.deltas[index], zero)
+            const delta: f32 = pick(zero < state.deltas[index], state.deltas[index], zero)
             const decay = pair.power(zero - loss * delta)
             const sine = pair.sine(zero - state.rates[slot + 1] * delta)
             const turn = pair.turn(zero - state.rates[slot + 1] * delta)

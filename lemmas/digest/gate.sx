@@ -1,0 +1,323 @@
+import kernel.budget
+import tensor.pair
+
+const zero: f32 = 0.0
+pub const slots: usize = 16
+
+pub struct Rule {
+    pub rows: usize
+    pub span: usize
+    pub width: usize
+    pub tube: f32
+    pub floor: f32
+}
+
+Rule : Copy {}
+
+pub view Input {
+    pub mass: &[f32]
+    pub query: &[f32]
+    pub key: &[f32]
+    pub value: &[f32]
+}
+
+pub view Store {
+    pub bank: &var [f32]
+    pub tally: &var [f32]
+    pub output: &var [f32]
+    pub trace: &var [f32]
+}
+
+pub view Pulse {
+    pub query: &[f32]
+    pub seed: &[f32]
+    pub trace: &[f32]
+}
+
+pub view Curve {
+    pub bank: &var [f32]
+    pub query: &var [f32]
+    pub key: &var [f32]
+    pub value: &var [f32]
+    pub work: &var [f32]
+}
+
+struct Write {
+    offset: usize
+    span: usize
+    gate: f32
+}
+
+Write : Copy {}
+
+pub fn heads(width: usize) -> usize {
+    pick(width >= 128, width / 8, pick(width >= 8, width / 4, 2))
+}
+
+pub fn stride(span: usize) -> usize {
+    span * 2 + 1
+}
+
+pub fn bank(width: usize) -> usize {
+    slots * stride(heads(width))
+}
+
+pub fn record(span: usize) -> usize {
+    stride(span) + 1
+}
+
+pub fn trace(rows: usize, width: usize) -> usize {
+    rows * record(heads(width))
+}
+
+pub fn ceiling(noise: f32, width: usize) -> f32 {
+    const two: f32 = 2.0
+    noise * (two * pair.log(width.as<f32>())).sqrt()
+}
+
+pub fn decay(width: usize) -> f32 {
+    const one: f32 = 1.0
+    (width.as<f32>() - one) / width.as<f32>()
+}
+
+pub fn mass(row: &[f32], floor: f32) -> f32 {
+    let sum = zero
+    for index in 0..row.len() {
+        sum = sum + row[index] * row[index]
+    }
+    const safe: f32 = pick(zero + 0.000001 < floor, floor, 0.000001)
+    (sum / row.len().as<f32>() + safe).sqrt()
+}
+
+fn choose(bank: &[f32], span: usize) -> usize {
+    let best: usize = 0
+    let low = bank[span * 2]
+    for slot in 1..slots {
+        const weight = bank[slot * stride(span) + span * 2]
+        const lower = weight < low
+        best = pick(lower, slot, best)
+        low = pick(lower, weight, low)
+    }
+    best
+}
+
+fn settle(saved: bool, mark: Write, input: Input, bank: &var [f32]) -> bool {
+    early !saved => false
+    for lane in 0..mark.span {
+        bank[mark.offset + lane] = input.key[lane]
+        bank[mark.offset + mark.span + lane] = input.value[lane]
+    }
+    bank[mark.offset + mark.span * 2] = mark.gate
+    true
+}
+
+fn cache(saved: bool, mark: Write, input: Input, store: Store) -> bool {
+    for lane in 0..mark.span {
+        store.trace[lane] = store.bank[mark.offset + lane]
+        store.trace[mark.span + lane] = store.bank[mark.offset + mark.span + lane]
+    }
+    store.trace[mark.span * 2] = store.bank[mark.offset + mark.span * 2]
+    store.trace[mark.span * 2 + 1] = pick(saved, (mark.offset / stride(mark.span)).as<f32>(), zero - 1.0)
+    settle(saved, mark, input, store.bank)
+}
+
+fn bounded(data: &[f32], limit: usize) -> bool {
+    early data.len() < limit => false
+    for index in 0..limit {
+        early !pair.bounded(data[index]) => false
+    }
+    true
+}
+
+Rule : Self {
+    pub fn valid(self: &Self) -> bool {
+        early self.rows == 0 || self.span == 0 || self.width < 2 => false
+        early !pair.bounded(self.tube) || !pair.bounded(self.floor) => false
+        zero < self.tube
+    }
+    fn score(self: &Self, query: &[f32], bank: &[f32], scores: &var [f32]) -> Option<f32> {
+        const span = self.span
+        const unit = stride(span)
+        const one: f32 = 1.0
+        const scale = one / span.as<f32>().sqrt()
+        let peak = zero
+        let count: usize = 0
+        for slot in 0..slots {
+            const base = slot * unit
+            const weight = bank[base + span * 2]
+            early weight <= zero => continue
+            let dot = zero
+            for lane in 0..span {
+                dot = dot + query[lane] * bank[base + lane]
+            }
+            const sample = pair.operator(pair.Operands { left: dot * scale, right: one - weight }, self.tube)
+            early !pair.bounded(dot) || !pair.bounded(sample.value) || !pair.bounded(sample.left) => Option.none
+            scores[slot] = sample.value
+            scores[slots + slot] = sample.left
+            peak = pick(count == 0 || peak < sample.value, sample.value, peak)
+            count += 1
+        }
+        early count == 0 => Option.some(zero)
+        let sum = zero
+        for slot in 0..slots {
+            const term: f32 = pick(zero < bank[slot * unit + span * 2], pair.power(scores[slot] - peak), zero)
+            scores[slot] = term
+            sum = sum + term
+        }
+        early !pair.bounded(sum) || sum <= zero => Option.none
+        for slot in 0..slots {
+            scores[slot] = scores[slot] / sum
+        }
+        Option.some(sum)
+    }
+    fn read(self: &Self, query: &[f32], bank: &[f32], output: &var [f32]) -> bool {
+        let scores: [f32; 32] = [zero; 32]
+        const span = self.span
+        for lane in 0..span {
+            output[lane] = zero
+        }
+        const total = switch self.score(query, bank, &var scores) {
+            Option.some(value) => value
+            Option.none => zero - 1.0
+        }
+        early total <= zero => total == zero
+        for slot in 0..slots {
+            for lane in 0..span {
+                output[lane] = output[lane] + scores[slot] * bank[slot * stride(span) + span + lane]
+            }
+        }
+        bounded(output, span)
+    }
+    pub fn ready(self: &Self, rows: usize, input: Input, store: Store) -> bool {
+        const size = rows * self.span
+        early !self.valid() || !bounded(input.mass, rows) || !bounded(input.query, size) => false
+        early !bounded(input.key, size) || !bounded(input.value, size) || !bounded(store.tally, 2) => false
+        bounded(store.bank, slots * stride(self.span)) && store.output.len() >= size
+    }
+    pub fn advance(self: &Self, input: Input, store: Store, save: bool) -> Option<bool> {
+        const span = self.span
+        const kept = !save || store.trace.len() >= record(span)
+        early !self.ready(1, input, store) || !kept => Option.none
+        const level = input.mass[0]
+        const safe: f32 = pick(zero + 0.000001 < self.floor, self.floor, 0.000001)
+        const fresh = store.tally[1] <= zero
+        const noise: f32 = pick(fresh, pick(safe < level, level, 0.25), store.tally[0])
+        const limit = ceiling(noise, self.width)
+        early !self.read(input.query, store.bank, store.output) => Option.none
+        const extra: f32 = pick(!fresh && limit < level, level - limit, zero)
+        const gate: f32 = pick(zero < extra, extra / (extra + noise), zero)
+        const next: f32 = pick(fresh, noise, decay(self.width) * noise + (1.0 - decay(self.width)) * pick(level < limit, level, limit))
+        early !pair.bounded(limit) || !pair.bounded(gate) || !pair.bounded(next) => Option.none
+        store.tally[0] = pick(safe < next, next, safe)
+        store.tally[1] = store.tally[1] + 1.0
+        const offset = choose(store.bank, span) * stride(span)
+        const mark = Write { offset, span, gate }
+        const saved = zero < gate && store.bank[offset + span * 2] <= gate
+        early save => Option.some(cache(saved, mark, input, store))
+        Option.some(settle(saved, mark, input, store.bank))
+    }
+    pub fn forward(self: &Self, input: Input, store: Store, ledger: &var budget.Budget) -> Option<usize> {
+        const span = self.span
+        const line = record(span)
+        early !self.ready(self.rows, input, store) => Option.none
+        early store.trace.len() < self.rows * line || !ledger.charge(self.rows * slots * span * 2 + 1) => Option.none
+        let marks: usize = 0
+        for row in 0..self.rows {
+            const start = row * span
+            const signal = Input { mass: &input.mass[row..(row + 1)], query: &input.query[start..(start + span)], key: &input.key[start..(start + span)], value: &input.value[start..(start + span)] }
+            const cell = Store { bank: store.bank, tally: store.tally, output: &var store.output[start..(start + span)], trace: &var store.trace[(row * line)..(row * line + line)] }
+            marks += pick(self.advance(signal, cell, true)?, 1, 0)
+        }
+        Option.some(marks)
+    }
+    fn pull(self: &Self, query: &[f32], seed: &[f32], curve: Curve) -> bool {
+        let scores: [f32; 32] = [zero; 32]
+        const total = switch self.score(query, curve.bank, &var scores) {
+            Option.some(value) => value
+            Option.none => zero - 1.0
+        }
+        early total <= zero => total == zero
+        const span = self.span
+        const unit = stride(span)
+        const split = slots * span
+        const one: f32 = 1.0
+        const scale = one / span.as<f32>().sqrt()
+        let mean = zero
+        for slot in 0..slots {
+            const share = scores[slot]
+            early share <= zero => continue
+            const base = slot * unit + span
+            let gain = zero
+            for lane in 0..span {
+                gain = gain + seed[lane] * curve.bank[base + lane]
+            }
+            mean = mean + share * gain
+            early !pair.bounded(gain) || !pair.bounded(mean) => false
+        }
+        for slot in 0..slots {
+            const share = scores[slot]
+            early share <= zero => continue
+            const base = slot * unit
+            const site = slot * span
+            let gain = zero
+            for lane in 0..span {
+                gain = gain + seed[lane] * curve.bank[base + span + lane]
+                curve.work[split + site + lane] = curve.work[split + site + lane] + share * seed[lane]
+            }
+            const push = share * (gain - mean) * scores[slots + slot] * scale
+            early !pair.bounded(gain) || !pair.bounded(push) => false
+            for lane in 0..span {
+                curve.query[lane] = curve.query[lane] + push * curve.bank[base + lane]
+                curve.work[site + lane] = curve.work[site + lane] + push * query[lane]
+            }
+        }
+        bounded(curve.query, span) && bounded(curve.work, split * 2)
+    }
+    fn restore(self: &Self, start: usize, source: &[f32], curve: Curve) -> bool {
+        const span = self.span
+        early !bounded(source, record(span)) => false
+        const tag = source[span * 2 + 1]
+        early tag < zero => tag == zero - 1.0
+        const inside = tag < slots.as<f32>()
+        const target: usize = pick(inside, tag.as<usize>(), 0)
+        early !inside || target.as<f32>() != tag => false
+        const base = target * stride(span)
+        const site = target * span
+        const split = slots * span
+        for lane in 0..span {
+            curve.key[start + lane] = curve.work[site + lane]
+            curve.value[start + lane] = curve.work[split + site + lane]
+            curve.work[site + lane] = zero
+            curve.work[split + site + lane] = zero
+            curve.bank[base + lane] = source[lane]
+            curve.bank[base + span + lane] = source[span + lane]
+        }
+        curve.bank[base + span * 2] = source[span * 2]
+        true
+    }
+    pub fn backward(self: &Self, pulse: Pulse, curve: Curve, ledger: &var budget.Budget) -> bool {
+        const span = self.span
+        const line = record(span)
+        const size = self.rows * span
+        early !self.valid() || !bounded(pulse.query, size) || !bounded(pulse.seed, size) => false
+        early !bounded(curve.bank, slots * stride(span)) || !bounded(pulse.trace, self.rows * line) => false
+        const room = curve.work.len() >= slots * span * 2 && curve.query.len() >= size
+        early !room || curve.key.len() < size || curve.value.len() < size => false
+        early !ledger.charge(self.rows * slots * span * 3 + 1) => false
+        for index in 0..size {
+            curve.query[index] = zero
+            curve.key[index] = zero
+            curve.value[index] = zero
+        }
+        for index in 0..(slots * span * 2) {
+            curve.work[index] = zero
+        }
+        for offset in 0..self.rows {
+            const row = self.rows - 1 - offset
+            const start = row * span
+            const kept = self.restore(start, &pulse.trace[(row * line)..(row * line + line)], Curve { bank: curve.bank, query: &var curve.query[start..(start + span)], key: curve.key, value: curve.value, work: curve.work })
+            early !kept || !self.pull(&pulse.query[start..(start + span)], &pulse.seed[start..(start + span)], Curve { bank: curve.bank, query: &var curve.query[start..(start + span)], key: curve.key, value: curve.value, work: curve.work }) => false
+        }
+        bounded(curve.key, size) && bounded(curve.value, size)
+    }
+}

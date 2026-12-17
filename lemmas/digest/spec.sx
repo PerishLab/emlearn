@@ -1,0 +1,180 @@
+import digest.{gate, model, train}
+import kernel.budget
+import stack.{chain, layer, loss}
+
+const zero: f32 = 0.0
+
+fn none(value: Option<usize>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(item) => item != item
+    }
+}
+
+fn empty(value: Option<bool>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(item) => item != item
+    }
+}
+
+fn build(rows: usize) -> gate.Rule {
+    gate.Rule { rows, span: 4, width: 32, tube: 0.02, floor: 0.00001 }
+}
+
+fn limits() -> bool {
+    const rule = build(1)
+    const span = rule.span
+    const mass: [f32; 1] = [0.5]
+    let data = List.filled(span, zero + 0.1)
+    let bank = List.filled(gate.slots * gate.stride(span), zero)
+    let tally = List.filled(2, zero)
+    let output = List.filled(span, zero)
+    let trace = List.filled(gate.record(span), zero)
+    let short = List.filled(1, zero)
+    let ledger = budget.create(100000)
+    early !empty((&rule).advance(gate.Input { mass: &mass, query: &data, key: &data, value: &data }, gate.Store { bank: &var bank, tally: &var short[..0], output: &var output, trace: &var trace }, false)) => false
+    early !none((&rule).forward(gate.Input { mass: &mass, query: &data, key: &data, value: &data }, gate.Store { bank: &var short, tally: &var tally, output: &var output, trace: &var trace }, &var ledger)) => false
+    const mid = gate.Store { bank: &var bank, tally: &var tally, output: &var short, trace: &var trace }
+    early !empty((&rule).advance(gate.Input { mass: &mass, query: &data, key: &data, value: &data }, mid, false)) => false
+    empty((&rule).advance(gate.Input { mass: &mass, query: &data, key: &data, value: &data }, gate.Store { bank: &var bank, tally: &var tally, output: &var output, trace: &var short }, true))
+}
+
+fn check() -> bool {
+    const rule = build(2)
+    const span = rule.span
+    const blank = zero / zero
+    const over = (zero + 1.0) / zero
+    const mass: [f32; 2] = [0.12, 4.5]
+    let query = List.filled(span * 2, zero + 0.1)
+    let key = List.filled(span * 2, zero + 0.2)
+    let value = List.filled(span * 2, zero + 0.3)
+    value[span] = blank
+    let bank = List.filled(gate.slots * gate.stride(span), zero)
+    let tally = List.filled(2, zero)
+    let output = List.filled(span * 2, zero)
+    let trace = List.filled(gate.record(span) * 2, zero)
+    let ledger = budget.create(100000)
+    early !none((&rule).forward(gate.Input { mass: &mass, query: &query, key: &key, value: &value }, gate.Store { bank: &var bank, tally: &var tally, output: &var output, trace: &var trace }, &var ledger)) => false
+    early bank[0] != zero || tally[1] != zero => false
+    value[span] = over
+    early !none((&rule).forward(gate.Input { mass: &mass, query: &query, key: &key, value: &value }, gate.Store { bank: &var bank, tally: &var tally, output: &var output, trace: &var trace }, &var ledger)) => false
+    value[span] = zero + 0.3
+    tally[0] = blank
+    none((&rule).forward(gate.Input { mass: &mass, query: &query, key: &key, value: &value }, gate.Store { bank: &var bank, tally: &var tally, output: &var output, trace: &var trace }, &var ledger))
+}
+
+fn mark(tag: f32) -> bool {
+    const rule = build(1)
+    const span = rule.span
+    const query = List.filled(span, zero + 0.1)
+    let trace = List.filled(gate.record(span), zero)
+    trace[span * 2 + 1] = tag
+    let bank = List.filled(gate.slots * gate.stride(span), zero)
+    let out = List.filled(span, zero)
+    let key = List.filled(span, zero)
+    let value = List.filled(span, zero)
+    let work = List.filled(gate.slots * span * 2, zero)
+    let ledger = budget.create(100000)
+    (&rule).backward(gate.Pulse { query: &query, seed: &query, trace: &trace }, gate.Curve { bank: &var bank, query: &var out, key: &var key, value: &var value, work: &var work }, &var ledger)
+}
+
+fn back() -> bool {
+    const rule = build(1)
+    const span = rule.span
+    const query = List.filled(span, zero + 0.1)
+    const seed = List.filled(span, zero + 0.1)
+    let trace = List.filled(gate.record(span), zero)
+    trace[span * 2 + 1] = zero - 1.0
+    let bank = List.filled(gate.slots * gate.stride(span), zero)
+    let out = List.filled(span, zero + 7.0)
+    let key = List.filled(span, zero)
+    let value = List.filled(span, zero)
+    let work = List.filled(gate.slots * span * 2, zero)
+    let short = List.filled(1, zero)
+    let ledger = budget.create(100000)
+    early (&rule).backward(gate.Pulse { query: &query, seed: &seed, trace: &trace }, gate.Curve { bank: &var bank, query: &var out, key: &var short, value: &var value, work: &var work }, &var ledger) || out[0] != 7.0 => false
+    early (&rule).backward(gate.Pulse { query: &query, seed: &seed, trace: &trace }, gate.Curve { bank: &var bank, query: &var out, key: &var key, value: &var value, work: &var short }, &var ledger) => false
+    early !mark(zero - 1.0) || mark(zero - 2.0) || mark(zero - 0.5) => false
+    early mark(16.0) => false
+    !mark(1.5) && !mark(zero / zero)
+}
+
+fn flow() -> bool {
+    const rule = build(3)
+    const span = rule.span
+    const mass: [f32; 3] = [0.12, 4.5, 0.12]
+    let query = List.filled(span * 3, zero + 0.25)
+    let key = List.filled(span * 3, zero + 0.5)
+    let value = List.filled(span * 3, zero + 0.75)
+    let bank = List.filled(gate.slots * gate.stride(span), zero)
+    let tally = List.filled(2, zero)
+    let output = List.filled(span * 3, zero)
+    let trace = List.filled(gate.record(span) * 3, zero)
+    let small = budget.create(1)
+    early !none((&rule).forward(gate.Input { mass: &mass, query: &query, key: &key, value: &value }, gate.Store { bank: &var bank, tally: &var tally, output: &var output, trace: &var trace }, &var small)) => false
+    let ledger = budget.create(100000)
+    const marks = switch (&rule).forward(gate.Input { mass: &mass, query: &query, key: &key, value: &value }, gate.Store { bank: &var bank, tally: &var tally, output: &var output, trace: &var trace }, &var ledger) {
+        Option.some(count) => count
+        Option.none => 99
+    }
+    early marks != 1 || gate.ceiling(0.12, 32) <= 0.12 => false
+    let target = List.filled(span * 3, zero)
+    let first = List.filled(span * 3, zero)
+    let second = List.filled(span * 3, zero)
+    let work = List.filled(gate.slots * span * 2, zero)
+    const fine = (&rule).backward(gate.Pulse { query: &query, seed: &output, trace: &trace }, gate.Curve { bank: &var bank, query: &var target, key: &var first, value: &var second, work: &var work }, &var ledger)
+    fine && model.create(4, 64).size() > 0 && bank[span * 2] == zero
+}
+
+fn scale() -> bool {
+    const rule = gate.Rule { rows: 3, span: 2, width: 8, tube: 0.02, floor: 0.00001 }
+    const bits: u32 = 0x71800000
+    const peak = bits.bits<f32>()
+    const mass: [f32; 3] = [0.12, 4.5, 0.12]
+    const query = List.filled(6, zero + 0.1)
+    let input = List.filled(6, zero + 0.1)
+    input[2] = peak
+    let seed = List.filled(6, zero)
+    seed[4] = peak
+    let trace = List.filled(gate.record(2) * 3, zero)
+    let bank = List.filled(gate.slots * gate.stride(2), zero)
+    let tally = List.filled(2, zero)
+    let output = List.filled(6, zero)
+    let out = List.filled(6, zero)
+    let key = List.filled(6, zero)
+    let value = List.filled(6, zero)
+    let work = List.filled(gate.slots * 4, zero)
+    let ledger = budget.create(100000)
+    const hits = switch (&rule).forward(gate.Input { mass: &mass, query: &query, key: &query, value: &input }, gate.Store { bank: &var bank, tally: &var tally, output: &var output, trace: &var trace }, &var ledger) {
+        Option.none => 0
+        Option.some(count) => count
+    }
+    early hits != 1 || output[4] != peak => false
+    early (&rule).backward(gate.Pulse { query: &query, seed: &seed, trace: &trace }, gate.Curve { bank: &var bank, query: &var out, key: &var key, value: &var value, work: &var work }, &var ledger) => false
+    let big = List.filled(6, zero)
+    big[2] = peak
+    big[4] = peak
+    let clear = List.filled(gate.slots * gate.stride(2), zero)
+    let fresh = List.filled(2, zero)
+    none((&rule).forward(gate.Input { mass: &mass, query: &big, key: &big, value: &query }, gate.Store { bank: &var clear, tally: &var fresh, output: &var output, trace: &var trace }, &var ledger))
+}
+
+fn labels() -> bool {
+    const shape = layer.Shape { depth: 1, rows: 2, columns: 8, floor: 0.00001, tube: 0.02, gain: 0.5 }
+    const head = loss.Head { rows: 1, columns: 8, offset: 0, count: 3, scale: 0.2, floor: 0.000001 }
+    const data = List.filled(32, zero + 0.25)
+    let tags: [usize; 4] = [0, 1, 0, 2]
+    early !train.valid(shape, chain.Batch { inputs: &data, deltas: &data, labels: &tags, head }) => false
+    early train.valid(shape, chain.Batch { inputs: &data, deltas: &data[..31], labels: &tags, head }) => false
+    early train.valid(shape, chain.Batch { inputs: &data, deltas: &data, labels: &tags[..3], head }) => false
+    tags[3] = head.count
+    !train.valid(shape, chain.Batch { inputs: &data, deltas: &data, labels: &tags, head })
+}
+
+pub fn main() -> i64 {
+    early !labels() => 1
+    const left = limits() && check() && scale()
+    const right = back() && flow()
+    pick(left && right, 0, 1)
+}

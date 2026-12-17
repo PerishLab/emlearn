@@ -113,7 +113,7 @@ fn block(run: Run, store: &var [f32]) -> bool {
     store[(map[0] * 3)..(map[0] * 4)].copy(&work)
     early !matrix.multiply(matrix.Grid { batches: 1, rows, inner: width, columns: map[2] }, matrix.Product { left: &work, right: &run.weights[(map[4] + width)..(map[4] + width + width * map[2])], output: &var store[map[8]..map[9]] }, run.ledger) => false
     for index in 0..(rows * map[2]) {
-        store[map[8] + index] = pick(store[map[8] + index] > zero, store[map[8] + index], zero)
+        store[map[8] + index] = pick(zero < store[map[8] + index], store[map[8] + index], zero)
     }
     early !matrix.multiply(matrix.Grid { batches: 1, rows, inner: map[2], columns: width }, matrix.Product { left: &store[map[8]..map[9]], right: &run.weights[(map[4] + width + width * map[2])..], output: &var work }, run.ledger) => false
     step.add(run.outputs, &work, scale)
@@ -145,7 +145,7 @@ fn attend(query: &[f32], pack: Span) -> bool {
         }
         const scaled = dot * factor
         pack.scores[row] = scaled
-        top = pick(row == 0 || scaled > top, scaled, top)
+        top = pick(row == 0 || top < scaled, scaled, top)
     }
     let sum = zero
     for row in 0..stop {
@@ -202,7 +202,7 @@ pub fn single(pass: Pass, cache: &var Cache, ledger: &var budget.Budget) -> bool
         early !matrix.reduce(extent, matrix.Norm { inputs: &pass.outputs[..width], weights: &pass.weights[split..(split + width)], outputs: &var work, scales: &var scales }, ledger) => false
         early !matrix.multiply(matrix.Grid { batches: 1, rows: 1, inner: width, columns: map[2] }, matrix.Product { left: &work, right: &pass.weights[(split + width)..(split + width + width * map[2])], output: &var core }, ledger) => false
         for index in 0..map[2] {
-            core[index] = pick(core[index] > zero, core[index], zero)
+            core[index] = pick(zero < core[index], core[index], zero)
         }
         early !matrix.multiply(matrix.Grid { batches: 1, rows: 1, inner: map[2], columns: width }, matrix.Product { left: &core, right: &pass.weights[(split + width + width * map[2])..(base + map[10])], output: &var work }, ledger) => false
         early !step.add(pass.outputs, &work, scale) => false
@@ -229,7 +229,7 @@ fn unwind(trace: Trace, store: &[f32]) -> bool {
     early !step.add(&var work, trace.seeds, scale) => false
     early !step.back(matrix.Grid { batches: 1, rows, inner: map[2], columns: width }, step.Span { left: &store[map[8]..map[9]], right: &trace.weights[(map[4] + width + width * map[2])..], seeds: &work, down: &var unit, kernel: &var trace.slopes[(map[4] + width + width * map[2])..] }, trace.ledger) => false
     for index in 0..(rows * map[2]) {
-        unit[index] = pick(store[map[8] + index] > zero, unit[index], zero)
+        unit[index] = pick(zero < store[map[8] + index], unit[index], zero)
     }
     early !step.back(matrix.Grid { batches: 1, rows, inner: width, columns: map[2] }, step.Span { left: &store[(map[0] * 3)..(map[0] * 4)], right: &trace.weights[(map[4] + width)..(map[4] + width + width * map[2])], seeds: &unit, down: &var down, kernel: &var trace.slopes[(map[4] + width)..(map[4] + width + width * map[2])] }, trace.ledger) => false
     early !layer.reduce(matrix.Extent { rows, columns: width, floor: shape.floor }, layer.Norm { inputs: &store[(map[0] * 2)..(map[0] * 3)], weights: &trace.weights[map[4]..(map[4] + width)], scales: &store[(map[0] * 4 + rows)..map[5]], seeds: &down, down: &var branch, scale: &var trace.slopes[map[4]..(map[4] + width)] }) => false
@@ -291,7 +291,8 @@ pub fn fit(task: chain.Task, batch: chain.Batch, weights: &var [f32], ledger: &v
         for level in 0..shape.depth {
             early !block(Run { shape, weights: &weights[(level * width)..((level + 1) * width)], outputs: &var outputs, ledger }, &var store[(level * span)..((level + 1) * span)]) => Option.none
         }
-        last = loss.entropy(batch.head, &batch.labels[(slot * shape.rows)..((slot + 1) * shape.rows)], &outputs, &var seeds)?
+        early batch.head.rows > shape.rows || !step.clear(&var seeds, size) => Option.none
+        last = loss.entropy(batch.head, &batch.labels[(slot * shape.rows + shape.rows - batch.head.rows)..((slot + 1) * shape.rows)], &outputs[((shape.rows - batch.head.rows) * shape.columns)..size], &var seeds[((shape.rows - batch.head.rows) * shape.columns)..size])?
         for offset in 0..shape.depth {
             const level = shape.depth - 1 - offset
             early !unwind(Trace { shape, weights: &weights[(level * width)..((level + 1) * width)], seeds: &var seeds, slopes: &var slopes[(level * width)..((level + 1) * width)], ledger }, &store[(level * span)..((level + 1) * span)]) => Option.none
