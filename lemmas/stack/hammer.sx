@@ -130,7 +130,7 @@ pub fn score(rules: Policy, entries: &[pocket.Entry], loss: f32) -> f32 {
     for index in 0..entries.len() {
         const entry = entries[index]
         level = level.add(pair.product(rules.cost, entry.depth.as<f32>()))
-        level = level.add(pair.product(rules.tax, entry.grade.as<f32>()))
+        level = level.add(pair.product(rules.tax, pick(entry.grade < 3, entry.grade.as<f32>(), 0.0)))
     }
     level.collapse()
 }
@@ -212,7 +212,7 @@ Site : Self {
     fn advance(self: &var Self, rules: Policy, entry: &var pocket.Entry, error: f32) -> bool {
         early self.frozen => self.guard(rules, error)
         const rewrite = self.prepare(rules, entry, error)
-        early entry.grade == 0 => true
+        early entry.grade == 0 || entry.grade >= 3 => true
         const prior = self.norm(error)
         const first = self.ready(rules, entry, error)
         early rewrite && !self.reduce(rules, entry, error) => false
@@ -273,7 +273,7 @@ pub fn step(rules: Policy, state: State, ledger: &var budget.Budget) -> Option<S
         const gate = gates[index / columns]
         const error = source.value(index, gate)
         early !pair.bounded(mark.scale) || !pair.bounded(mark.ratio) => Option.none
-        prior += count(entry.grade > 0)
+        prior += count(entry.grade > 0 && entry.grade < 3)
         changes += count(source.stale(index, columns, gate) || mark.prepare(rules, &var entry, error))
     }
     early !reserve(ledger, prior, changes) => Option.none
@@ -288,7 +288,7 @@ pub fn step(rules: Policy, state: State, ledger: &var budget.Budget) -> Option<S
         early source.stale(index, columns, gate) && !mark.reset(rules, &var entry, state.errors[index].abs()) => Option.none
         early !mark.advance(rules, &var entry, error) => Option.none
         counts.shifts += count(frozen && !mark.frozen)
-        counts.active += count(entry.grade > 0)
+        counts.active += count(entry.grade > 0 && entry.grade < 3)
         counts.nodes += entry.depth
         ratio = maximum(mark.ratio, ratio)
         state.entries[index] = entry

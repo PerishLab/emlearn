@@ -190,9 +190,11 @@ pub fn encode(entries: &[Entry], count: usize, table: &var [f32]) -> bool {
 }
 
 pub fn step(entry: Entry, row: &[f32], seed: f32, tube: f32) -> Node {
-    const operands = pair.Operands { left: row[entry.left], right: row[entry.right] }
-    const sample = pair.operator(operands, tube)
     const scaled = seed * entry.weight
+    const operands = pair.Operands { left: row[entry.left], right: row[entry.right] }
+    early entry.grade == 3 => fuse(entry, operands, row[entry.extra], Seed { scaled, tube })
+    early entry.grade == 4 => fuse(entry, operands, operands.left, Seed { scaled, tube })
+    const sample = pair.operator(operands, tube)
     early entry.depth == 1 => Node {
         value: entry.weight * sample.value,
         left: scaled * sample.left,
@@ -200,21 +202,26 @@ pub fn step(entry: Entry, row: &[f32], seed: f32, tube: f32) -> Node {
         extra: 0.0,
     }
     early entry.depth == 2 => branch(entry, sample, row[entry.extra], Seed { scaled, tube })
-    const other = pair.operator(pair.Operands { left: row[entry.extra], right: operands.left }, tube)
-    const root = pair.operator(pair.Operands { left: sample.value, right: other.value }, tube)
-    const left = scaled * root.left
-    const right = scaled * root.right
+    fuse(entry, operands, row[entry.extra], Seed { scaled, tube })
+}
+
+struct Seed {
+    scaled: f32
+    tube: f32
+}
+
+fn fuse(entry: Entry, operands: pair.Operands, extra: f32, seed: Seed) -> Node {
+    const sample = pair.operator(operands, seed.tube)
+    const other = pair.operator(pair.Operands { left: extra, right: operands.left }, seed.tube)
+    const root = pair.operator(pair.Operands { left: sample.value, right: other.value }, seed.tube)
+    const left = seed.scaled * root.left
+    const right = seed.scaled * root.right
     Node {
         value: entry.weight * root.value,
         left: left * sample.left + right * other.right,
         right: left * sample.right,
         extra: right * other.left,
     }
-}
-
-struct Seed {
-    scaled: f32
-    tube: f32
 }
 
 fn branch(entry: Entry, sample: pair.Sample, extra: f32, seed: Seed) -> Node {

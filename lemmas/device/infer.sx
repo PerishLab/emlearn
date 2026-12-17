@@ -168,7 +168,7 @@ fn guard(rules: hammer.Policy, state: hammer.State, lock: bool, ledger: &var bud
     early total == 0 || !pair.bounded(state.loss) || !ledger.charge(total) => Option.none
     let active: usize = 0
     for index in 0..total {
-        active += pick(state.entries[index].grade > 0, 1, 0)
+        active += pick(state.entries[index].grade > 0 && state.entries[index].grade < 3, 1, 0)
     }
     const level = hammer.score(rules, state.entries, state.loss)
     early !pair.bounded(level) => Option.none

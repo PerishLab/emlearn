@@ -114,7 +114,8 @@ Lens : Self {
             result.collapsed += count(record.peak > entry.depth)
             result.remain += count(entry.depth >= 2)
             result.calm += count(record.peak == 1 && entry.depth == 1)
-            result.chat += count(!record.frozen && entry.grade > 0)
+            const live = entry.grade > 0 && entry.grade < 3
+            result.chat += count(!record.frozen && live)
             result.peak = pick(record.scale > result.peak, record.scale, result.peak)
             result.ratio = pick(record.ratio > result.ratio, record.ratio, result.ratio)
         }
@@ -154,13 +155,14 @@ Lens : Self {
         const trace = self.trace()?
         const alignment = self.project(trace.remain)?
         let page = report.Page { data: target, cursor: 0, failed: false }
+        const sites = self.model.shape.depth * self.model.shape.columns
         header(&var page, self.model, trace)
         summary(&var page, alignment)
+        page.tally(self.model, sites)
         for level in 0..self.model.shape.depth {
             early page.failed => Option.none
             layer(&var page, self.model, level)
         }
-        const sites = self.model.shape.depth * self.model.shape.columns
         page.edges(self.model, sites)
         page.highlights(self.model, sites, true)
         early page.failed => Option.none

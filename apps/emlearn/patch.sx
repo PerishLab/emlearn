@@ -1,0 +1,159 @@
+import archive.format
+import corpus
+import device.{engine, infer, patch}
+import file
+import kernel.budget
+import mode
+import pure
+import stack.{hammer, layer, loss}
+import tensor.pocket
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+
+pub view Files {
+    pub train: corpus.Paths
+    pub test: corpus.Paths
+    pub blind: corpus.Paths
+    pub drift: bool
+}
+
+struct Seals {
+    bytes: usize
+    device: u32
+    pure: u32
+}
+
+fn fixed(name: Text, value: f32) -> bool {
+    early !mode.put(name) => false
+    const negative = value < zero
+    const scaled = ((pick(negative, zero - value, value) * (zero + 100.0)) + (zero + 0.5)).as<usize>()
+    const whole = scaled / 100
+    const part = scaled % 100
+    early negative && !mode.put("-") => false
+    early !mode.label("", whole) || !mode.put(".") => false
+    early part < 10 && !mode.put("0") => false
+    mode.label("", part)
+}
+
+fn split(data: &corpus.Data) -> patch.Split {
+    patch.Split { inputs: &data.inputs, deltas: &data.deltas, targets: &data.targets, labels: &data.labels }
+}
+
+fn alter(inputs: &var [f32], columns: usize, active: bool) {
+    const rows = pick(active && columns >= 20, inputs.len() / columns, 0)
+    const shift: [f32; 10] = [zero + 3.2, zero - 2.6, zero + 2.2, zero - 1.9, zero + 2.5, zero - 2.3, zero + 1.6, zero - 1.7, zero + 2.1, zero - 3.1]
+    const boost: f32 = zero + 16.0
+    for row in 0..rows {
+        const start = row * columns
+        for slot in 0..10 {
+            inputs[start + 4 + slot] = inputs[start + 4 + slot] + shift[slot]
+        }
+        inputs[start + 18] = boost
+        inputs[start + 19] = zero - boost
+    }
+}
+
+fn save(path: &[u8], host: &engine.Engine, model: format.Model, sample: &[f32]) -> Option<Seals> {
+    const shape = model.shape
+    const total = shape.rows * shape.columns
+    const inputs = &sample[..total]
+    let first = List.filled(total, zero)
+    let second = List.filled(total, zero)
+    let third = List.filled(total, zero)
+    let fourth = List.filled(total, zero)
+    let ledger = budget.create(512000000)
+    early !infer.forward(host, shape, layer.Pass { inputs, weights: model.weights, deltas: model.deltas, entries: model.entries, outputs: &var first }, &var ledger) => Option.none
+    early !pure.run(shape, layer.Pass { inputs, weights: model.weights, deltas: model.deltas, entries: model.entries, outputs: &var third }, &var ledger) => Option.none
+    const bound: f32 = zero + 0.00001
+    for index in 0..total {
+        const gap = first[index] - third[index]
+        const span = pick(gap < zero, zero - gap, gap)
+        early !(span <= bound) => Option.none
+    }
+    let raw = List.filled(mode.limit, blank)
+    const local = model
+    const bytes = local.pack(&var raw, &var ledger)?
+    early !file.save(path, &raw[..bytes]) => Option.none
+    let disk = List.filled(mode.limit, blank)
+    const used = file.load(path, &var disk)?
+    early used != bytes => Option.none
+    const count = shape.depth * shape.columns
+    let weights = List.filled(shape.depth * shape.stride(), zero)
+    let deltas = List.filled(total, zero)
+    let entries = mode.tree(count)
+    let records = mode.table(count)
+    const loaded = format.unpack(&disk[..used], format.Target { weights: &var weights, deltas: &var deltas, entries: &var entries[entries.all()], records: &var records[records.all()] }, &var ledger)?
+    early !infer.forward(host, loaded, layer.Pass { inputs, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], outputs: &var second }, &var ledger) => Option.none
+    early !pure.run(loaded, layer.Pass { inputs, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], outputs: &var fourth }, &var ledger) => Option.none
+    early !mode.exact(&first, &second) || !mode.exact(&third, &fourth) => Option.none
+    Option.some(Seals { bytes, device: mode.digest(&second), pure: mode.digest(&fourth) })
+}
+
+fn execute(files: Files, host: &engine.Engine) -> Option<bool> {
+    let ledger = budget.create(8000000000)
+    let raw = List.filled(mode.limit, blank)
+    const used = file.load(files.train.archive, &var raw)?
+    const shape = format.header(&raw[..used])?
+    const count = shape.depth * shape.columns
+    let weights = List.filled(shape.depth * shape.stride(), zero)
+    let deltas = List.filled(shape.rows * shape.columns, zero)
+    let items = mode.tree(count)
+    let saved = mode.table(count)
+    const loaded = format.unpack(&raw[..used], format.Target { weights: &var weights, deltas: &var deltas, entries: &var items[items.all()], records: &var saved[saved.all()] }, &var ledger)?
+    early loaded.depth != shape.depth || loaded.columns != shape.columns => Option.none
+    let marks = mode.marks(count)
+    const rows = &saved[saved.all()]
+    let list = &var marks[marks.all()]
+    for index in 0..count {
+        list[index] = hammer.Site { scale: rows[index].scale, ratio: rows[index].ratio, frozen: rows[index].frozen, turns: rows[index].turns, ..list[index] }
+    }
+    const grid = corpus.Grid { limit: mode.limit, columns: shape.columns, rows: 0 }
+    let train = corpus.decode(grid, files.train)?
+    let test = corpus.decode(grid, files.test)?
+    const blind = corpus.decode(grid, files.blind)?
+    early files.drift && shape.columns < 20 => Option.none
+    alter(&var train.inputs, shape.columns, files.drift)
+    alter(&var test.inputs, shape.columns, files.drift)
+    let entries = &var items[items.all()]
+    const total = shape.rows * shape.columns
+    const plan = patch.Plan { steps: 160, rate: zero + 0.08, clip: zero + 0.5, limit: shape.depth * (total * 8 + shape.rows * 4), mix: loss.Factor { score: zero + 1.0, pair: zero, error: zero } }
+    let first = split(&train)
+    let second = split(&test)
+    let third = split(&blind)
+    const report = patch.run(patch.Task { host, shape, plan }, patch.Suite { train: first, test: second, blind: third }, patch.Store { weights: &weights, entries, sites: list }, &var ledger)?
+    early report.drift != 0 || report.patched * 20 > report.total => Option.none
+    let records = mode.table(count)
+    early !format.capture(shape, entries, list, &var records[records.all()]) => Option.none
+    const model = format.Model { shape, weights: &weights, deltas: &deltas, entries, records: &records[records.all()] }
+    const seals = save(files.test.archive, host, model, &blind.inputs)?
+    const share = (zero + 100.0) * report.patched.as<f32>() / report.total.as<f32>()
+    const shift = report.sparse[0]
+    const kept = report.sparse[1]
+    const heavy = report.dense[0]
+    const spare = report.dense[1]
+    const gain = shift.after - shift.before
+    const slip = kept.before - kept.after
+    const drop = spare.before - spare.after
+    early !mode.put("PATCH v1") || !mode.label(" accelerated=", pick(host.accelerated(), 1, 0)) => Option.none
+    early !mode.label(" backbone_drift=", report.drift) || !mode.label(" patched=", report.patched) => Option.none
+    early !mode.label("/", report.total) || !fixed(" pct=", share) => Option.none
+    const before = report.solid[0]
+    const after = report.solid[1]
+    const added = pick(after.total >= before.total, after.total - before.total, 0)
+    early !mode.label(" crystal=", after.total) || !mode.label(" added=", added) => Option.none
+    early !mode.label(" fork=", after.fork) || !mode.label(" spike=", after.spike) => Option.none
+    early !fixed(" shift_before=", shift.before) || !fixed(" shift_after=", shift.after) || !fixed(" shift_gain=", gain) => Option.none
+    early !fixed(" blind_before=", kept.before) || !fixed(" blind_after=", kept.after) || !fixed(" blind_drop=", slip) => Option.none
+    early !fixed(" dense_shift=", heavy.after) || !fixed(" dense_blind=", spare.after) || !fixed(" dense_drop=", drop) => Option.none
+    early !mode.label(" bytes=", seals.bytes) || !mode.badge(" device=", seals.device) || !mode.badge(" pure=", seals.pure) => Option.none
+    Option.some(mode.put(" drift=0\n"))
+}
+
+pub fn run(files: Files) -> i64 {
+    const host = engine.open(2)
+    const result = execute(files, &host)
+    const closed = engine.close(host)
+    early !closed => 1
+    mode.ready(result)
+}

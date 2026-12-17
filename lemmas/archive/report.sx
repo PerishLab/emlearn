@@ -1,4 +1,5 @@
 import archive.format
+import stack.grade
 
 pub struct Overview {
     pub sites: usize
@@ -43,7 +44,7 @@ pub fn inspect(model: format.Model) -> Option<Overview> {
     for index in 0..sites {
         const entry = model.entries[index]
         const record = model.records[index]
-        result.active = result.active + pick(entry.grade > 0, 1, 0)
+        result.active = result.active + pick(entry.grade > 0 && entry.grade < 3, 1, 0)
         result.frozen = result.frozen + pick(record.frozen, 1, 0)
         result.peak = highest(result.peak, record.peak)
         result.scale = maximum(result.scale, record.scale)
@@ -192,13 +193,26 @@ Page : Self {
     }
     fn status(self: &var Self, frozen: bool, grade: usize) {
         early frozen => self.put(" frozen\n")
-        early grade > 0 => self.put(" active\n")
+        early grade > 0 && grade < 3 => self.put(" active\n")
+        early grade >= 3 => self.put(" crystal\n")
         self.put(" live\n")
     }
     fn partner(self: &var Self, column: usize, extra: usize) {
         early column == extra => self.put("")
         self.put("<->C")
         self.number(extra.as<u64>())
+    }
+    pub fn tally(self: &var Self, model: format.Model, sites: usize) {
+        const item = grade.tally(&model.entries[..sites])
+        self.put("CRYSTAL total ")
+        self.number(item.total.as<u64>())
+        self.put(" fork ")
+        self.number(item.fork.as<u64>())
+        self.put(" spike ")
+        self.number(item.spike.as<u64>())
+        self.put(" ratio ")
+        self.fixed(item.ratio)
+        self.byte(0x0a)
     }
     pub fn edges(self: &var Self, model: format.Model, sites: usize) {
         const columns = model.shape.columns
@@ -271,6 +285,7 @@ pub fn render(model: format.Model, target: &var [u8]) -> Option<usize> {
     let page = Page { data: target, cursor: 0, failed: false }
     page.header(model, overview)
     page.summary(overview, counts)
+    page.tally(model, overview.sites)
     page.edges(model, overview.sites)
     page.highlights(model, overview.sites, false)
     early page.failed => Option.none

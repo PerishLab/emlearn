@@ -75,12 +75,12 @@ simplex run emlearn 'E(E(E(1,E(E(1,E(y,y)),1)),E(E(y,x),1)),1)'
 - `tensor.pair`：`Carry { high, low }` 软双精度（Knuth TwoSum、Veltkamp-Dekker 12 位尾数切分 TwoProd、微小残差防吞没累加）、对数尺度分离（`separate`）与正锥一阶光滑拼接受保护 EML 基元（`operator`）及数学锤子放缩（`hammer`）。
 - `tensor.pocket`：按拓扑深度齐次编码（每项 6 词）消除 Warp 发散的稀疏 EML 活跃口袋前向/伴随融合求值（`Frame.run`）、`Carry` 确定性梯度归并（`Frame.scatter`）与局部树异常值可视化摘要（`Frame.inspect`）。
 - `tensor.matrix`：`f32x8` SIMD 加速融合分块矩阵乘（`multiply`）、2×2 阻尼旋转结合律并行扫描（`scan`）与 `Carry` 树归约层归一化（`reduce`）。
-- `tensor.driver` / `tensor.metal`：零 FFI 从零生成的四算子（`multiply`、`scan`、`pocket`、`reduce`）NVIDIA PTX 7.5（`sm_70`）与 Apple Metal MSL 内核模块文本及结构完备性校验。
+- `tensor.driver` / `tensor.back` / `tensor.metal` / `tensor.mirror`：零 FFI 从零生成的四算子（`multiply`、`scan`、`pocket`、`reduce`）与反向伴随 NVIDIA PTX 7.5（`sm_70`）及 Apple Metal MSL 内核模块文本（含 `grade == 3/4` 结晶基元闭式快速旁路）及结构完备性校验。
 - `stack.tape` / `stack.layer`：基于 `Pool<f32>` 与 `Pool<Record>` 容量硬顶及游标零分配复用的有界反向传播磁带（`Arena`），以及 RMSNorm、2×2 阻尼旋转扫描、正锥稀疏 EML 口袋与线性投影四类解析伴随（VJP）和 `1 / sqrt(L)` 深度缩放多层（8–16+ 层）残差堆叠（`Shape.forward` / `Shape.backward`）。
-- `stack.hammer` / `stack.train`：双命中极值升维捕获、跨模态突变相邻位点耦合（`hammer.couple`）、调用第零层零浮点 `emlearn.form.parse` 的单模态极值重整化回落（`3->1`）与不可约跨模态边界大树保留（`3->3`）及李雅普诺夫单调迟滞冻结（`hammer.step`，冻结后 `chat=0`），以及 `Carry` 亚 ULP 尾量保持的双尺度优化器（`train.run`）。
+- `stack.hammer` / `stack.grade` / `stack.train`：双命中极值升维捕获、跨模态突变相邻位点耦合（`hammer.couple`）、调用第零层零浮点 `emlearn.form.parse` 的单模态极值重整化回落（`3->1`）与不可约跨模态边界大树保留（`3->3`）及李雅普诺夫单调迟滞冻结（`hammer.step`，冻结后 `chat=0`），`stack.grade` 基于 `emlearn.form.parse` 规范 DAG 哈希挖掘高频 `fork`（`grade == 3`，`E(E(a,b),E(c,a))`）与自耦合 `spike`（`grade == 4`，`E(E(a,b),E(a,a))`）基元结晶并按 `<= 5%` 硬顶排序，以及 `Carry` 亚 ULP 尾量保持的双尺度优化器（`train.run`）。
 - `stream.audio` / `stream.image` / `stream.symbol` / `stream.batch`：纯 `.sx` 零权能 RIFF/WAV 8/16/24/32-bit PCM 波形分窗解码、PGM `P5` / PPM `P6` 多帧栅格分块特征提取、严格 RFC 3629 UTF-8 离散符号事件流解析，以及异步物理时间戳解耦收缩 2×2 谐振传输批次对齐（`batch.align`）。
-- `archive.format` / `archive.infer` / `archive.report` / `archive.map`：跨平台位精确小端二进制固化协议（`EMLC v1`，含 64 位 FNV-1a + SplitMix64 完整性封印与闭锁篡改拒绝）、完全剥离 `tape.Arena` 且毕业口袋走快速旁路的零磁带纯推理核（`infer.run`，固化前后 `0` ULP 零位漂移），以及免加载反向图直出 `Layer × Modality` 局部树尺寸、重整化回落与跨模态突变边界对齐度的异常值 X 光显影报告（`report.render` / `map.Lens`）。
-- `device.worker` / `device.engine` / `device.runner` / `device.infer`：主线程 SIMD 与工作线程无锁分片并发回退（`worker`）、自动识别独立显存 PTX、统一内存 Metal 与 Linux VM 多线程 CPU 的三端同语义调度引擎（`Engine`）、深层训练基准运行器（`Runner`），以及零磁带设备加速纯推理与多批次规模化训练固化会话（`infer.forward` / `infer.fit`）。
+- `archive.format` / `archive.infer` / `archive.report` / `archive.map`：跨平台位精确小端二进制固化协议（`EMLC v1`，含 64 位 FNV-1a + SplitMix64 完整性封印与闭锁篡改拒绝）、完全剥离 `tape.Arena` 且毕业口袋走快速旁路的零磁带纯推理核（`infer.run`，固化前后 `0` ULP 零位漂移），以及免加载反向图直出 `Layer × Modality` 局部树尺寸、重整化回落、跨模态突变边界对齐度与 `CRYSTAL` 结晶摘要的异常值 X 光显影报告（`report.render` / `map.Lens`）。
+- `device.worker` / `device.engine` / `device.runner` / `device.infer` / `device.patch`：主线程 SIMD 与工作线程无锁分片并发回退（`worker`）、自动识别独立显存 PTX、统一内存 Metal 与 Linux VM 多线程 CPU 的三端同语义调度引擎（`Engine`）、深层训练基准运行器（`Runner`）、零磁带设备加速纯推理与多批次规模化训练固化会话（`infer.forward` / `infer.fit`），以及 100% 冻结稠密主干（`backbone_drift=0`）的 `<= 5.00%` 稀疏口袋在线零遗忘热修补（`patch.run`）。
 - `bench.linear` / `bench.gate` / `bench.focus` / `bench.trial`：纯 `.sx` 同参数量多层 `LinearSSM`、`GRU`、`Micro-Transformer` 统一 `f32` 对照基线，以及覆盖训练集、留出盲测集、独立跨模态缺失遮蔽集与物理极值冲击的四模型五维同预算对决套件（`trial.compare` / `trial.classify` / `trial.audit` / `trial.render`）。
 
 ### 多模态流式训练、百万参数规模化存盘、纯推理、异常值 X 光显影与四模型盲测
@@ -95,4 +95,8 @@ simplex run emlearn map full.emlc blind.wav blind.pgm blind.txt trap.wav trap.pg
 simplex run emlearn infer full.emlc blind.wav blind.pgm blind.txt
 simplex run emlearn bench full.emlc train.wav train.pgm train.txt blind.wav blind.pgm blind.txt masked.wav masked.pgm masked.txt trap.wav trap.pgm trap.txt
 simplex run emlearn bench full.emlc train.wav train.pgm train.txt blind.wav blind.pgm blind.txt trap.wav trap.pgm trap.txt
+simplex run emlearn write write.emlc train.wav train.pgm train.txt blind.wav blind.pgm blind.txt
+simplex run emlearn patch full.emlc patched.emlc shift_train.wav shift_train.pgm shift_train.txt shift_test.wav shift_test.pgm shift_test.txt blind.wav blind.pgm blind.txt [shift|raw]
 ```
+
+其中 `patch` 默认采用 `shift` 模式（对 `shift_train` 与 `shift_test` 施加固定确定性传感器漂移：列 `4..13` 零均值偏移与 `C18`/`C19` 轨压冲击），传入 `raw` 则直接按原始输入评测（用于已预畸变分卷）；两种模式均**不读取** `TEST` 或 `BLIND` 标签/成绩来控制训练输入。二次结晶严格限定在 `<= 5.00%` 掩码站点内，其余 `>= 95%` 口袋 `Entry` 与 `100%` 稠密主干保持逐比特 `0 ULP` 不变，回执同时报告总 `crystal` 与本次新增 `added`。

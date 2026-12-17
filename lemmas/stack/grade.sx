@@ -1,0 +1,225 @@
+import emlearn.form
+import kernel.budget
+import stack.hammer
+import tensor.{pair, pocket}
+
+pub const fork: usize = 3
+pub const spike: usize = 4
+const zero: f32 = 0.0
+const offset: u64 = 14695981039346656037
+const prime: u64 = 1099511628211
+
+pub struct Summary {
+    pub total: usize
+    pub fork: usize
+    pub spike: usize
+    pub ratio: f32
+}
+
+Summary : Copy {}
+
+struct Match {
+    hash: u64
+    kind: usize
+    ratio: f32
+}
+
+Match : Copy {}
+
+fn blank() -> Match {
+    Match { hash: 0, kind: 0, ratio: zero }
+}
+
+fn tag(kind: form.Kind) -> u64 {
+    switch kind {
+        form.Kind.zero => 1
+        form.Kind.one => 2
+        form.Kind.symbol => 3
+        form.Kind.power => 4
+        form.Kind.log => 5
+        form.Kind.sum => 6
+        form.Kind.subtract => 7
+        form.Kind.product => 8
+        form.Kind.ratio => 9
+        form.Kind.branch => 10
+    }
+}
+
+fn mix(state: u64, value: u64) -> u64 {
+    (state ^ value) * prime
+}
+
+view Graph {
+    nodes: &[form.Node]
+}
+
+Graph : Self {
+    fn digest(self: &Self, index: usize) -> u64 {
+        const node = self.nodes[index]
+        const head = mix(offset, tag(node.kind))
+        early node.kind == form.Kind.zero || node.kind == form.Kind.one => head
+        early node.kind == form.Kind.symbol => mix(head, node.left.as<u64>())
+        const left = mix(head, self.digest(node.left))
+        early node.kind == form.Kind.power || node.kind == form.Kind.log => left
+        mix(left, self.digest(node.right))
+    }
+    fn weight(self: &Self, index: usize) -> usize {
+        const node = self.nodes[index]
+        early node.kind == form.Kind.zero || node.kind == form.Kind.one => 1
+        early node.kind == form.Kind.symbol => 1
+        const left = 1 + self.weight(node.left)
+        early node.kind == form.Kind.power || node.kind == form.Kind.log => left
+        left + self.weight(node.right)
+    }
+}
+
+fn parse(lanes: [usize; 3], nodes: &var [form.Node]) -> Option<form.Expression> {
+    const left: u8 = 0x61
+    const right: u8 = pick(lanes[1] == lanes[0], left, 0x62)
+    const extra: u8 = pick(lanes[2] == lanes[0], left, pick(lanes[2] == lanes[1], right, 0x63))
+    const root: u8 = 0x45
+    const open: u8 = 0x28
+    const comma: u8 = 0x2c
+    const close: u8 = 0x29
+    const text: [u8; 16] = [root, open, root, open, left, comma, right, close, comma, root, open, extra, comma, left, close, close]
+    form.parse(&text, nodes)
+}
+
+fn inspect(depth: usize, lanes: [usize; 3]) -> Match {
+    early depth != 3 => blank()
+    let nodes: [form.Node; 32] = [form.blank(); 32]
+    switch parse(lanes, &var nodes) {
+        Option.none => blank()
+        Option.some(parsed) => {
+            early parsed.empty => blank()
+            const graph = Graph { nodes: &nodes[..parsed.used] }
+            const raw = (&graph).weight(parsed.source)
+            const reduced = (&graph).weight(parsed.value)
+            early reduced == 0 => blank()
+            const hash = (&graph).digest(parsed.value)
+            const kind = pick(lanes[2] == lanes[0], spike, fork)
+            const gain: f32 = pick(raw > reduced, raw.as<f32>() / reduced.as<f32>(), zero + 1.0)
+            Match { hash, kind, ratio: gain }
+        }
+    }
+}
+
+pub fn mine(entries: &var [pocket.Entry], sites: &[hammer.Site], limit: usize, ledger: &var budget.Budget) -> Option<Summary> {
+    const count = entries.len()
+    early count == 0 || sites.len() < count || limit == 0 => Option.none
+    early !ledger.charge(count) => Option.none
+    let pool = Pool.new<Match>()
+    for index in 0..count {
+        const entry = entries[index]
+        const open = entry.grade == 0 || entry.grade >= fork
+        const ready = sites[index].frozen && entry.depth == 3 && open
+        const item = pick(ready, inspect(entry.depth, [entry.left, entry.right, entry.extra]), blank())
+        const slot: Id<Match> = pool <- item
+        early slot.index() != index => Option.none
+    }
+    const items = &pool[pool.all()]
+    let keys: [u64; 16] = [0; 16]
+    let hits: [usize; 16] = [0; 16]
+    let used: usize = 0
+    for index in 0..count {
+        const hash = items[index].hash
+        early hash == 0 => continue
+        let slot = used
+        for cursor in 0..used {
+            early keys[cursor] != hash => continue
+            slot = cursor
+            break
+        }
+        early slot == used && used >= 16 => continue
+        keys[slot] = hash
+        hits[slot] = pick(slot == used, 1, hits[slot] + 1)
+        used = pick(slot == used, used + 1, used)
+    }
+    for index in 0..count {
+        const item = items[index]
+        early item.hash == 0 => continue
+        let seen: usize = 0
+        for cursor in 0..used {
+            early keys[cursor] != item.hash => continue
+            seen = hits[cursor]
+            break
+        }
+        early seen < limit => continue
+        let entry = entries[index]
+        entry.grade = item.kind
+        entries[index] = entry
+    }
+    Option.some(tally(entries))
+}
+
+pub fn tally(entries: &[pocket.Entry]) -> Summary {
+    let forks: usize = 0
+    let spikes: usize = 0
+    let sum = pair.lift(zero)
+    for index in 0..entries.len() {
+        const entry = entries[index]
+        early entry.grade != fork && entry.grade != spike => continue
+        forks += pick(entry.grade == fork, 1, 0)
+        spikes += pick(entry.grade == spike, 1, 0)
+        const item = inspect(entry.depth, [entry.left, entry.right, entry.extra])
+        sum = sum.add(pair.lift(pick(item.ratio > zero, item.ratio, zero + 1.0)))
+    }
+    const total = forks + spikes
+    const ratio = pick(total == 0, zero, sum.collapse() / total.as<f32>())
+    Summary { total, fork: forks, spike: spikes, ratio }
+}
+
+pub fn rank(scores: &[f32], count: usize, cap: usize, mask: &var [u8]) -> usize {
+    early count == 0 || scores.len() < count || mask.len() < count => 0
+    for index in 0..count {
+        mask[index] = 0
+    }
+    const bound = count / 20
+    const limit = pick(cap < bound, cap, bound)
+    early limit == 0 => 0
+    let chosen: usize = 0
+    for step in 0..limit {
+        let best = count
+        let peak = zero - 1.0
+        for index in 0..count {
+            early mask[index] != 0 => continue
+            const value = scores[index]
+            early !pair.bounded(value) => continue
+            const take = value.abs()
+            early best != count && take <= peak => continue
+            best = index
+            peak = take
+        }
+        early best == count => break
+        mask[best] = 1
+        chosen += 1
+    }
+    chosen
+}
+
+pub fn same(entries: &[pocket.Entry], held: &[pocket.Entry], index: usize) -> bool {
+    const left = held[index]
+    const right = entries[index]
+    early left.left != right.left || left.right != right.right => false
+    early left.extra != right.extra || left.depth != right.depth => false
+    left.grade == right.grade && left.weight.bits<u32>() == right.weight.bits<u32>()
+}
+
+pub fn scope(entries: &var [pocket.Entry], held: &[pocket.Entry], mask: &[u8]) -> usize {
+    const count = entries.len()
+    let changed: usize = 0
+    for index in 0..count {
+        entries[index] = pick(mask[index] == 0, held[index], entries[index])
+        changed += pick(same(entries, held, index), 0, 1)
+    }
+    changed
+}
+
+pub fn delta(before: &[pocket.Entry], after: &[pocket.Entry]) -> usize {
+    const count = pick(before.len() < after.len(), before.len(), after.len())
+    let changed: usize = 0
+    for index in 0..count {
+        changed += pick(same(before, after, index), 0, 1)
+    }
+    changed
+}
