@@ -1,6 +1,6 @@
-import archive.{format, report}
+import archive.{format, map, report}
 import bench.book
-import digest.history
+import digest.{audit, history}
 import kernel.budget
 import stack.layer
 
@@ -159,4 +159,58 @@ Sheet : Self {
         early page.failed => Option.none
         Option.some(result)
     }
+}
+
+fn share(left: usize, right: usize) -> f32 {
+    early right == 0 => zero
+    left.as<f32>() / right.as<f32>()
+}
+
+fn rounds(trial: &audit.Trial, page: &var report.Page) {
+    page.label("RUMINATE v1 rounds=", audit.rounds)
+    page.label(" soft_triggers=", trial.soft)
+    page.label(" hard_triggers=", trial.hard)
+    fixed(page, " peak_alpha=", trial.peak)
+    page.put(" ags_limit=0.138 magic_quota=0\n")
+    for index in 0..audit.rounds {
+        const row = trial.rows[index]
+        page.label("ROUND index=", index + 1)
+        fixed(page, " alpha_before=", row.before)
+        fixed(page, " alpha_after=", row.after)
+        page.label(" bone=", row.linear)
+        page.label(" crystal=", row.kept)
+        page.label(" apoptosis=", row.lost)
+        page.label(" active_pockets=", row.active)
+        page.put("\n")
+    }
+}
+
+pub fn render(trial: &audit.Trial, trace: map.Trace, bytes: &[u8], target: &var [u8]) -> Option<usize> {
+    let page = report.Page { data: target, cursor: 0, failed: false }
+    rounds(trial, &var page)
+    const scores = trial.scores
+    fixed(&var page, "MDL ruminated_bits=", scores[4])
+    fixed(&var page, " cram_only_bits=", scores[5])
+    fixed(&var page, " net_saved_bits=", scores[5] - scores[4])
+    const counts = trial.counts
+    page.label("\nONCOGENIC truth=", counts[0])
+    page.label(" flagged=", counts[1])
+    page.label(" hits=", counts[2])
+    fixed(&var page, " recall=", share(counts[2], counts[0]))
+    fixed(&var page, " precision=", share(counts[2], counts[1]))
+    page.label(" chat=", trace.chat)
+    fixed(&var page, "\nTHERAPY base_blind_bpb=", scores[0])
+    fixed(&var page, " untreated_blind_bpb=", scores[1])
+    fixed(&var page, " dense_poison_bpb=", scores[2])
+    fixed(&var page, " treated_blind_bpb=", scores[3])
+    fixed(&var page, " bpb_delta=", scores[3] - scores[0])
+    page.label("\nXRAY collapsed=", trace.collapsed)
+    page.label(" remain=", trace.remain)
+    page.label(" calm=", trace.calm)
+    page.label(" chat=", trace.chat)
+    page.label("\nARCHIVE bytes=", bytes.len())
+    stamp(&var page, bytes)
+    page.put(" drift=0\n")
+    early page.failed => Option.none
+    Option.some(page.cursor)
 }

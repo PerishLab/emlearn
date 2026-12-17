@@ -1,7 +1,7 @@
 import archive.format
 import bench.{book, page, study}
 import device.engine
-import digest.history
+import digest.{audit, history}
 import file
 import kernel.budget
 import mode
@@ -147,4 +147,69 @@ pub fn run(path: &[u8], count: i64) -> Option<i64> {
     const result = mode.ready(job.train(&host, &data[..bytes], full))
     early !engine.close(host) => Option.none
     Option.some(result)
+}
+
+fn seal(fit: &study.Fit, path: &[u8], blind: &[u8], trial: &audit.Trial) -> Option<bool> {
+    let ledger = budget.create(1000000000000)
+    let records = mode.table(fit.entries.len())
+    early !format.capture(fit.shape, fit.entries, fit.sites, &var records[records.all()]) => Option.none
+    let net = book.Net { kind: 0, shape: fit.shape, weights: fit.weights, entries: fit.entries, tree: fit.tree }
+    let test = page.Test { valid: &blind[..0], blind, long: &blind[..0] }
+    const sheet = page.Sheet { net, test, gap: zero }
+    let raw = List.filled(mode.limit * 4, blank)
+    const size = sheet.pack(&records[records.all()], &var raw, &var ledger)?
+    early !file.save(path, &raw[..size]) => Option.none
+    mode.check(path, &raw[..size], blind, trial)
+}
+
+fn drive(fit: &var study.Fit, group: &var study.Group, path: &[u8]) -> Option<bool> {
+    let ledger = budget.create(1000000000)
+    let train = List.filled(mode.limit, blank)
+    let valid = List.filled(mode.limit, blank)
+    const left = load(4, &var train, &var ledger)?
+    const right = load(5, &var valid, &var ledger)?
+    let trial = fit.run(&train[..left], &valid[..right], group)?
+    let blind = List.filled(mode.limit, blank)
+    const size = load(6, &var blind, &var ledger)?
+    early !fit.measure(&blind[..size], group, &var trial)? => Option.none
+    seal(fit, path, &blind[..size], &trial)
+}
+
+pub fn cycle(path: &[u8]) -> Option<bool> {
+    let target = List.filled(4096, blank)
+    const size = file.argument(3, &var target)?
+    early path == &target[..size] => Option.none
+    let raw = List.filled(mode.limit * 4, blank)
+    const bytes = file.load(path, &var raw)?
+    const flat = format.header(&raw[..bytes])?
+    const shape = book.shape(flat.columns == 16)
+    early flat.columns != shape.columns || flat.depth != shape.depth => Option.none
+    let ledger = budget.create(1000000000000)
+    const count = shape.depth * shape.columns
+    let weights = List.filled(flat.depth * flat.stride(), zero)
+    let mass = List.filled(flat.rows * flat.columns, zero)
+    let entries = mode.tree(count)
+    let records = mode.table(count)
+    const loaded = format.unpack(&raw[..bytes], format.Target { weights: &var weights, deltas: &var mass, entries: &var entries[entries.all()], records: &var records[records.all()] }, &var ledger)?
+    const tree = page.restore(loaded, &weights, &mass, &var ledger)?
+    const span = book.size(0, shape)
+    let base = List.filled(span, zero)
+    base[..span].copy(&weights[..span])
+    let dense = List.filled(span, zero)
+    let sites = mode.marks(count)
+    let clean = mode.tree(count)
+    let full = mode.tree(count)
+    let burst = mode.tree(count)
+    const source = &entries[entries.all()]
+    let first = &var clean[clean.all()]
+    let other = &var full[full.all()]
+    for index in 0..count {
+        const item = source[index]
+        early item.depth != 1 || item.grade != 0 => Option.none
+        first[index] = item
+        other[index] = item
+    }
+    let fit = study.Fit { shape, tree: &tree, weights: &var weights[..span], entries: &var entries[entries.all()], sites: &var sites[sites.all()], ledger: &var ledger }
+    let group = study.Group { base: &base, clean: &clean[clean.all()], full: &var full[full.all()], burst: &var burst[burst.all()], dense: &var dense }
+    drive(&var fit, &var group, &target[..size])
 }

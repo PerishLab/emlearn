@@ -1,6 +1,7 @@
-import digest.{echo, gate, history, model, score, train}
+import digest.{audit, cycle, echo, gate, history, model, score, train}
 import kernel.budget
-import stack.{chain, layer, loss}
+import stack.{chain, hammer, layer, loss}
+import tensor.pocket
 
 const zero: f32 = 0.0
 
@@ -210,7 +211,71 @@ fn repeat() -> bool {
     size == ring.size() && !ring.apply(1, &var scores, &var empty)
 }
 
+fn schedule() -> bool {
+    let ledger = budget.create(4096)
+    let bank = cycle.create()
+    early !bank.push(0, zero, &var ledger) => false
+    early !bank.push(1, zero, &var ledger) || bank.pulse.soft != 1 => false
+    for key in 0..4 {
+        early !bank.push(key, zero + 2.0, &var ledger) => false
+    }
+    early bank.pulse.hard != 1 || bank.used != 0 || bank.pulse.cross != zero => false
+    const peak = bank.pulse.peak
+    early peak != 0.125 || !(peak < 0.138) => false
+    early !bank.push(7, bank.pulse.scale, &var ledger) || bank.pulse.quiet != 0 => false
+    early !bank.push(7, zero + 2.0, &var ledger) || bank.pulse.hard != 2 => false
+    early bank.shared[7] != 1 || bank.mass[7] != 2 || bank.used != 0 => false
+    let lost = budget.create(0)
+    !bank.push(1, zero, &var lost)
+}
+
+fn settle() -> Option<bool> {
+    let ledger = budget.create(256)
+    const fee = audit.tax(3, 256, 16)
+    early !(fee.abs() <= 16.001) || fee < 15.999 => Option.none
+    const bits = audit.net(zero - 0.125, 3, 256, 16)
+    let item = pocket.Entry { left: 0, right: 1, extra: 0, depth: 3, grade: 0, weight: 4.0 }
+    let site = hammer.site(zero)
+    let copy = item
+    let other = site
+    early !audit.settle(&var copy, &var other, bits, &var ledger)? => Option.none
+    early copy.grade != 4 || !other.frozen => Option.none
+    early audit.settle(&var item, &var site, zero, &var ledger)? => Option.none
+    early item.depth != 1 || item.weight != zero || item.grade != 0 => Option.none
+    early !site.frozen || site.turns != 1 || item.left != item.extra => Option.none
+    let fork = pocket.Entry { left: 0, right: 1, extra: 2, depth: 3, grade: 0, weight: 4.0 }
+    let branch = hammer.site(zero)
+    early !audit.settle(&var fork, &var branch, bits, &var ledger)? => Option.none
+    early fork.grade != 3 || !branch.frozen || branch.ratio < 1.0 => Option.none
+    let spent = budget.create(0)
+    early !empty(audit.settle(&var copy, &var other, zero, &var spent)) => Option.none
+    early copy.depth != 3 || copy.grade != 4 => Option.none
+    Option.some(true)
+}
+
+fn collision() -> Option<bool> {
+    let ledger = budget.create(1000000)
+    let bank = cycle.create()
+    const byte: u8 = 42
+    let data = List.filled(256, byte)
+    const pulse = bank.ingest(&data, &var ledger)?
+    early pulse.hard == 0 || !(pulse.peak < 0.138) => Option.none
+    const width: usize = 8
+    let weights = List.filled(width * 257 * 256, zero)
+    const entry = pocket.Entry { left: 2, right: 3, extra: 4, depth: 1, grade: 0, weight: zero }
+    let entries: [pocket.Entry; 16] = [entry; 16]
+    let head = audit.Head { width, weights: &var weights, mass: &bank.mass, ledger: &var ledger, entries: &var entries }
+    early !head.shock(&bank) => Option.none
+    for index in 0..16 {
+        const depth: usize = pick(index == byte.as<usize>() % width, 3, 1)
+        early entries[index].depth != depth => Option.none
+    }
+    Option.some(true)
+}
+
 pub fn main() -> i64 {
+    early empty(collision()) => 1
+    early !schedule() || empty(settle()) => 1
     early !repeat() => 1
     early !memory() => 1
     early !labels() => 1
