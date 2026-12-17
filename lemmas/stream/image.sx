@@ -188,3 +188,22 @@ pub fn decode(bytes: &[u8], grid: Grid, target: &var [Patch], ledger: &var budge
     }
     Option.some(count)
 }
+
+pub struct Plane {
+    pub header: Header
+    pub pixels: List<f64>
+}
+
+pub fn plane(start: usize, bytes: &[u8], ledger: &var budget.Budget) -> Option<Plane> {
+    const header = inspect(bytes, start)?
+    early !ledger.charge(header.next - start) => Option.none
+    for at in header.offset..header.next {
+        early bytes[at].as<usize>() > header.scale => Option.none
+    }
+    const picture = Picture { bytes, header }
+    let pixels = List.filled(header.width * header.height, 0.0)
+    for index in 0..pixels.len() {
+        pixels[index] = (&picture).pixel(index / header.width, index % header.width)
+    }
+    Option.some(Plane { header, pixels })
+}

@@ -1,0 +1,125 @@
+import kernel.{budget, scalar}
+import stream.image
+
+pub const width: usize = 85
+const side: usize = 8
+const area: usize = 64
+const middle: f64 = 3.5
+
+struct Field {
+    left: f64
+    top: f64
+    step: f64
+}
+
+Field : Copy {}
+
+fn focus(source: &image.Plane) -> Field {
+    let mass = 0.0
+    let across = 0.0
+    let down = 0.0
+    let square = 0.0
+    for index in 0..source.pixels.len() {
+        const value = source.pixels[index]
+        const column = (index % source.header.width).as<f64>()
+        const row = (index / source.header.width).as<f64>()
+        mass = mass + value
+        across = across + column * value
+        down = down + row * value
+        square = square + (column * column + row * row) * value
+    }
+    early mass == 0.0 => Field { left: 0.0, top: 0.0, step: 1.0 }
+    const center = across / mass
+    const level = down / mass
+    const spread = scalar.maximum(0.0, square / mass - center * center - level * level)
+    const scale = (source.header.width + source.header.height).as<f64>() / 16.0
+    const step = scalar.clamp(scalar.root(spread) / 2.65, scale * 0.8, scale * 1.2)
+    Field { left: center - step * middle, top: level - step * middle, step }
+}
+
+fn read(row: i64, column: i64, source: &image.Plane) -> f64 {
+    early row < 0 || column < 0 => 0.0
+    early row.as<usize>() >= source.header.height || column.as<usize>() >= source.header.width => 0.0
+    source.pixels[row.as<usize>() * source.header.width + column.as<usize>()]
+}
+
+fn sample(field: Field, source: &image.Plane, index: usize) -> f64 {
+    const across = field.left + (index % side).as<f64>() * field.step
+    const down = field.top + (index / side).as<f64>() * field.step
+    const left = scalar.floor(across).as<i64>()
+    const top = scalar.floor(down).as<i64>()
+    const right = across - left.as<f64>()
+    const bottom = down - top.as<f64>()
+    const first = read(top, left, source) * (1.0 - right) + read(top, left + 1, source) * right
+    const last = read(top + 1, left, source) * (1.0 - right) + read(top + 1, left + 1, source) * right
+    first * (1.0 - bottom) + last * bottom
+}
+
+fn contrast(grid: &var [f64], source: &image.Plane) {
+    const field = focus(source)
+    let total = 0.0
+    let square = 0.0
+    for index in 0..area {
+        const value = sample(field, source, index)
+        grid[index] = value
+        total = total + value
+        square = square + value * value
+    }
+    const mean = total / area.as<f64>()
+    const scale = scalar.root(scalar.maximum(0.00000001, square / area.as<f64>() - mean * mean))
+    for index in 0..area {
+        grid[index] = (grid[index] - mean) / scale
+    }
+}
+
+fn edge(index: usize, grid: &[f64], pool: &var [f64]) {
+    const across = grid[index + 1] - grid[index - 1]
+    const down = grid[index + side] - grid[index - side]
+    const group: usize = pick(index % side < 4, 0, 4) + pick(index / side < 4, 0, 8)
+    const east = scalar.absolute(across)
+    const south = scalar.absolute(down)
+    const cross = (east + south - scalar.absolute(east - south)) * 0.5
+    const angle: usize = pick(across * down >= 0.0, 1, 3)
+    pool[group] = pool[group] + east - cross
+    pool[group + 2] = pool[group + 2] + south - cross
+    pool[group + angle] = pool[group + angle] + cross * 1.41421356237
+}
+
+fn limit(value: f64) -> f32 {
+    scalar.clamp(value, -1.8, 1.8).as<f32>()
+}
+
+fn project(grid: &[f64], target: &var [f32]) {
+    let pool = [0.0; 16]
+    for index in 0..area {
+        target[index] = limit(grid[index] * 0.82)
+        early index < side || index >= area - side => continue
+        early index % side == 0 || index % side == side - 1 => continue
+        edge(index, grid, &var pool)
+    }
+    for index in 0..16 {
+        target[area + index] = limit(pool[index] * 0.18 - 0.6)
+    }
+    const points: [usize; 5] = [18, 21, 27, 42, 45]
+    for index in 0..5 {
+        const at = points[index]
+        const ring = grid[at - 1] + grid[at + 1] + grid[at - side] + grid[at + side]
+        target[area + 16 + index] = limit(grid[at] - ring * 0.25)
+    }
+}
+
+pub fn decode(bytes: &[u8], target: &var [f32], ledger: &var budget.Budget) -> Option<usize> {
+    early target.len() == 0 || target.len() % width != 0 => Option.none
+    const rows = target.len() / width
+    early !ledger.charge(target.len()) => Option.none
+    let start: usize = 0
+    for row in 0..rows {
+        const source = image.plane(start, bytes, ledger)?
+        let grid = [0.0; area]
+        contrast(&var grid, &source)
+        project(&grid, &var target[row * width..(row + 1) * width])
+        start = source.header.next
+    }
+    early start != bytes.len() => Option.none
+    Option.some(rows)
+}
