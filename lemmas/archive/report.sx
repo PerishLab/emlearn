@@ -95,6 +95,10 @@ Page : Self {
         }
         self.cursor = self.cursor + size
     }
+    pub fn label(self: &var Self, tag: Text, count: usize) {
+        self.put(tag)
+        self.number(count.as<u64>())
+    }
     pub fn number(self: &var Self, value: u64) {
         early value == 0 => self.byte(0x30)
         let digits: [u8; 24] = [blank; 24]

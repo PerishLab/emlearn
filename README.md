@@ -100,6 +100,9 @@ simplex run emlearn write write.emlc train.wav train.pgm train.txt blind.wav bli
 simplex run emlearn recall recall.emlc train.wav train.pgm train.txt blind.wav blind.pgm blind.txt
 simplex run emlearn read text.emlc train.utf8 val.utf8 blind.utf8 long.utf8 full
 simplex run emlearn read text.emlc blind.utf8 long.utf8
+simplex run emlearn ruminate text.emlc treated.emlc train.utf8 val.utf8 blind.utf8
+simplex run emlearn inspect treated.emlc
+simplex run emlearn read treated.emlc blind.utf8 long.utf8
 simplex run emlearn patch full.emlc patched.emlc shift_train.wav shift_train.pgm shift_train.txt shift_test.wav shift_test.pgm shift_test.txt blind.wav blind.pgm blind.txt [shift|raw]
 ```
 
@@ -114,3 +117,11 @@ simplex run emlearn patch full.emlc patched.emlc shift_train.wav shift_train.pgm
 - Emlearn 还在窗口内使用 512 字节局部记忆，按当前字节低 4 位分组，结合局部预测和加入历史环的预测。各组用 3 和 0.5 的先验计数保守估计跨窗信息的可靠性，读到下一字节后按两个预测的相对似然累计证据，不改动模型参数。
 - BPB 是按目标字节数平均的负对数概率，以 2 为底。STATE 统计随序列保留的数值和字节载荷，包含历史环与索引、后缀路径、局部记忆与混合后验、胃部记忆或 KV 缓存，不含共享的模型参数和临时计算空间。
 - 五参形式仅加载 EMLC v1，使用 CPU 对盲测卷和长卷评分，并从字母 T 生成 48 个可打印 ASCII 字节。归档的 weights 存放主干、投影和后缀边，deltas 存放对应频数。保留的输入数据仅来自训练卷的统计量。
+
+### 反刍与投毒对照
+
+`ruminate` 从 `read` 生成的一级口袋档案开始，按字节将训练卷分成六段，沿用同一份转移计数和残差尺度。每次观测的惊奇度由带加一平滑的条件概率计算。连续两次低于截尾更新的运行尺度时触发软消化。每个转移键映射为 32 个双极分量，按汉明距离求归一化内积。四个槽位占满（负载 0.125）或最大绝对内积达到 0.75 时强制清空。每轮报告峰值负载和释放后的负载。
+
+平滑路径按重复转移的占比对条件读出做有界收缩。每轮从未试过的读出通道中选择重复转移平均编码绝对值最大的通道，用已有结晶的权重绝对值之和加一归一化候选步幅。每轮以验证卷的全部后继字节评分。设 M 为目标字节数、N 为网络口袋位点数、k 为树深减一。新增结构的编码代价为 `k × (log₂(M)/2 + log₂(N))` 比特。候选减少的负对数似然必须严格超过这笔代价才能冻结结晶。每轮都用串扰统计检查倒数第二层。第七轮注入四组重复字节，分别保留未治疗的突变和稠密更新对照。高串扰突变若无法节省比特，须经第零层符号消解确认可回落，随后清零残差并冻结。投毒标签只用于事后统计命中。
+
+完成结构选择后才加载盲测卷。`MDL` 报告治疗模型与未经筛选的累积突变模型在盲测卷上的数据和结构总比特数。`THERAPY` 列出各对照的每字节比特数。程序写出 EMLC v1 后重新加载，核对文件内容与盲测 BPB 的位模式，并从档案记录生成 `XRAY` 摘要。

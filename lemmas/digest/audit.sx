@@ -1,0 +1,220 @@
+import digest.cycle
+import kernel.budget
+import stack.{grade, hammer}
+import tensor.{code, pair, pocket}
+
+const zero: f32 = 0.0
+
+pub fn tax(depth: usize, bytes: usize, count: usize) -> f32 {
+    early depth <= 1 => zero
+    const fee = pair.log(bytes.as<f32>()) * 0.5 + pair.log(count.as<f32>())
+    (depth - 1).as<f32>() * fee / pair.log(zero + 2.0)
+}
+
+pub fn net(change: f32, depth: usize, bytes: usize, count: usize) -> f32 {
+    change * bytes.as<f32>() + tax(depth, bytes, count)
+}
+
+pub fn collapse(entry: pocket.Entry) -> pocket.Entry {
+    pocket.Entry { depth: 1, extra: entry.left, weight: zero, grade: 0, ..entry }
+}
+
+pub fn settle(entry: &var pocket.Entry, site: &var hammer.Site, bits: f32, ledger: &var budget.Budget) -> Option<bool> {
+    early !ledger.charge(64) || !pair.bounded(bits) || entry.depth != 3 => Option.none
+    const result = hammer.digest(*entry, entry.weight, zero + 0.02)?
+    early !result.safe => Option.none
+    const keep = bits < zero
+    early !keep && result.depth != 1 => Option.none
+    const kind = pick(entry.left == entry.extra, grade.spike, grade.fork)
+    const base = *entry
+    *entry = pick(keep, pocket.Entry { grade: kind, ..base }, collapse(base))
+    site.frozen = true
+    site.ratio = pick(site.ratio < result.ratio, result.ratio, site.ratio)
+    site.turns += pick(keep, 0, 1)
+    Option.some(keep)
+}
+
+pub const rounds: usize = 7
+
+pub struct Round {
+    pub before: f32
+    pub after: f32
+    pub linear: usize
+    pub kept: usize
+    pub lost: usize
+    pub active: usize
+}
+
+Round : Copy {}
+
+pub struct Trial {
+    pub rows: [Round; 7]
+    pub soft: usize
+    pub hard: usize
+    pub peak: f32
+    pub counts: [usize; 3]
+    pub scores: [f32; 6]
+}
+
+pub fn create() -> Trial {
+    const row = Round { before: zero, after: zero, linear: 0, kept: 0, lost: 0, active: 0 }
+    Trial { rows: [row; 7], soft: 0, hard: 0, peak: zero, counts: [0; 3], scores: [zero; 6] }
+}
+
+pub fn bits(rate: f32, bytes: usize, entries: &[pocket.Entry]) -> f32 {
+    let total = rate * bytes.as<f32>()
+    for index in 0..entries.len() {
+        total = total + tax(entries[index].depth, bytes, entries.len())
+    }
+    total
+}
+
+pub fn burst(data: &var [u8], truth: &var [u8], width: usize) -> bool {
+    early data.len() != 256 || width < 8 || truth.len() < width * 2 => false
+    for index in 0..data.len() {
+        const byte = 108 + index / 64
+        data[index] = byte.as<u8>()
+        truth[truth.len() - width * 2 + byte % width] = 1
+    }
+    true
+}
+
+pub view Head {
+    pub width: usize
+    pub weights: &var [f32]
+    pub mass: &[usize]
+    pub ledger: &var budget.Budget
+    pub entries: &var [pocket.Entry]
+}
+
+Head : Self {
+    fn scale(self: &var Self, byte: usize, factor: f32) -> bool {
+        const base = (byte + 1) * self.width * 256
+        for offset in 0..(self.width * 256) {
+            const value = self.weights[base + offset] * factor
+            early !pair.bounded(value) => false
+            self.weights[base + offset] = value
+        }
+        true
+    }
+    pub fn linear(self: &var Self) -> Option<usize> {
+        early self.mass.len() != 65536 || self.weights.len() != self.width * 257 * 256 => Option.none
+        early !self.ledger.charge(self.weights.len() + self.mass.len()) => Option.none
+        let count: usize = 0
+        for byte in 0..256 {
+            let seen: usize = 0
+            let total: usize = 0
+            for label in 0..256 {
+                const hits = self.mass[byte * 256 + label]
+                seen += pick(hits > 1, hits, 0)
+                total += hits
+            }
+            early seen == 0 => continue
+            const rate = seen.as<f32>() / (total * self.width).as<f32>()
+            early !self.scale(byte, zero + 1.0 - rate) => Option.none
+            count += 1
+        }
+        Option.some(count)
+    }
+    fn score(self: &Self, inputs: &[f32], label: usize) -> f32 {
+        let sum = zero
+        for lane in 0..self.width {
+            sum = sum + inputs[lane] * self.weights[lane * 256 + label]
+        }
+        pair.power(sum * 0.125)
+    }
+    pub fn dense(self: &var Self, data: &[u8]) -> bool {
+        early data.len() < 2 || !self.ledger.charge(data.len() * self.width * 768) => false
+        early self.weights.len() < self.width * 256 || self.width < 8 => false
+        let inputs = List.filled(self.width, zero)
+        let deltas = List.filled(self.width, zero)
+        let scores = List.filled(256, zero)
+        for row in 1..data.len() {
+            early !code.encode(data[row - 1], &var inputs, &var deltas) => false
+            let total = zero
+            for label in 0..256 {
+                scores[label] = self.score(&inputs, label)
+                total = total + scores[label]
+            }
+            early !pair.bounded(total) || total <= zero => false
+            for offset in 0..(self.width * 256) {
+                const hit: f32 = pick(offset % 256 == data[row].as<usize>(), 1.0, zero)
+                const step = inputs[offset / 256] * (hit - scores[offset % 256] / total) / self.width.as<f32>()
+                const value = self.weights[offset] + step
+                early !pair.bounded(value) => false
+                self.weights[offset] = value
+            }
+        }
+        true
+    }
+    pub fn choose(self: &var Self) -> Option<usize> {
+        const width = self.width
+        early width < 8 || width > 16 || self.entries.len() < width => Option.none
+        early self.mass.len() != 65536 || !self.ledger.charge(65536 + width * 256) => Option.none
+        let inputs = List.filled(width, zero)
+        let deltas = List.filled(width, zero)
+        let values = List.filled(width, zero)
+        let total: usize = 0
+        for byte in 0..256 {
+            let seen: usize = 0
+            for label in 0..256 {
+                const hits = self.mass[byte * 256 + label]
+                seen += pick(hits > 1, hits, 0)
+            }
+            total += seen
+            early !code.encode(byte.as<u8>(), &var inputs, &var deltas) => Option.none
+            for lane in 0..width {
+                values[lane] = values[lane] + inputs[lane] * seen.as<f32>()
+            }
+        }
+        early total == 0 => Option.some(self.entries.len())
+        let best = zero
+        let index = self.entries.len()
+        for lane in 0..width {
+            const at = self.entries.len() - width + lane
+            early self.entries[at].depth != 1 || !(best < values[lane].abs()) => continue
+            best = values[lane].abs()
+            index = at
+        }
+        early index == self.entries.len() => Option.some(index)
+        const entry = self.entries[index]
+        const gain = (zero - values[index % width]) / total.as<f32>()
+        self.entries[index] = pocket.Entry { depth: 3, weight: gain * 8.0, ..entry }
+        Option.some(index)
+    }
+    pub fn shock(self: &var Self, bank: &cycle.Bank) -> bool {
+        const width = self.width
+        early width == 0 || self.entries.len() < width * 2 || !self.ledger.charge(65536 + width * 256) => false
+        early self.weights.len() != width * 257 * 256 || bank.mass.len() != 65536 => false
+        let total: usize = 0
+        for key in 0..65536 {
+            total += bank.mass[key]
+        }
+        for key in 0..65536 {
+            const hits = bank.shared[key]
+            early hits < 2 || hits * width < total => continue
+            const label = key % 256
+            const lane = label % width
+            const index = self.entries.len() - width * 2 + lane
+            const entry = self.entries[index]
+            early entry.grade != 0 => continue
+            const local = (key / 256 + 1) * width * 256 + lane * 256 + label
+            const delta = self.weights[local] + self.weights[lane * 256 + label]
+            const gain = hits.as<f32>() * 512.0 / total.as<f32>()
+            self.entries[index] = pocket.Entry { depth: 3, extra: entry.left, weight: gain.copysign(delta), ..entry }
+        }
+        true
+    }
+}
+
+pub fn compare(truth: &[u8], sites: &[hammer.Site]) -> [usize; 3] {
+    let totals: [usize; 3] = [0; 3]
+    early truth.len() != sites.len() => totals
+    for index in 0..truth.len() {
+        const flag = sites[index].turns > 0
+        totals[0] += pick(truth[index] != 0, 1, 0)
+        totals[1] += pick(flag, 1, 0)
+        totals[2] += pick(flag && truth[index] != 0, 1, 0)
+    }
+    totals
+}

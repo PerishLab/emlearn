@@ -1,6 +1,8 @@
-import archive.{format, report}
+import archive.{format, map, report}
+import bench.{book, page}
 import corpus
 import device.{engine, infer}
+import digest.audit
 import file
 import kernel.budget
 import pure
@@ -140,9 +142,14 @@ fn scan(path: &[u8]) -> Option<bool> {
     let ledger = budget.create(256000000)
     const loaded = format.unpack(&raw[..used], format.Target { weights: &var weights, deltas: &var deltas, entries: &var entries[entries.all()], records: &var records[records.all()] }, &var ledger)?
     early loaded.depth != shape.depth => Option.none
-    let page = List.filled(262144, blank)
-    const length = report.render(format.Model { shape, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], records: &records[records.all()] }, &var page)?
-    Option.some(write(&page[..length]))
+    let output = List.filled(262144, blank)
+    const model = format.Model { shape, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], records: &records[records.all()] }
+    const length = report.render(model, &var output)?
+    const truth: [bool; 1] = [false]
+    let source = format.Model { shape, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], records: &records[records.all()] }
+    const lens = map.Lens { model: source, truth: &truth }
+    const trace = lens.trace()?
+    Option.some(write(&output[..length]) && label("chat=", trace.chat) && put("\n"))
 }
 
 pub fn evaluate(paths: corpus.Paths) -> i64 {
@@ -238,4 +245,30 @@ fn solidify(host: &engine.Engine, paths: corpus.Paths) -> Option<bool> {
     early !label("train accelerated=", fast) || !label(" bytes=", bytes) => Option.none
     early !label(" high=", outcome.limits.high) || !label(" active=", outcome.limits.active) || !label(" crystal=", mined.total) => Option.none
     Option.some(badge(" seal=", digest(&after)) && put(" drift=0\n"))
+}
+
+pub fn check(path: &[u8], raw: &[u8], blind: &[u8], trial: &audit.Trial) -> Option<bool> {
+    let ledger = budget.create(1000000000000)
+    let disk = List.filled(limit * 4, blank)
+    const length = file.load(path, &var disk)?
+    early &disk[..length] != raw => Option.none
+    const flat = format.header(raw)?
+    const shape = book.shape(flat.columns == 16)
+    const count = flat.depth * flat.columns
+    let weights = List.filled(flat.depth * flat.stride(), zero)
+    let mass = List.filled(flat.rows * flat.columns, zero)
+    let entries = tree(count)
+    let records = table(count)
+    const loaded = format.unpack(raw, format.Target { weights: &var weights, deltas: &var mass, entries: &var entries[entries.all()], records: &var records[records.all()] }, &var ledger)?
+    const tree = page.restore(loaded, &weights, &mass, &var ledger)?
+    const net = book.Net { kind: 0, shape, weights: &weights[..book.size(0, shape)], entries: &entries[entries.all()], tree: &tree }
+    const score = net.measure(blind, 64, &var ledger)?
+    early score[0].bits<u32>() != trial.scores[3].bits<u32>() => Option.none
+    const truth: [bool; 1] = [false]
+    let source = format.Model { shape: loaded, weights: &weights, deltas: &mass, entries: &entries[entries.all()], records: &records[records.all()] }
+    const lens = map.Lens { model: source, truth: &truth }
+    const trace = lens.trace()?
+    let line = List.filled(4096, blank)
+    const size = page.render(trial, trace, raw, &var line)?
+    Option.some(write(&line[..size]))
 }

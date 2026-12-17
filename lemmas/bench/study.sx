@@ -1,9 +1,9 @@
 import bench.{arena, book, cache, recall}
 import device.{engine, letter}
-import digest.{history, model, train}
+import digest.{audit, cycle, history, model, train}
 import kernel.budget
-import stack.{chain, layer, loss}
-import tensor.pair
+import stack.{chain, hammer, layer, loss}
+import tensor.{pair, pocket}
 
 const zero: f32 = 0.0
 const blank: usize = 0
@@ -97,5 +97,166 @@ Run : Self {
         const value = learn(self.kind, task, batch, store)?
         early !pair.bounded(value) => Option.none
         self.collect(&series, store, ledger)
+    }
+}
+
+pub view Fit {
+    pub shape: layer.Shape
+    pub tree: &history.Tree
+    pub weights: &var [f32]
+    pub entries: &var [pocket.Entry]
+    pub sites: &var [hammer.Site]
+    pub ledger: &var budget.Budget
+}
+
+pub view Group {
+    pub base: &[f32]
+    pub clean: &[pocket.Entry]
+    pub full: &var [pocket.Entry]
+    pub burst: &var [pocket.Entry]
+    pub dense: &var [f32]
+}
+
+Fit : Self {
+    fn rate(self: &var Self, data: &[u8], weights: &[f32], entries: &[pocket.Entry]) -> Option<f32> {
+        const net = book.Net { kind: 0, shape: self.shape, tree: self.tree, weights, entries }
+        const score = net.measure(data, 64, self.ledger)?
+        Option.some(score[0])
+    }
+    fn test(self: &var Self, data: &[u8]) -> Option<f32> {
+        const net = book.Net { kind: 0, shape: self.shape, tree: self.tree, weights: self.weights, entries: self.entries }
+        const score = net.measure(data, 64, self.ledger)?
+        Option.some(score[0])
+    }
+    fn settle(self: &var Self, index: usize, bits: f32) -> Option<bool> {
+        let entry = self.entries[index]
+        let site = self.sites[index]
+        const kept = audit.settle(&var entry, &var site, bits, self.ledger)?
+        self.entries[index] = entry
+        self.sites[index] = site
+        Option.some(kept)
+    }
+    fn check(self: &var Self, valid: &[u8], index: usize, item: pocket.Entry) -> Option<usize> {
+        early !self.ledger.charge(self.entries.len()) => Option.none
+        let scale: f32 = 1.0
+        for lane in 0..self.entries.len() {
+            const entry = self.entries[lane]
+            early entry.grade < 3 => continue
+            scale = scale + entry.weight.abs()
+        }
+        early !pair.bounded(scale) => Option.none
+        const prior = self.entries[index]
+        const before = self.test(valid)?
+        self.entries[index] = pocket.Entry { weight: item.weight / scale, ..item }
+        const after = self.test(valid)?
+        const bits = audit.net(after - before, item.depth, valid.len() - 1, self.entries.len())
+        early !pair.bounded(bits) => Option.none
+        early bits < zero => Option.some(pick(self.settle(index, bits)?, 1, 0))
+        self.entries[index] = prior
+        Option.some(0)
+    }
+    fn step(self: &var Self, bank: &cycle.Bank, valid: &[u8], full: &var [pocket.Entry]) -> Option<[usize; 2]> {
+        const start = book.count(0, self.shape)
+        let head = audit.Head { width: self.shape.columns, weights: &var self.weights[start..], mass: &bank.mass, ledger: self.ledger, entries: full }
+        const count = head.linear()?
+        const index = head.choose()?
+        early index == full.len() => Option.some([count, 0])
+        const kept = self.check(valid, index, full[index])?
+        Option.some([count, kept])
+    }
+    fn scan(self: &var Self, valid: &[u8], result: &var audit.Round) -> Option<bool> {
+        let after = zero
+        let measured = false
+        for index in 0..self.entries.len() {
+            const item = self.entries[index]
+            early item.depth < 2 || self.sites[index].frozen => continue
+            for turn in 0..pick(measured, 0, 1) {
+                after = self.test(valid)?
+                measured = true
+            }
+            self.entries[index] = audit.collapse(item)
+            const before = self.test(valid)?
+            self.entries[index] = item
+            const bits = audit.net(after - before, item.depth, valid.len() - 1, self.entries.len())
+            const kept = self.settle(index, bits)?
+            after = pick(kept, after, before)
+            result.kept += pick(kept, 1, 0)
+            result.lost += pick(kept, 0, 1)
+        }
+        Option.some(true)
+    }
+    fn shock(self: &var Self, bank: &cycle.Bank, data: &[u8], group: &var Group) -> bool {
+        const start = book.count(0, self.shape)
+        const width = self.shape.columns
+        let head = audit.Head { width, weights: &var self.weights[start..], mass: &bank.mass, ledger: self.ledger, entries: self.entries }
+        early !head.shock(bank) => false
+        for index in 0..self.entries.len() {
+            const item = self.entries[index]
+            group.burst[index] = item
+            early item.depth < 2 || self.sites[index].frozen => continue
+            group.full[index] = item
+        }
+        early data.len() == 0 => true
+        let dense = audit.Head { width, weights: &var group.dense[start..], mass: &bank.mass, ledger: self.ledger, entries: group.full }
+        dense.dense(data)
+    }
+    pub fn run(self: &var Self, data: &[u8], valid: &[u8], group: &var Group) -> Option<audit.Trial> {
+        const count = self.entries.len()
+        const width = self.shape.columns
+        early count != self.shape.depth * width || self.sites.len() != count => Option.none
+        early group.full.len() != count || group.burst.len() != count || group.clean.len() != count => Option.none
+        early self.weights.len() != book.size(0, self.shape) || group.dense.len() != self.weights.len() => Option.none
+        early data.len() < 12 || valid.len() < 2 => Option.none
+        group.dense[..self.weights.len()].copy(self.weights)
+        let result = audit.create()
+        let bank = cycle.create()
+        const byte: u8 = 0
+        let truth = List.filled(count, byte)
+        let spike = List.filled(256, byte)
+        early !audit.burst(&var spike, &var truth, width) => Option.none
+        const clean = audit.rounds - 1
+        for round in 0..audit.rounds {
+            const start = data.len() * round / clean
+            const end = pick(round == clean, start, data.len() * (round + 1) / clean)
+            const pulse = bank.feed(&data[start..end], &spike, self.ledger)?
+            result.soft = pulse.soft
+            result.hard = pulse.hard
+            result.peak = pick(result.peak < pulse.peak, pulse.peak, result.peak)
+            let row = result.rows[round]
+            row.before = pulse.peak
+            row.after = bank.alpha()
+            for index in 0..pick(round == clean, 0, 1) {
+                const changes = self.step(&bank, valid, group.full)?
+                row.linear = changes[0]
+                row.kept = changes[1]
+            }
+            const length = pick(round == clean, spike.len(), 0)
+            early !self.shock(&bank, &spike[..length], group) => Option.none
+            early !self.scan(valid, &var row)? => Option.none
+            for index in 0..count {
+                row.active += pick(self.entries[index].depth > 1, 1, 0)
+            }
+            result.rows[round] = row
+        }
+        result.counts = audit.compare(&truth, self.sites)
+        Option.some(result)
+    }
+    pub fn measure(self: &var Self, data: &[u8], group: &var Group, result: &var audit.Trial) -> Option<bool> {
+        const base = self.rate(data, group.base, group.clean)?
+        const net = book.Net { kind: 0, shape: self.shape, tree: self.tree, weights: self.weights, entries: group.burst }
+        const other = net.measure(data, 64, self.ledger)?
+        const burst = other[0]
+        const dense = self.rate(data, group.dense, group.clean)?
+        const full = self.rate(data, group.base, group.full)?
+        const score = self.test(data)?
+        const left = audit.bits(score, data.len() - 1, self.entries)
+        const right = audit.bits(full, data.len() - 1, group.full)
+        result.scores[0] = base
+        result.scores[1] = burst
+        result.scores[2] = dense
+        result.scores[3] = score
+        result.scores[4] = left
+        result.scores[5] = right
+        Option.some(true)
     }
 }

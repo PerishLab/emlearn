@@ -1,0 +1,107 @@
+import kernel.budget
+import tensor.pair
+
+const zero: f32 = 0.0
+const blank: usize = 0
+const width: usize = 32
+const limit: usize = 4
+
+pub struct Pulse {
+    pub soft: usize
+    pub hard: usize
+    pub peak: f32
+    pub cross: f32
+    pub scale: f32
+    pub quiet: usize
+}
+
+Pulse : Copy {}
+
+pub struct Bank {
+    pub pulse: Pulse
+    pub used: usize
+    keys: [usize; 4]
+    pub mass: List<usize>
+    pub shared: List<usize>
+    counts: List<usize>
+}
+
+pub fn create() -> Bank {
+    const pulse = Pulse { soft: 0, hard: 0, peak: zero, cross: zero, scale: 1.0, quiet: 0 }
+    Bank { pulse, used: 0, keys: [0; 4], mass: List.filled(65536, blank), shared: List.filled(65536, blank), counts: List.filled(65536 + 256, blank) }
+}
+
+fn dot(left: usize, right: usize) -> f32 {
+    let bits = ((left * 2654435761) ^ (right * 2654435761)) & 4294967295
+    let distance: usize = 0
+    for lane in 0..width {
+        distance += bits & 1
+        bits = bits >> 1
+    }
+    (zero + 1.0 - 2.0 * distance.as<f32>() / width.as<f32>()).abs()
+}
+
+Bank : Self {
+    pub fn alpha(self: &Self) -> f32 {
+        self.used.as<f32>() / width.as<f32>()
+    }
+    fn release(self: &var Self) {
+        for index in 0..self.used {
+            const key = self.keys[index]
+            self.mass[key] = self.mass[key] + 1
+            self.keys[index] = 0
+        }
+        self.used = 0
+        self.pulse.cross = zero
+        self.pulse.quiet = 0
+    }
+    pub fn push(self: &var Self, key: usize, value: f32, ledger: &var budget.Budget) -> bool {
+        early key >= 65536 || !pair.bounded(value) || value < zero => false
+        early !ledger.charge(width * limit + 32) || self.used >= limit => false
+        const scale = self.pulse.scale
+        const cap = scale * 3.0
+        const clip = pick(cap < value, cap, value)
+        self.pulse.scale = scale + (clip - scale + 0.000001) / 64.0
+        self.pulse.quiet = pick(value < scale, self.pulse.quiet + 1, 0)
+        for index in 0..self.used {
+            const shared = dot(self.keys[index], key)
+            early !(self.pulse.cross < shared) => continue
+            self.pulse.cross = shared
+        }
+        self.shared[key] = self.shared[key] + pick(self.pulse.cross == 1.0, 1, 0)
+        self.keys[self.used] = key
+        self.used += 1
+        const load = self.alpha()
+        self.pulse.peak = pick(self.pulse.peak < load, load, self.pulse.peak)
+        const hard = self.used == limit || !(self.pulse.cross < 0.75)
+        early !hard && self.pulse.quiet < 2 => true
+        self.pulse.hard += pick(hard, 1, 0)
+        self.pulse.soft += pick(hard, 0, 1)
+        self.release()
+        true
+    }
+    pub fn feed(self: &var Self, data: &[u8], spike: &[u8], ledger: &var budget.Budget) -> Option<Pulse> {
+        early data.len() == 0 => self.ingest(spike, ledger)
+        self.ingest(data, ledger)
+    }
+    pub fn ingest(self: &var Self, data: &[u8], ledger: &var budget.Budget) -> Option<Pulse> {
+        early data.len() < 2 || !ledger.charge(65536 + data.len() * 4) => Option.none
+        self.pulse.peak = self.alpha()
+        for key in 0..65536 {
+            self.mass[key] = 0
+            self.shared[key] = 0
+        }
+        for index in 1..data.len() {
+            const byte = data[index - 1].as<usize>()
+            const key = byte * 256 + data[index].as<usize>()
+            const count = self.counts[key].as<f32>() + 1.0
+            const total = self.counts[65536 + byte].as<f32>() + 256.0
+            const error = pair.log(total / count)
+            early !self.push(key, error, ledger) => Option.none
+            self.counts[key] = self.counts[key] + 1
+            self.counts[65536 + byte] = self.counts[65536 + byte] + 1
+        }
+        self.release()
+        Option.some(self.pulse)
+    }
+}
