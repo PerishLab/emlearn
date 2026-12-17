@@ -1,7 +1,7 @@
-import device.engine
+import device.{engine, reverse}
 import gpu
 import kernel.budget
-import stack.{layer, tape}
+import stack.{layer, loss, tape}
 import tensor.{driver, matrix, pair, pocket}
 
 const zero: f32 = 0.0
@@ -40,7 +40,7 @@ pub struct Space {
     work: Work
     bytes: List<u8>
     table: List<f32>
-    train: bool
+    trail: reverse.Trail
 }
 
 pub view Scope {
@@ -86,13 +86,11 @@ Scope : Self {
         const slopes = host.acquire(size * 3, &var batch)
         const left = host.acquire(pick(train, size, 1), &var batch)
         const right = host.acquire(side, &var batch)
+        const trail = reverse.create(train, host, shape, &var batch)
         switch host.acquire(side, &var batch) {
             Option.none => {
-                let faults: usize = 0
-                faults += host.discard(even) + host.discard(odd) + host.discard(scales) + host.discard(position)
-                faults += host.discard(speed) + host.discard(product) + host.discard(weights) + host.discard(table)
-                faults += host.discard(deltas) + host.discard(seeds) + host.discard(drift) + host.discard(drive)
-                faults += host.discard(branch) + host.discard(slopes) + host.discard(left) + host.discard(right)
+                let faults: usize = host.discard(even) + host.discard(odd) + host.discard(scales) + host.discard(position) + host.discard(speed) + host.discard(product) + host.discard(weights) + host.discard(table)
+                faults += host.discard(deltas) + host.discard(seeds) + host.discard(drift) + host.discard(drive) + host.discard(branch) + host.discard(slopes) + host.discard(left) + host.discard(right) + reverse.drop(trail, host)
                 early faults > 0 => Option.none
                 Option.none
             }
@@ -101,8 +99,7 @@ Scope : Self {
                 const data = Data { weights: weights?, table: table?, deltas: deltas?, seeds: seeds?, drift: drift? }
                 const work = Work { drive: drive?, branch: branch?, slopes: slopes?, left: left?, right: right?, output }
                 const span = pick(total > length, total, length)
-                const capacity = pick(span > size * 3, span, size * 3)
-                Option.some(Space { state, data, work, bytes: List.filled(capacity * 4, blank), table: List.filled(length, zero), train })
+                Option.some(Space { state, data, work, bytes: List.filled(pick(span > size * 3, span, size * 3) * 4, blank), table: List.filled(length, zero), trail: trail? })
             }
         }
     }
@@ -168,14 +165,14 @@ Scope : Self {
         let faults: usize = pick(clean || self.host.sync(), 0, 1)
         faults += pick(self.host.release(item.state.even), 0, 1) + pick(self.host.release(item.state.odd), 0, 1) + pick(self.host.release(item.state.scales), 0, 1) + pick(self.host.release(item.state.position), 0, 1) + pick(self.host.release(item.state.speed), 0, 1) + pick(self.host.release(item.state.product), 0, 1)
         faults += pick(self.host.release(item.data.weights), 0, 1) + pick(self.host.release(item.data.table), 0, 1) + pick(self.host.release(item.data.deltas), 0, 1) + pick(self.host.release(item.data.seeds), 0, 1) + pick(self.host.release(item.data.drift), 0, 1)
-        faults += pick(self.host.release(item.work.drive), 0, 1) + pick(self.host.release(item.work.branch), 0, 1) + pick(self.host.release(item.work.slopes), 0, 1) + pick(self.host.release(item.work.left), 0, 1) + pick(self.host.release(item.work.right), 0, 1) + pick(self.host.release(item.work.output), 0, 1)
+        faults += pick(self.host.release(item.work.drive), 0, 1) + pick(self.host.release(item.work.branch), 0, 1) + pick(self.host.release(item.work.slopes), 0, 1) + pick(self.host.release(item.work.left), 0, 1) + pick(self.host.release(item.work.right), 0, 1) + pick(self.host.release(item.work.output), 0, 1) + item.trail.close(self.host)
         faults == 0
     }
 }
 
 fn upload(host: &engine.Engine, buffer: &var gpu.Buffer, values: &[f32], bytes: &var [u8]) -> bool {
     early !driver.encode(values, bytes) => false
-    host.send(buffer, &bytes[..(values.len() * 4)])
+    host.send(buffer, 0, &bytes[..(values.len() * 4)])
 }
 
 fn download(buffer: &gpu.Buffer, start: usize, values: &var [f32], bytes: &var [u8]) -> bool {
@@ -191,6 +188,7 @@ fn bind(slots: [u64; 6]) -> engine.Tensors {
 
 Space : Self {
     pub fn reset(self: &var Self, host: &engine.Engine, size: usize) -> bool {
+        self.trail.carry.mark(false)
         const seeds = List.filled(size, one)
         const drift = List.filled(size, zero)
         upload(host, &var self.data.seeds, &seeds, &var self.bytes) && upload(host, &var self.data.drift, &drift, &var self.bytes)
@@ -201,64 +199,50 @@ Space : Self {
         const count = shape.depth * shape.columns
         early !pocket.encode(pass.entries, count, &var self.table) => false
         early !upload(host, &var self.data.table, &self.table, &var self.bytes) => false
-        early !upload(host, &var self.data.weights, &pass.weights[..(local.stride() * shape.depth)], &var self.bytes) => false
+        early !self.trail.carry.ready && !upload(host, &var self.data.weights, &pass.weights[..(local.stride() * shape.depth)], &var self.bytes) => false
         early !upload(host, &var self.data.deltas, &pass.deltas[..size], &var self.bytes) => false
         upload(host, &var self.state.even, &pass.inputs[..size], &var self.bytes)
     }
     pub fn read(self: &var Self, level: usize, values: &var [f32]) -> bool {
-        const start = pick(!self.train, 0, level / 2 * values.len())
+        const start = pick(!self.trail.train, 0, level / 2 * values.len())
         early level % 2 == 0 => download(&self.state.even, start, values, &var self.bytes)
         download(&self.state.odd, start, values, &var self.bytes)
     }
     fn branch(self: &Self, host: &engine.Engine, frame: pocket.Frame, key: driver.Offset) -> bool {
         const level = key.left
-        const item = pick(self.train, level, 0) * frame.rows * frame.columns
-        const offset = level * frame.columns * pocket.words
-        const seeds = &self.data.seeds
-        const table = &self.data.table
-        const work = &self.work
-        const state = &self.state
-        host.tree(frame, bind([state.product.raw(), pick(key.right > 0, work.drive.raw(), seeds.raw()), table.raw(), work.branch.raw(), work.slopes.raw(), 0]), driver.offset(item, offset, 0))
+        const item = pick(self.trail.train, level, 0) * frame.rows * frame.columns
+        host.tree(frame, bind([self.state.product.raw(), pick(key.right > 0, self.work.drive.raw(), self.data.seeds.raw()), self.data.table.raw(), self.work.branch.raw(), self.work.slopes.raw(), 0]), driver.offset(item, level * frame.columns * pocket.words, 0))
     }
     fn step(self: &Self, host: &engine.Engine, shape: layer.Shape, level: usize) -> bool {
         const local = shape
         const base = level * local.stride()
-        const state = &self.state
-        const data = &self.data
-        const work = &self.work
         const size = shape.rows * shape.columns
-        const item = pick(self.train, level, 0)
+        const item = pick(self.trail.train, level, 0)
         const offset = item * size
-        const input = pick(level % 2 == 0, state.even.raw(), state.odd.raw())
-        const extent = matrix.Extent { rows: shape.rows, columns: shape.columns, floor: shape.floor }
-        early !host.norm(extent, bind([input, data.weights.raw(), work.drive.raw(), state.scales.raw(), 0, 0]), driver.offset(item / 2 * size, base, item * shape.rows)) => false
-        const wave = matrix.Wave { channels: shape.rows, steps: shape.columns }
-        early !host.wave(wave, bind([data.weights.raw(), data.deltas.raw(), work.drive.raw(), data.drift.raw(), state.position.raw(), state.speed.raw()]), driver.offset(base + shape.columns, offset, offset)) => false
-        const grid = matrix.Grid { batches: 1, rows: shape.rows, inner: shape.columns, columns: shape.columns }
-        host.tile(grid, bind([state.position.raw(), data.weights.raw(), state.product.raw(), 0, 0, 0]), driver.offset(offset, base + shape.columns + shape.rows * 2, offset))
+        const input = pick(level % 2 == 0, self.state.even.raw(), self.state.odd.raw())
+        early !host.norm(matrix.Extent { rows: shape.rows, columns: shape.columns, floor: shape.floor }, bind([input, self.data.weights.raw(), self.work.drive.raw(), self.state.scales.raw(), 0, 0]), driver.offset(item / 2 * size, base, item * shape.rows)) => false
+        early !host.wave(matrix.Wave { channels: shape.rows, steps: shape.columns }, bind([self.data.weights.raw(), self.data.deltas.raw(), self.work.drive.raw(), self.data.drift.raw(), self.state.position.raw(), self.state.speed.raw()]), driver.offset(base + shape.columns, offset, offset)) => false
+        host.tile(matrix.Grid { batches: 1, rows: shape.rows, inner: shape.columns, columns: shape.columns }, bind([self.state.position.raw(), self.data.weights.raw(), self.state.product.raw(), 0, 0, 0]), driver.offset(offset, base + shape.columns + shape.rows * 2, offset))
     }
     fn blend(self: &Self, host: &engine.Engine, level: usize, step: driver.Blend) -> bool {
-        const state = &self.state
-        const work = &self.work
-        const input = pick(level % 2 == 0, state.even.raw(), state.odd.raw())
-        const output = pick(level % 2 == 0, state.odd.raw(), state.even.raw())
-        host.blend(step, bind([input, state.product.raw(), work.branch.raw(), output, 0, 0]))
+        const input = pick(level % 2 == 0, self.state.even.raw(), self.state.odd.raw())
+        const output = pick(level % 2 == 0, self.state.odd.raw(), self.state.even.raw())
+        host.blend(step, bind([input, self.state.product.raw(), self.work.branch.raw(), output, 0, 0]))
     }
     pub fn forward(self: &var Self, scope: Scope, pass: layer.Pass, ledger: &var budget.Budget) -> bool {
         const shape = scope.shape
-        const train = self.train
+        const train = self.trail.train
         const size = shape.rows * shape.columns
         const frame = pocket.Frame { rows: shape.rows, columns: shape.columns, count: shape.columns, tube: shape.tube }
-        early pass.outputs.len() < size || pass.entries.len() < shape.depth * shape.columns => false
-        early !driver.bounded(pass.inputs, size) || !driver.bounded(pass.deltas, size) => false
-        early !driver.bounded(pass.weights, shape.depth * shape.stride()) => false
+        early pass.outputs.len() < size || pass.entries.len() < shape.depth * shape.columns || !driver.bounded(pass.inputs, size) => false
+        early !driver.bounded(pass.deltas, size) => false
+        early !self.trail.carry.ready && !driver.bounded(pass.weights, shape.depth * shape.stride()) => false
         early !self.store(scope.host, shape, pass) => false
         for level in 0..shape.depth {
             const entries = &pass.entries[(level * shape.columns)..((level + 1) * shape.columns)]
             early !frame.valid(entries) => false
             const live = train || driver.active(entries)
-            early !ledger.charge(size * pick(live, 4, 3)) => false
-            early train && !ledger.charge(size * 6 + shape.rows) => false
+            early !ledger.charge(size * pick(live, 4, 3)) || (train && !ledger.charge(size * 6 + shape.rows)) => false
             early !self.step(scope.host, shape, level) => false
             early live && !self.branch(scope.host, frame, driver.offset(level, 0, 0)) => false
             const offset = pick(train, size, 0)
@@ -283,6 +267,8 @@ pub interface Cache {
     fn multiply(self: &var Self, scope: &Scope, step: layer.Product) -> bool
     fn restore(self: &var Self, level: usize, target: Saved, arena: &tape.Arena) -> Option<tape.Slice>
     fn load(self: &var Self, item: tape.Slice, values: &var [f32], arena: &tape.Arena) -> bool
+    fn rewind(self: &var Self, scope: Scope, arena: &tape.Arena, target: layer.Reverse) -> usize
+    fn tune(self: &var Self, rate: loss.Rate, task: reverse.Task) -> usize
 }
 
 pub view Record {
@@ -315,5 +301,15 @@ Space : Cache {
         early !download(&self.state.speed, start, target.speed, &var self.bytes) => Option.none
         early !download(&self.state.scales, level * target.scales.len(), target.scales, &var self.bytes) => Option.none
         Option.some(tape.slice(start, target.inputs.len()))
+    }
+    fn rewind(self: &var Space, scope: Scope, arena: &tape.Arena, target: layer.Reverse) -> usize {
+        early !self.trail.train || arena.status().used > 0 || arena.status().records > 0 => 2
+        const state = reverse.Buffers { even: self.state.even.raw(), odd: self.state.odd.raw(), scales: self.state.scales.raw(), position: self.state.position.raw(), speed: self.state.speed.raw(), product: self.state.product.raw() }
+        const bank = reverse.Bank { weights: self.data.weights.raw(), table: self.data.table.raw(), deltas: self.data.deltas.raw(), drive: self.work.drive.raw(), branch: self.work.branch.raw(), slopes: self.work.slopes.raw() }
+        const plan = reverse.Plan { host: scope.host, shape: scope.shape, state, bank }
+        pick(plan.run(&var self.trail, &var self.bytes, target), 1, 2)
+    }
+    fn tune(self: &var Space, rate: loss.Rate, task: reverse.Task) -> usize {
+        self.trail.tune(rate, reverse.Frame { weights: &self.data.weights, bytes: &var self.bytes }, task)
     }
 }

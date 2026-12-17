@@ -1,4 +1,6 @@
-pub const capacity: usize = 65536
+import tensor.mirror
+
+pub const capacity: usize = 131072
 const width: usize = 256
 const blank: u8 = 0
 
@@ -282,7 +284,7 @@ Script : Self {
         self.reduce()
         self.blend()
         early self.cursor > capacity => 0
-        self.cursor
+        mirror.emit(self.target, self.source, self.cursor)
     }
 }
 

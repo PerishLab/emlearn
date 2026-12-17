@@ -1,6 +1,6 @@
-import device.{engine, space}
+import device.{engine, reverse, space}
 import kernel.budget
-import stack.{hammer, layer, tape, train}
+import stack.{hammer, layer, loss, tape, train}
 import tensor.{driver, matrix, pair, pocket}
 
 view Work {
@@ -45,11 +45,9 @@ Runner : Self {
         const drift = List.filled(size, zero)
         let position = List.filled(size, zero)
         let speed = List.filled(size, zero)
-        const one: f32 = 1.0
-        const seeds = List.filled(size, one)
+        const seeds = List.filled(size, zero + 1.0)
         let slopes = List.filled(size * 3, zero)
         pass.outputs[..size].copy(&pass.inputs[..size])
-        const local = pocket.Frame { rows: shape.rows, columns: shape.columns, count: shape.columns, tube: shape.tube }
         for level in 0..shape.depth {
             const base = level * shape.stride()
             const stop = base + shape.columns + shape.rows * 2
@@ -66,7 +64,7 @@ Runner : Self {
             early !host.multiply(matrix.Grid { batches: 1, rows: shape.rows, inner: shape.columns, columns: shape.columns }, matrix.Product { left: &position, right: &pass.weights[stop..(base + shape.stride())], output: &var drive }, ledger) => Option.none
             const product = arena.store(&drive, ledger)?
             early arena.push(tape.Record { kind: tape.Kind.product, frame, inputs: [wave, tape.slice(0, 0)], outputs: [product, tape.slice(0, 0)] }) != level * 4 + 2 => Option.none
-            early !host.evaluate(local, pocket.Pack { inputs: &drive, seeds: &seeds, entries: &pass.entries[(level * shape.columns)..((level + 1) * shape.columns)], values: &var position, slopes: &var slopes }, ledger) => Option.none
+            early !host.evaluate(pocket.Frame { rows: shape.rows, columns: shape.columns, count: shape.columns, tube: shape.tube }, pocket.Pack { inputs: &drive, seeds: &seeds, entries: &pass.entries[(level * shape.columns)..((level + 1) * shape.columns)], values: &var position, slopes: &var slopes }, ledger) => Option.none
             const result = arena.store(&position, ledger)?
             early arena.push(tape.Record { kind: tape.Kind.pocket, frame: tape.Frame { floor: shape.tube, ..frame }, inputs: [product, tape.slice(0, 0)], outputs: [result, tape.slice(0, 0)] }) != level * 4 + 3 => Option.none
             for index in 0..size {
@@ -85,10 +83,11 @@ Runner : Self {
         const shape = self.shape
         const size = shape.rows * shape.columns
         early !scope.valid() || source.arena.status().records > 0 && source.arena.status().records != shape.depth * 4 => Option.none
-        early reverse.inputs.len() < size || !driver.bounded(reverse.seeds, size) => Option.none
-        early source.weights.len() < shape.depth * shape.stride() || source.deltas.len() < size => Option.none
-        early source.entries.len() < shape.depth * shape.columns || reverse.extra.len() < shape.depth * shape.columns => Option.none
+        early reverse.inputs.len() < size || !driver.bounded(reverse.seeds, size) || source.weights.len() < shape.depth * shape.stride() => Option.none
+        early source.deltas.len() < size || source.entries.len() < shape.depth * shape.columns || reverse.extra.len() < shape.depth * shape.columns => Option.none
         early reverse.main.len() < shape.depth * shape.stride() || reverse.steps.len() < size => Option.none
+        const fast = cache.rewind(scope, source.arena, layer.Reverse { seeds: reverse.seeds, inputs: reverse.inputs, main: reverse.main, steps: reverse.steps, extra: reverse.extra })
+        early fast > 0 => Option.some(fast == 1)
         let inputs = List.filled(size, zero)
         let scales = List.filled(shape.rows, zero)
         let position = List.filled(size, zero)
@@ -136,11 +135,9 @@ Runner : Self {
     fn learn(self: &Self, work: Work, cache: &var space.Cache) -> Option<train.Report> {
         const plan = work.plan
         const shape = self.shape
-        early plan.steps < 8 => Option.none
-        early shape.rows < 2 || shape.columns < 2 => Option.none
-        early !pair.bounded(plan.rate) || plan.rate <= zero => Option.none
-        early !pair.bounded(plan.clip) || work.limit / 12 / shape.rows / shape.columns < shape.depth => Option.none
-        early work.ledger.remaining() / shape.rows / shape.columns / shape.columns < shape.depth => Option.none
+        early plan.steps < 8 || shape.rows < 2 || shape.columns < 2 => Option.none
+        early !pair.bounded(plan.rate) || plan.rate <= zero || !pair.bounded(plan.clip) => Option.none
+        early work.limit / 12 / shape.rows / shape.columns < shape.depth || work.ledger.remaining() / shape.rows / shape.columns / shape.columns < shape.depth => Option.none
         const total = shape.rows * shape.columns
         early !cache.start(self.host, total) => Option.none
         const size = shape.depth * shape.stride()
@@ -155,8 +152,7 @@ Runner : Self {
         inputs[total - 1] = zero - 3.6
         targets[0] = zero + 48.0
         targets[total - 1] = zero - 32.0
-        const delta: f32 = 0.15
-        const deltas = List.filled(total, delta)
+        const deltas = List.filled(total, zero + 0.15)
         const seed = pocket.Entry { left: 0, right: 0, extra: 0, depth: 1, grade: 0, weight: 0.2 }
         let table = Pool.new<pocket.Entry>()
         let marks = Pool.new<hammer.Site>()
@@ -172,8 +168,7 @@ Runner : Self {
             const mark: Id<hammer.Site> = marks <- hammer.site(1.0)
             const tail: Id<pair.Carry> = pool <- pair.lift(seed.weight)
             const item: Id<pocket.Entry> = table <- pocket.Entry { left: column, right: (column + 1) % shape.columns, extra: column, ..seed }
-            early mark.index() != index || item.index() != index => Option.none
-            early tail.index() != size + index => Option.none
+            early mark.index() != index || item.index() != index || tail.index() != size + index => Option.none
         }
         const rules = hammer.policy(shape.tube)
         let sites = &var marks[marks.all()]
@@ -215,12 +210,11 @@ Runner : Self {
                 errors[index] = errors[index % shape.columns]
             }
             const result = hammer.step(rules, hammer.State { entries, sites, errors: &errors, loss: scores.loss }, work.ledger)?
-            const counts = result.counts
-            limits.high = pick(counts.active > limits.high, counts.active, limits.high)
+            limits.high = pick(result.counts.active > limits.high, result.counts.active, limits.high)
             scores.level = result.level
             scores.ratio = pick(scores.ratio > result.ratio, scores.ratio, result.ratio)
-            status.shifts += counts.shifts
-            status.faults += counts.faults
+            status.shifts += result.counts.shifts
+            status.faults += result.counts.faults
             for index in 0..count {
                 const scale = sites[index].scale
                 const gain: f32 = pick(scale > 1.0, pair.hammer(scale) * 3.0, 1.0)
@@ -229,8 +223,8 @@ Runner : Self {
             }
             early !train.update(carry, &var weights[..size], &slopes[..size], plan.rate) => Option.none
             limits.cost = before - work.ledger.remaining()
-            const busy = limits.active > 0 || counts.active > 0
-            limits.active = counts.active
+            const busy = limits.active > 0 || result.counts.active > 0
+            limits.active = result.counts.active
             limits.early = pick(busy && limits.cost > limits.early, limits.cost, limits.early)
         }
         Option.some(train.Report { scores, limits, status })
@@ -283,18 +277,15 @@ Runner : space.Cache {
         self.forward(pass, record.arena, record.ledger)
     }
     fn evaluate(self: &var Runner, scope: &space.Scope, level: usize, pack: pocket.Pack) -> bool {
-        const shape = self.shape
         early level >= scope.shape.depth => false
-        const frame = pocket.Frame { rows: shape.rows, columns: shape.columns, count: shape.columns, tube: shape.tube }
-        let ledger = budget.create(shape.rows * shape.columns)
-        self.host.evaluate(frame, pack, &var ledger)
+        let ledger = budget.create(self.shape.rows * self.shape.columns)
+        self.host.evaluate(pocket.Frame { rows: self.shape.rows, columns: self.shape.columns, count: self.shape.columns, tube: self.shape.tube }, pack, &var ledger)
     }
     fn multiply(self: &var Runner, scope: &space.Scope, step: layer.Product) -> bool {
-        const shape = scope.shape
-        const grid = matrix.Grid { batches: 1, rows: shape.rows, inner: shape.columns, columns: shape.columns }
-        let ledger = budget.create(shape.rows * shape.columns + shape.columns * shape.columns)
+        const grid = matrix.Grid { batches: 1, rows: scope.shape.rows, inner: scope.shape.columns, columns: scope.shape.columns }
+        let ledger = budget.create(scope.shape.rows * scope.shape.columns + scope.shape.columns * scope.shape.columns)
         early !self.host.multiply(grid, matrix.Product { left: step.seeds, right: step.weights, output: step.down }, &var ledger) => false
-        self.host.multiply(matrix.Grid { rows: shape.columns, inner: shape.rows, ..grid }, matrix.Product { left: step.inputs, right: step.seeds, output: step.kernel }, &var ledger)
+        self.host.multiply(matrix.Grid { rows: scope.shape.columns, inner: scope.shape.rows, ..grid }, matrix.Product { left: step.inputs, right: step.seeds, output: step.kernel }, &var ledger)
     }
     fn load(self: &var Runner, item: tape.Slice, values: &var [f32], arena: &tape.Arena) -> bool {
         values.len() == self.shape.rows * self.shape.columns && load(arena, item, values)
@@ -305,10 +296,17 @@ Runner : space.Cache {
         const wave = arena.fetch(level * 4 + 1)?
         const product = arena.fetch(level * 4 + 2)?
         const branch = arena.fetch(level * 4 + 3)?
-        early product.kind != tape.Kind.product || branch.kind != tape.Kind.pocket => Option.none
-        early norm.kind != tape.Kind.norm || wave.kind != tape.Kind.wave => Option.none
-        early !load(arena, product.outputs[0], target.inputs) || !load(arena, product.inputs[0], target.position) => Option.none
+        early product.kind != tape.Kind.product || branch.kind != tape.Kind.pocket || norm.kind != tape.Kind.norm => Option.none
+        early wave.kind != tape.Kind.wave || !load(arena, product.outputs[0], target.inputs) || !load(arena, product.inputs[0], target.position) => Option.none
         early !load(arena, wave.outputs[1], target.speed) || !load(arena, norm.inputs[1], target.scales) => Option.none
         Option.some(norm.inputs[0])
+    }
+    fn rewind(self: &var Runner, scope: space.Scope, arena: &tape.Arena, target: layer.Reverse) -> usize {
+        early scope.shape.depth == 0 && arena.status().used == 0 && target.seeds.len() == 0 => 0
+        0
+    }
+    fn tune(self: &var Runner, rate: loss.Rate, task: reverse.Task) -> usize {
+        early rate.turn == 0 && task.weights.len() == 0 && !task.last => 0
+        0
     }
 }

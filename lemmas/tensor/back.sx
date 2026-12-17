@@ -1,0 +1,152 @@
+view Page {
+    data: &var [u8]
+    cursor: usize
+    failed: bool
+}
+
+Page : Self {
+    fn write(self: &var Self, text: Text) {
+        const next = text.write(self.data, self.cursor)
+        self.failed = self.failed || next <= self.cursor || next >= self.data.len()
+        self.cursor = next
+    }
+    fn product(self: &var Self) {
+        self.write("\n.visible .entry adjoint(\n.param .u64 p_a, .param .u64 p_b, .param .u64 p_c,\n.param .u64 p_m, .param .u64 p_k, .param .u64 p_n, .param .u64 p_mode,\n.param .u64 off0, .param .u64 off1, .param .u64 off2) {\n")
+        self.write(".reg .pred %p<6>;\n.reg .u32 %r<14>;\n.reg .u64 %rd<15>;\n.reg .f32 %f<3>;\n.reg .u64 %off;\n")
+        self.write("ld.param.u64 %rd0, [p_a];\nld.param.u64 %rd1, [p_b];\nld.param.u64 %rd2, [p_c];\n")
+        self.write("ld.param.u64 %off, [off0];\nshl.b64 %off, %off, 2;\nadd.u64 %rd0, %rd0, %off;\nld.param.u64 %off, [off1];\nshl.b64 %off, %off, 2;\nadd.u64 %rd1, %rd1, %off;\nld.param.u64 %off, [off2];\nshl.b64 %off, %off, 2;\nadd.u64 %rd2, %rd2, %off;\n")
+        self.write("ld.param.u64 %rd3, [p_m];\nld.param.u64 %rd4, [p_k];\nld.param.u64 %rd5, [p_n];\nld.param.u64 %rd6, [p_mode];\n")
+        self.write("mov.u32 %r0, %tid.x;\nmov.u32 %r1, %tid.y;\nmov.u32 %r2, %ctaid.x;\nmov.u32 %r3, %ctaid.y;\n")
+        self.write("cvt.u64.u32 %rd7, %r3;\nshl.b64 %rd7, %rd7, 4;\ncvt.u64.u32 %rd8, %r2;\nshl.b64 %rd8, %rd8, 4;\ncvt.u64.u32 %rd9, %r0;\ncvt.u64.u32 %rd10, %r1;\n")
+        self.write("mov.u32 %r4, smem;\nshl.b32 %r5, %r1, 4;\nadd.u32 %r6, %r5, %r0;\nshl.b32 %r6, %r6, 2;\nshl.b32 %r7, %r0, 4;\nadd.u32 %r8, %r7, %r1;\nshl.b32 %r8, %r8, 2;\n")
+        self.write("setp.eq.u64 %p0, %rd6, 1;\nselp.u32 %r9, %r6, %r8, %p0;\nadd.u32 %r9, %r4, %r9;\nselp.u32 %r10, %r8, %r6, %p0;\nadd.u32 %r10, %r4, %r10;\nadd.u32 %r10, %r10, 1024;\n")
+        self.write("mov.f32 %f0, 0f00000000;\nmov.u64 %rd11, 0;\nL_adj_t:\nsetp.ge.u64 %p1, %rd11, %rd4;\n@%p1 bra L_adj_done;\n@!%p0 bra L_adj_m2;\n")
+        self.write("add.u64 %rd12, %rd7, %rd10;\nadd.u64 %rd13, %rd11, %rd9;\nsetp.lt.u64 %p2, %rd12, %rd3;\nsetp.lt.u64 %p3, %rd13, %rd4;\nand.pred %p2, %p2, %p3;\nmov.f32 %f1, 0f00000000;\n@!%p2 bra L_adj_m1a;\n")
+        self.write("mul.lo.u64 %rd14, %rd12, %rd4;\nadd.u64 %rd14, %rd14, %rd13;\nshl.b64 %rd14, %rd14, 2;\nadd.u64 %rd14, %rd0, %rd14;\nld.global.f32 %f1, [%rd14];\nL_adj_m1a:\n")
+        self.write("add.u64 %rd12, %rd8, %rd10;\nsetp.lt.u64 %p2, %rd12, %rd5;\nand.pred %p2, %p2, %p3;\nmov.f32 %f2, 0f00000000;\n@!%p2 bra L_adj_st;\n")
+        self.write("mul.lo.u64 %rd14, %rd12, %rd4;\nadd.u64 %rd14, %rd14, %rd13;\nshl.b64 %rd14, %rd14, 2;\nadd.u64 %rd14, %rd1, %rd14;\nld.global.f32 %f2, [%rd14];\nbra L_adj_st;\nL_adj_m2:\n")
+        self.write("add.u64 %rd12, %rd11, %rd10;\nadd.u64 %rd13, %rd7, %rd9;\nsetp.lt.u64 %p2, %rd12, %rd4;\nsetp.lt.u64 %p3, %rd13, %rd3;\nand.pred %p4, %p2, %p3;\nmov.f32 %f1, 0f00000000;\n@!%p4 bra L_adj_m2a;\n")
+        self.write("mul.lo.u64 %rd14, %rd12, %rd3;\nadd.u64 %rd14, %rd14, %rd13;\nshl.b64 %rd14, %rd14, 2;\nadd.u64 %rd14, %rd0, %rd14;\nld.global.f32 %f1, [%rd14];\nL_adj_m2a:\n")
+        self.write("add.u64 %rd13, %rd8, %rd9;\nsetp.lt.u64 %p3, %rd13, %rd5;\nand.pred %p4, %p2, %p3;\nmov.f32 %f2, 0f00000000;\n@!%p4 bra L_adj_st;\n")
+        self.write("mul.lo.u64 %rd14, %rd12, %rd5;\nadd.u64 %rd14, %rd14, %rd13;\nshl.b64 %rd14, %rd14, 2;\nadd.u64 %rd14, %rd1, %rd14;\nld.global.f32 %f2, [%rd14];\nL_adj_st:\n")
+        self.write("st.shared.f32 [%r9], %f1;\nst.shared.f32 [%r10], %f2;\nbar.sync 0;\nshl.b32 %r11, %r5, 2;\nadd.u32 %r11, %r4, %r11;\nshl.b32 %r12, %r0, 2;\nadd.u32 %r12, %r4, %r12;\nadd.u32 %r12, %r12, 1024;\nmov.u32 %r13, 0;\n")
+        self.write("L_adj_k:\nsetp.ge.u32 %p5, %r13, 16;\n@%p5 bra L_adj_kd;\nld.shared.f32 %f1, [%r11];\nld.shared.f32 %f2, [%r12];\nfma.rn.f32 %f0, %f1, %f2, %f0;\nadd.u32 %r11, %r11, 4;\nadd.u32 %r12, %r12, 64;\nadd.u32 %r13, %r13, 1;\nbra L_adj_k;\n")
+        self.write("L_adj_kd:\nbar.sync 0;\nadd.u64 %rd11, %rd11, 16;\nbra L_adj_t;\nL_adj_done:\nadd.u64 %rd12, %rd7, %rd10;\nadd.u64 %rd13, %rd8, %rd9;\nsetp.lt.u64 %p2, %rd12, %rd3;\nsetp.lt.u64 %p3, %rd13, %rd5;\nand.pred %p2, %p2, %p3;\n@!%p2 bra L_adj_end;\n")
+        self.write("mul.lo.u64 %rd14, %rd12, %rd5;\nadd.u64 %rd14, %rd14, %rd13;\nshl.b64 %rd14, %rd14, 2;\nadd.u64 %rd14, %rd2, %rd14;\nst.global.f32 [%rd14], %f0;\nL_adj_end:\nret;\n}\n")
+    }
+    fn branch(self: &var Self) {
+        self.write("\n.visible .entry sprout(\n.param .u64 p_in, .param .u64 p_seed, .param .u64 p_tab, .param .u64 p_ext, .param .u64 p_slp,\n.param .u64 p_rows, .param .u64 p_cols, .param .u64 p_tube, .param .u64 p_scale,\n.param .u64 off0, .param .u64 off1, .param .u64 off2) {\n")
+        self.write(".reg .pred %p<7>;\n.reg .u32 %r<12>;\n.reg .u64 %rd<19>;\n.reg .f32 %f<28>;\n.reg .f64 %fd<4>;\n.reg .u64 %off;\n")
+        self.write("ld.param.u64 %rd0, [p_in];\nld.param.u64 %rd1, [p_seed];\nld.param.u64 %rd2, [p_tab];\nld.param.u64 %rd3, [p_ext];\nld.param.u64 %rd4, [p_slp];\n")
+        self.write("ld.param.u64 %off, [off0];\nshl.b64 %off, %off, 2;\nadd.u64 %rd0, %rd0, %off;\nld.param.u64 %off, [off1];\nshl.b64 %off, %off, 2;\nadd.u64 %rd2, %rd2, %off;\nld.param.u64 %off, [off2];\nshl.b64 %off, %off, 2;\nadd.u64 %rd3, %rd3, %off;\n")
+        self.write("ld.param.u64 %rd5, [p_rows];\nld.param.u64 %rd6, [p_cols];\nld.param.u64 %rd7, [p_tube];\nld.param.u64 %rd8, [p_scale];\n")
+        self.write("mov.u32 %r0, %tid.x;\nmov.u32 %r1, %ctaid.x;\ncvt.u64.u32 %rd9, %r1;\nsetp.ge.u64 %p0, %rd9, %rd6;\n@%p0 bra L_br_end;\n")
+        self.write("mov.u32 %r2, smem;\nsetp.lt.u32 %p1, %r0, 6;\n@!%p1 bra L_br_td;\nmul.lo.u64 %rd10, %rd9, 6;\ncvt.u64.u32 %rd11, %r0;\nadd.u64 %rd10, %rd10, %rd11;\nshl.b64 %rd10, %rd10, 2;\nadd.u64 %rd10, %rd2, %rd10;\nld.global.f32 %f0, [%rd10];\nshl.b32 %r3, %r0, 2;\nadd.u32 %r3, %r2, %r3;\nst.shared.f32 [%r3], %f0;\nL_br_td:\nbar.sync 0;\n")
+        self.write("ld.shared.f32 %f0, [%r2];\nld.shared.f32 %f1, [%r2+4];\nld.shared.f32 %f2, [%r2+8];\nld.shared.f32 %f3, [%r2+12];\nld.shared.f32 %f4, [%r2+20];\nbar.sync 0;\n")
+        self.write("cvt.rni.u64.f32 %rd10, %f0;\ncvt.rni.u64.f32 %rd11, %f1;\ncvt.rni.u64.f32 %rd12, %f2;\ncvt.rni.u32.f32 %r4, %f3;\ncvt.u32.u64 %r5, %rd7;\nmov.b32 %f5, %r5;\ncvt.u32.u64 %r6, %rd8;\nmov.b32 %f6, %r6;\n")
+        self.write("mov.f64 %fd0, 0d0000000000000000;\ncvt.u64.u32 %rd13, %r0;\nL_br_r:\nsetp.ge.u64 %p2, %rd13, %rd5;\n@%p2 bra L_br_rd;\n")
+        self.write("mul.lo.u64 %rd14, %rd13, %rd6;\nadd.u64 %rd15, %rd14, %rd10;\nshl.b64 %rd15, %rd15, 2;\nadd.u64 %rd15, %rd0, %rd15;\nld.global.f32 %f7, [%rd15];\n")
+        self.write("add.u64 %rd15, %rd14, %rd11;\nshl.b64 %rd15, %rd15, 2;\nadd.u64 %rd15, %rd0, %rd15;\nld.global.f32 %f8, [%rd15];\n")
+        self.write("add.u64 %rd15, %rd14, %rd12;\nshl.b64 %rd15, %rd15, 2;\nadd.u64 %rd15, %rd0, %rd15;\nld.global.f32 %f9, [%rd15];\n")
+        self.write("add.u64 %rd16, %rd14, %rd9;\nshl.b64 %rd17, %rd16, 2;\nadd.u64 %rd15, %rd1, %rd17;\nld.global.f32 %f10, [%rd15];\nmul.rn.f32 %f10, %f10, %f6;\nmul.rn.f32 %f11, %f10, %f4;\n")
+        self.write("call (%f12, %f13, %f14), f_op, (%f7, %f8, %f5);\nsetp.eq.u32 %p3, %r4, 1;\n@!%p3 bra L_br_d2;\nmov.f32 %f21, %f12;\nmul.rn.f32 %f22, %f11, %f13;\nmul.rn.f32 %f23, %f11, %f14;\nmov.f32 %f24, 0f00000000;\nbra L_br_wr;\n")
+        self.write("L_br_d2:\nsetp.eq.u32 %p4, %r4, 2;\n@!%p4 bra L_br_d3;\ncall (%f15, %f16, %f17), f_op, (%f12, %f9, %f5);\nmul.rn.f32 %f25, %f11, %f16;\nmov.f32 %f21, %f15;\nmul.rn.f32 %f22, %f25, %f13;\nmul.rn.f32 %f23, %f25, %f14;\nmul.rn.f32 %f24, %f11, %f17;\nbra L_br_wr;\n")
+        self.write("L_br_d3:\ncall (%f15, %f16, %f17), f_op, (%f9, %f7, %f5);\ncall (%f18, %f19, %f20), f_op, (%f12, %f15, %f5);\nmul.rn.f32 %f25, %f11, %f19;\nmul.rn.f32 %f26, %f11, %f20;\nmov.f32 %f21, %f18;\nmul.rn.f32 %f22, %f25, %f13;\nmul.rn.f32 %f27, %f26, %f17;\nadd.rn.f32 %f22, %f22, %f27;\nmul.rn.f32 %f23, %f25, %f14;\nmul.rn.f32 %f24, %f26, %f16;\n")
+        self.write("L_br_wr:\ncvt.f64.f32 %fd1, %f10;\ncvt.f64.f32 %fd2, %f21;\nfma.rn.f64 %fd0, %fd1, %fd2, %fd0;\nmul.lo.u64 %rd18, %rd16, 12;\nadd.u64 %rd18, %rd4, %rd18;\nst.global.f32 [%rd18], %f22;\nst.global.f32 [%rd18+4], %f23;\nst.global.f32 [%rd18+8], %f24;\nadd.u64 %rd13, %rd13, 256;\nbra L_br_r;\n")
+        self.write("L_br_rd:\nshl.b32 %r3, %r0, 2;\nadd.u32 %r3, %r2, %r3;\nmov.b64 {%r7, %r8}, %fd0;\nst.shared.u32 [%r3], %r7;\nst.shared.u32 [%r3+1024], %r8;\nbar.sync 0;\nmov.u32 %r9, 128;\n")
+        self.write("L_br_tr:\nsetp.eq.u32 %p5, %r9, 0;\n@%p5 bra L_br_done;\nsetp.lt.u32 %p6, %r0, %r9;\n@!%p6 bra L_br_ts;\nadd.u32 %r10, %r0, %r9;\nshl.b32 %r10, %r10, 2;\nadd.u32 %r10, %r2, %r10;\nld.shared.u32 %r7, [%r3];\nld.shared.u32 %r8, [%r3+1024];\nmov.b64 %fd1, {%r7, %r8};\nld.shared.u32 %r7, [%r10];\nld.shared.u32 %r8, [%r10+1024];\nmov.b64 %fd2, {%r7, %r8};\nadd.rn.f64 %fd1, %fd1, %fd2;\nmov.b64 {%r7, %r8}, %fd1;\nst.shared.u32 [%r3], %r7;\nst.shared.u32 [%r3+1024], %r8;\n")
+        self.write("L_br_ts:\nbar.sync 0;\nshr.u32 %r9, %r9, 1;\nbra L_br_tr;\nL_br_done:\nsetp.eq.u32 %p6, %r0, 0;\n@!%p6 bra L_br_end;\nld.shared.u32 %r7, [%r2];\nld.shared.u32 %r8, [%r2+1024];\nmov.b64 %fd1, {%r7, %r8};\ncvt.rn.f32.f64 %f21, %fd1;\nshl.b64 %rd10, %rd9, 2;\nadd.u64 %rd10, %rd3, %rd10;\nst.global.f32 [%rd10], %f21;\nL_br_end:\nret;\n}\n")
+    }
+    fn scatter(self: &var Self) {
+        self.write("\n.visible .entry scatter(\n.param .u64 p_seed, .param .u64 p_slp, .param .u64 p_tab, .param .u64 p_out,\n.param .u64 p_rows, .param .u64 p_cols, .param .u64 p_scale, .param .u64 off0) {\n")
+        self.write(".reg .pred %p<7>;\n.reg .u32 %r<15>;\n.reg .u64 %rd<16>;\n.reg .f32 %f<4>;\n.reg .f64 %fd<3>;\n.reg .u64 %off;\n")
+        self.write("ld.param.u64 %rd0, [p_seed];\nld.param.u64 %rd1, [p_slp];\nld.param.u64 %rd2, [p_tab];\nld.param.u64 %rd3, [p_out];\n")
+        self.write("ld.param.u64 %off, [off0];\nshl.b64 %off, %off, 2;\nadd.u64 %rd2, %rd2, %off;\nld.param.u64 %rd4, [p_rows];\nld.param.u64 %rd5, [p_cols];\nld.param.u64 %rd6, [p_scale];\n")
+        self.write("mov.u32 %r0, %tid.x;\nmov.u32 %r1, %ctaid.x;\nmov.u32 %r2, %ctaid.y;\ncvt.u64.u32 %rd7, %r2;\nsetp.ge.u64 %p0, %rd7, %rd4;\n@%p0 bra L_sct_end;\n")
+        self.write("shl.b32 %r3, %r1, 8;\nadd.u32 %r3, %r3, %r0;\ncvt.u64.u32 %rd8, %r3;\nsetp.lt.u64 %p1, %rd8, %rd5;\n")
+        self.write("mov.u32 %r4, smem;\nshr.u32 %r5, %r0, 2;\nand.b32 %r6, %r0, 3;\nshl.b32 %r7, %r0, 2;\nadd.u32 %r7, %r4, %r7;\n")
+        self.write("cvt.u32.u64 %r8, %rd6;\nmov.b32 %f0, %r8;\nmul.lo.u64 %rd9, %rd7, %rd5;\nmov.f64 %fd0, 0d0000000000000000;\nmov.u64 %rd10, 0;\n")
+        self.write("L_sct_kb:\nsetp.ge.u64 %p2, %rd10, %rd5;\n@%p2 bra L_sct_done;\ncvt.u64.u32 %rd11, %r5;\nadd.u64 %rd11, %rd10, %rd11;\nsetp.lt.u64 %p3, %rd11, %rd5;\n@!%p3 bra L_sct_ld;\n")
+        self.write("mul.lo.u64 %rd12, %rd11, 6;\ncvt.u64.u32 %rd13, %r6;\nadd.u64 %rd12, %rd12, %rd13;\nshl.b64 %rd12, %rd12, 2;\nadd.u64 %rd12, %rd2, %rd12;\nld.global.f32 %f1, [%rd12];\ncvt.rni.u32.f32 %r9, %f1;\nst.shared.u32 [%r7], %r9;\nL_sct_ld:\nbar.sync 0;\n")
+        self.write("@!%p1 bra L_sct_next;\nsub.u64 %rd11, %rd5, %rd10;\nmin.u64 %rd11, %rd11, 64;\ncvt.u32.u64 %r9, %rd11;\nmov.u32 %r10, 0;\nL_sct_j:\nsetp.ge.u32 %p4, %r10, %r9;\n@%p4 bra L_sct_next;\n")
+        self.write("shl.b32 %r11, %r10, 4;\nadd.u32 %r11, %r4, %r11;\nld.shared.u32 %r12, [%r11];\nld.shared.u32 %r13, [%r11+4];\nld.shared.u32 %r14, [%r11+8];\nld.shared.u32 %r8, [%r11+12];\n")
+        self.write("cvt.u64.u32 %rd12, %r10;\nadd.u64 %rd12, %rd10, %rd12;\nadd.u64 %rd12, %rd9, %rd12;\nmul.lo.u64 %rd12, %rd12, 12;\nadd.u64 %rd12, %rd1, %rd12;\n")
+        self.write("setp.eq.u32 %p5, %r12, %r3;\n@!%p5 bra L_sct_c1;\nld.global.f32 %f2, [%rd12];\ncvt.f64.f32 %fd1, %f2;\nadd.rn.f64 %fd0, %fd0, %fd1;\nL_sct_c1:\n")
+        self.write("setp.eq.u32 %p5, %r13, %r3;\n@!%p5 bra L_sct_c2;\nld.global.f32 %f2, [%rd12+4];\ncvt.f64.f32 %fd1, %f2;\nadd.rn.f64 %fd0, %fd0, %fd1;\nL_sct_c2:\n")
+        self.write("setp.ge.u32 %p5, %r8, 2;\nsetp.eq.u32 %p6, %r14, %r3;\nand.pred %p5, %p5, %p6;\n@!%p5 bra L_sct_c3;\nld.global.f32 %f2, [%rd12+8];\ncvt.f64.f32 %fd1, %f2;\nadd.rn.f64 %fd0, %fd0, %fd1;\nL_sct_c3:\n")
+        self.write("add.u32 %r10, %r10, 1;\nbra L_sct_j;\nL_sct_next:\nbar.sync 0;\nadd.u64 %rd10, %rd10, 64;\nbra L_sct_kb;\nL_sct_done:\n@!%p1 bra L_sct_end;\n")
+        self.write("add.u64 %rd14, %rd9, %rd8;\nshl.b64 %rd14, %rd14, 2;\nadd.u64 %rd15, %rd0, %rd14;\nld.global.f32 %f3, [%rd15];\nmul.rn.f32 %f3, %f3, %f0;\ncvt.rn.f32.f64 %f2, %fd0;\nadd.rn.f32 %f3, %f3, %f2;\nadd.u64 %rd15, %rd3, %rd14;\nst.global.f32 [%rd15], %f3;\nL_sct_end:\nret;\n}\n")
+    }
+    fn rewind(self: &var Self) {
+        self.write("\n.visible .entry rewind(\n.param .u64 p_rates, .param .u64 p_deltas, .param .u64 p_pos, .param .u64 p_spd,\n.param .u64 p_buf, .param .u64 p_grate, .param .u64 p_gstep,\n.param .u64 p_chans, .param .u64 p_steps, .param .u64 p_acc, .param .u64 off0, .param .u64 off1) {\n")
+        self.write(".reg .pred %p<6>;\n.reg .u32 %r<3>;\n.reg .u64 %rd<18>;\n.reg .f32 %f<24>;\n.reg .u64 %off;\n")
+        self.write("ld.param.u64 %rd0, [p_rates];\nld.param.u64 %rd1, [p_deltas];\nld.param.u64 %rd2, [p_pos];\nld.param.u64 %rd3, [p_spd];\nld.param.u64 %rd4, [p_buf];\nld.param.u64 %rd5, [p_grate];\nld.param.u64 %rd6, [p_gstep];\n")
+        self.write("ld.param.u64 %off, [off0];\nshl.b64 %off, %off, 2;\nadd.u64 %rd0, %rd0, %off;\nadd.u64 %rd5, %rd5, %off;\nld.param.u64 %off, [off1];\nshl.b64 %off, %off, 2;\nadd.u64 %rd2, %rd2, %off;\nadd.u64 %rd3, %rd3, %off;\n")
+        self.write("ld.param.u64 %rd7, [p_chans];\nld.param.u64 %rd8, [p_steps];\nld.param.u64 %rd9, [p_acc];\nmov.u32 %r0, %ctaid.x;\nmov.u32 %r1, %tid.x;\nmad.lo.u32 %r2, %r0, 32, %r1;\ncvt.u64.u32 %rd10, %r2;\nsetp.ge.u64 %p0, %rd10, %rd7;\n@%p0 bra L_rw_end;\n")
+        self.write("shl.b64 %rd11, %rd10, 3;\nadd.u64 %rd12, %rd0, %rd11;\nld.global.f32 %f0, [%rd12];\nmax.f32 %f0, %f0, 0f00000000;\nld.global.f32 %f1, [%rd12+4];\n")
+        self.write("mov.f32 %f2, 0f00000000;\nmov.f32 %f3, 0f00000000;\nmov.f32 %f21, 0f00000000;\nmov.f32 %f22, 0f00000000;\nsetp.ne.u64 %p1, %rd9, 0;\nsetp.ne.f32 %p2, %f0, 0f00000000;\n")
+        self.write("add.u64 %rd13, %rd10, 1;\nmul.lo.u64 %rd13, %rd13, %rd8;\nsub.u64 %rd13, %rd13, 1;\nmov.u64 %rd14, 0;\nL_rw_lp:\nsetp.ge.u64 %p3, %rd14, %rd8;\n@%p3 bra L_rw_done;\n")
+        self.write("sub.u64 %rd15, %rd13, %rd14;\nshl.b64 %rd16, %rd15, 2;\nadd.u64 %rd17, %rd1, %rd16;\nld.global.f32 %f4, [%rd17];\nmax.f32 %f4, %f4, 0f00000000;\n")
+        self.write("mul.rn.f32 %f5, %f0, %f4;\nneg.f32 %f5, %f5;\ncall (%f6), f_exp, (%f5);\nmul.rn.f32 %f5, %f1, %f4;\nneg.f32 %f5, %f5;\ncall (%f7), f_sin, (%f5);\ncall (%f8), f_cos, (%f5);\n")
+        self.write("add.u64 %rd17, %rd4, %rd16;\nld.global.f32 %f9, [%rd17];\nadd.rn.f32 %f9, %f9, %f2;\nmov.f32 %f10, %f3;\nst.global.f32 [%rd17], %f9;\n")
+        self.write("mul.rn.f32 %f11, %f8, %f9;\nmul.rn.f32 %f20, %f7, %f10;\nadd.rn.f32 %f11, %f11, %f20;\nmul.rn.f32 %f2, %f6, %f11;\nmul.rn.f32 %f12, %f8, %f10;\nmul.rn.f32 %f20, %f7, %f9;\nsub.rn.f32 %f12, %f12, %f20;\nmul.rn.f32 %f3, %f6, %f12;\n")
+        self.write("mov.f32 %f13, 0f00000000;\nadd.u64 %rd17, %rd14, 1;\nsetp.lt.u64 %p4, %rd17, %rd8;\nsetp.ne.f32 %p5, %f4, 0f00000000;\nand.pred %p4, %p4, %p5;\n@!%p4 bra L_rw_st;\n")
+        self.write("sub.u64 %rd17, %rd16, 4;\nadd.u64 %off, %rd2, %rd17;\nld.global.f32 %f14, [%off];\nadd.u64 %off, %rd3, %rd17;\nld.global.f32 %f15, [%off];\n")
+        self.write("mul.rn.f32 %f16, %f14, %f8;\nmul.rn.f32 %f20, %f15, %f7;\nsub.rn.f32 %f16, %f16, %f20;\nmul.rn.f32 %f16, %f6, %f16;\n")
+        self.write("mul.rn.f32 %f17, %f14, %f7;\nmul.rn.f32 %f20, %f15, %f8;\nadd.rn.f32 %f17, %f17, %f20;\nmul.rn.f32 %f17, %f6, %f17;\n")
+        self.write("mul.rn.f32 %f18, %f9, %f16;\nmul.rn.f32 %f20, %f10, %f17;\nadd.rn.f32 %f18, %f18, %f20;\nmul.rn.f32 %f19, %f10, %f16;\nmul.rn.f32 %f20, %f9, %f17;\nsub.rn.f32 %f19, %f19, %f20;\n")
+        self.write("mul.rn.f32 %f13, %f0, %f18;\nneg.f32 %f13, %f13;\nmul.rn.f32 %f20, %f1, %f19;\nsub.rn.f32 %f13, %f13, %f20;\n")
+        self.write("mul.rn.f32 %f20, %f4, %f19;\nneg.f32 %f20, %f20;\nadd.rn.f32 %f22, %f22, %f20;\n@!%p2 bra L_rw_st;\nmul.rn.f32 %f20, %f4, %f18;\nneg.f32 %f20, %f20;\nadd.rn.f32 %f21, %f21, %f20;\n")
+        self.write("L_rw_st:\nadd.u64 %rd17, %rd6, %rd16;\n@!%p1 bra L_rw_sw;\nld.global.f32 %f14, [%rd17];\nadd.rn.f32 %f13, %f14, %f13;\n")
+        self.write("L_rw_sw:\nst.global.f32 [%rd17], %f13;\nadd.u64 %rd14, %rd14, 1;\nbra L_rw_lp;\n")
+        self.write("L_rw_done:\nadd.u64 %rd12, %rd5, %rd11;\nst.global.f32 [%rd12], %f21;\n")
+        self.write("st.global.f32 [%rd12+4], %f22;\nL_rw_end:\nret;\n}\n")
+    }
+    fn restore(self: &var Self) {
+        self.write("\n.visible .entry restore(\n.param .u64 p_in, .param .u64 p_w, .param .u64 p_scl, .param .u64 p_seed, .param .u64 p_gx, .param .u64 p_gw,\n.param .u64 p_rows, .param .u64 p_cols, .param .u64 p_mode, .param .u64 off0, .param .u64 off1, .param .u64 off2) {\n")
+        self.write(".reg .pred %p<5>;\n.reg .u32 %r<9>;\n.reg .u64 %rd<15>;\n.reg .f32 %f<8>;\n.reg .f64 %fd<3>;\n.reg .u64 %off;\n")
+        self.write("ld.param.u64 %rd0, [p_in];\nld.param.u64 %rd1, [p_w];\nld.param.u64 %rd2, [p_scl];\nld.param.u64 %rd3, [p_seed];\nld.param.u64 %rd4, [p_gx];\nld.param.u64 %rd5, [p_gw];\n")
+        self.write("ld.param.u64 %off, [off0];\nshl.b64 %off, %off, 2;\nadd.u64 %rd0, %rd0, %off;\nld.param.u64 %off, [off1];\nshl.b64 %off, %off, 2;\nadd.u64 %rd1, %rd1, %off;\nadd.u64 %rd5, %rd5, %off;\nld.param.u64 %off, [off2];\nshl.b64 %off, %off, 2;\nadd.u64 %rd2, %rd2, %off;\n")
+        self.write("ld.param.u64 %rd6, [p_rows];\nld.param.u64 %rd7, [p_cols];\nld.param.u64 %rd8, [p_mode];\nsetp.eq.u64 %p0, %rd8, 1;\n@%p0 bra L_rst_col;\n")
+        self.write("mov.u32 %r0, %tid.x;\nmov.u32 %r1, %ctaid.x;\ncvt.u64.u32 %rd9, %r1;\nsetp.ge.u64 %p1, %rd9, %rd6;\n@%p1 bra L_rst_end;\n")
+        self.write("shl.b64 %rd10, %rd9, 2;\nadd.u64 %rd10, %rd2, %rd10;\nld.global.f32 %f0, [%rd10];\nmul.lo.u64 %rd11, %rd9, %rd7;\nmov.f64 %fd0, 0d0000000000000000;\ncvt.u64.u32 %rd12, %r0;\n")
+        self.write("L_rst_s:\nsetp.ge.u64 %p2, %rd12, %rd7;\n@%p2 bra L_rst_sd;\nadd.u64 %rd13, %rd11, %rd12;\nshl.b64 %rd13, %rd13, 2;\nadd.u64 %rd14, %rd3, %rd13;\nld.global.f32 %f1, [%rd14];\nshl.b64 %off, %rd12, 2;\nadd.u64 %off, %rd1, %off;\nld.global.f32 %f2, [%off];\nadd.u64 %rd14, %rd0, %rd13;\nld.global.f32 %f3, [%rd14];\n")
+        self.write("mul.rn.f32 %f1, %f1, %f2;\ncvt.f64.f32 %fd1, %f1;\ncvt.f64.f32 %fd2, %f3;\nfma.rn.f64 %fd0, %fd1, %fd2, %fd0;\nadd.u64 %rd12, %rd12, 256;\nbra L_rst_s;\n")
+        self.write("L_rst_sd:\nmov.u32 %r2, smem;\nshl.b32 %r3, %r0, 2;\nadd.u32 %r3, %r2, %r3;\nmov.b64 {%r4, %r5}, %fd0;\nst.shared.u32 [%r3], %r4;\nst.shared.u32 [%r3+1024], %r5;\nbar.sync 0;\nmov.u32 %r6, 128;\n")
+        self.write("L_rst_tr:\nsetp.eq.u32 %p3, %r6, 0;\n@%p3 bra L_rst_td;\nsetp.lt.u32 %p4, %r0, %r6;\n@!%p4 bra L_rst_ts;\nadd.u32 %r7, %r0, %r6;\nshl.b32 %r7, %r7, 2;\nadd.u32 %r7, %r2, %r7;\nld.shared.u32 %r4, [%r3];\nld.shared.u32 %r5, [%r3+1024];\nmov.b64 %fd1, {%r4, %r5};\nld.shared.u32 %r4, [%r7];\nld.shared.u32 %r5, [%r7+1024];\nmov.b64 %fd2, {%r4, %r5};\nadd.rn.f64 %fd1, %fd1, %fd2;\nmov.b64 {%r4, %r5}, %fd1;\nst.shared.u32 [%r3], %r4;\nst.shared.u32 [%r3+1024], %r5;\n")
+        self.write("L_rst_ts:\nbar.sync 0;\nshr.u32 %r6, %r6, 1;\nbra L_rst_tr;\nL_rst_td:\nld.shared.u32 %r4, [%r2];\nld.shared.u32 %r5, [%r2+1024];\nmov.b64 %fd1, {%r4, %r5};\ncvt.rn.f32.f64 %f4, %fd1;\ncvt.rn.f32.u64 %f5, %rd7;\nmul.rn.f32 %f6, %f0, %f0;\ndiv.rn.f32 %f6, %f6, %f5;\nmul.rn.f32 %f6, %f6, %f4;\n")
+        self.write("cvt.u64.u32 %rd12, %r0;\nL_rst_w:\nsetp.ge.u64 %p2, %rd12, %rd7;\n@%p2 bra L_rst_end;\nadd.u64 %rd13, %rd11, %rd12;\nshl.b64 %rd13, %rd13, 2;\nadd.u64 %rd14, %rd3, %rd13;\nld.global.f32 %f1, [%rd14];\nshl.b64 %off, %rd12, 2;\nadd.u64 %off, %rd1, %off;\nld.global.f32 %f2, [%off];\nadd.u64 %rd14, %rd0, %rd13;\nld.global.f32 %f3, [%rd14];\n")
+        self.write("mul.rn.f32 %f1, %f1, %f2;\nmul.rn.f32 %f7, %f3, %f6;\nsub.rn.f32 %f1, %f1, %f7;\nmul.rn.f32 %f1, %f0, %f1;\nadd.u64 %rd14, %rd4, %rd13;\nld.global.f32 %f7, [%rd14];\nadd.rn.f32 %f7, %f7, %f1;\nst.global.f32 [%rd14], %f7;\nadd.u64 %rd12, %rd12, 256;\nbra L_rst_w;\n")
+        self.write("L_rst_col:\nmov.u32 %r0, %ctaid.x;\nmov.u32 %r1, %tid.x;\nmad.lo.u32 %r2, %r0, 256, %r1;\ncvt.u64.u32 %rd9, %r2;\nsetp.ge.u64 %p1, %rd9, %rd7;\n@%p1 bra L_rst_end;\n")
+        self.write("mov.f32 %f4, 0f00000000;\nmov.u64 %rd10, 0;\nL_rst_cl:\nsetp.ge.u64 %p2, %rd10, %rd6;\n@%p2 bra L_rst_cd;\nmul.lo.u64 %rd11, %rd10, %rd7;\nadd.u64 %rd11, %rd11, %rd9;\nshl.b64 %rd11, %rd11, 2;\n")
+        self.write("add.u64 %rd12, %rd3, %rd11;\nld.global.f32 %f1, [%rd12];\nshl.b64 %off, %rd10, 2;\nadd.u64 %off, %rd2, %off;\nld.global.f32 %f2, [%off];\nadd.u64 %rd12, %rd0, %rd11;\nld.global.f32 %f3, [%rd12];\n")
+        self.write("mul.rn.f32 %f1, %f1, %f2;\nmul.rn.f32 %f1, %f1, %f3;\nadd.rn.f32 %f4, %f4, %f1;\nadd.u64 %rd10, %rd10, 1;\nbra L_rst_cl;\n")
+        self.write("L_rst_cd:\nshl.b64 %rd10, %rd9, 2;\nadd.u64 %rd10, %rd5, %rd10;\nst.global.f32 [%rd10], %f4;\nL_rst_end:\nret;\n}\n")
+    }
+    fn adapt(self: &var Self) {
+        self.write("\n.visible .entry adapt(\n.param .u64 p_w, .param .u64 p_g, .param .u64 p_pool,\n.param .u64 p_n, .param .u64 p_init, .param .u64 p_step, .param .u64 p_dec, .param .u64 p_bias, .param .u64 p_flr, .param .u64 p_lim, .param .u64 p_base) {\n")
+        self.write(".reg .pred %p<5>;\n.reg .u32 %r<4>;\n.reg .u64 %rd<12>;\n.reg .f32 %f<18>;\n")
+        self.write("ld.param.u64 %rd6, [p_n];\nmov.u32 %r0, %ctaid.x;\nmov.u32 %r1, %tid.x;\ncvt.u64.u32 %rd8, %r0;\ncvt.u64.u32 %rd9, %r1;\nmad.lo.u64 %rd8, %rd8, 256, %rd9;\nsetp.ge.u64 %p0, %rd8, %rd6;\n@%p0 bra L_ad_end;\n")
+        self.write("ld.param.u64 %rd0, [p_w];\nld.param.u64 %rd1, [p_g];\nld.param.u64 %rd2, [p_pool];\nld.param.u64 %rd10, [p_base];\nshl.b64 %rd10, %rd10, 2;\nadd.u64 %rd2, %rd2, %rd10;\nshl.b64 %rd10, %rd6, 2;\nadd.u64 %rd3, %rd2, %rd10;\nadd.u64 %rd4, %rd3, %rd10;\nadd.u64 %rd5, %rd4, %rd10;\nld.param.u64 %rd7, [p_init];\n")
+        self.write("ld.param.u64 %rd11, [p_step];\ncvt.u32.u64 %r2, %rd11;\nmov.b32 %f0, %r2;\nld.param.u64 %rd11, [p_dec];\ncvt.u32.u64 %r2, %rd11;\nmov.b32 %f1, %r2;\nld.param.u64 %rd11, [p_bias];\ncvt.u32.u64 %r2, %rd11;\nmov.b32 %f2, %r2;\nld.param.u64 %rd11, [p_flr];\ncvt.u32.u64 %r2, %rd11;\nmov.b32 %f3, %r2;\nld.param.u64 %rd11, [p_lim];\ncvt.u32.u64 %r2, %rd11;\nmov.b32 %f4, %r2;\n")
+        self.write("shl.b64 %rd9, %rd8, 2;\nadd.u64 %rd10, %rd1, %rd9;\nld.global.f32 %f8, [%rd10];\nsetp.ne.u64 %p0, %rd7, 0;\n@%p0 bra L_ad_in;\nadd.u64 %rd10, %rd2, %rd9;\nld.global.f32 %f5, [%rd10];\nadd.u64 %rd10, %rd3, %rd9;\nld.global.f32 %f6, [%rd10];\nadd.u64 %rd10, %rd4, %rd9;\nld.global.f32 %f7, [%rd10];\nbra L_ad_go;\nL_ad_in:\nadd.u64 %rd10, %rd0, %rd9;\nld.global.f32 %f5, [%rd10];\nmov.f32 %f6, 0f00000000;\nmov.f32 %f7, 0f00000000;\n")
+        self.write("L_ad_go:\ntestp.finite.f32 %p1, %f8;\ntestp.finite.f32 %p2, %f7;\nsetp.lt.f32 %p3, %f7, 0f00000000;\ntestp.finite.f32 %p4, %f5;\n@!%p1 bra L_ad_bad;\n@!%p2 bra L_ad_bad;\n@%p3 bra L_ad_bad;\n@!%p4 bra L_ad_bad;\n")
+        self.write("sub.rn.f32 %f9, 0f3f800000, %f1;\nmul.rn.f32 %f10, %f8, %f8;\nmul.rn.f32 %f11, %f1, %f7;\nmul.rn.f32 %f10, %f9, %f10;\nadd.rn.f32 %f10, %f11, %f10;\ndiv.rn.f32 %f11, %f10, %f2;\nsqrt.rn.f32 %f11, %f11;\nadd.rn.f32 %f11, %f11, %f3;\ntestp.finite.f32 %p1, %f10;\ntestp.finite.f32 %p2, %f11;\nsetp.leu.f32 %p3, %f11, 0f00000000;\n@!%p1 bra L_ad_bad;\n@!%p2 bra L_ad_bad;\n@%p3 bra L_ad_bad;\n")
+        self.write("mul.rn.f32 %f12, %f0, %f8;\ndiv.rn.f32 %f12, %f12, %f11;\nsetp.gt.f32 %p1, %f4, 0f00000000;\nabs.f32 %f13, %f12;\nsetp.gt.f32 %p2, %f13, %f4;\nand.pred %p1, %p1, %p2;\n@!%p1 bra L_ad_nc;\nsetp.ge.f32 %p3, %f12, 0f00000000;\nneg.f32 %f13, %f4;\nselp.f32 %f12, %f4, %f13, %p3;\nL_ad_nc:\n")
+        self.write("sub.rn.f32 %f13, %f6, %f12;\nadd.rn.f32 %f14, %f5, %f13;\nsub.rn.f32 %f15, %f14, %f5;\nsub.rn.f32 %f16, %f14, %f15;\nsub.rn.f32 %f16, %f5, %f16;\nsub.rn.f32 %f17, %f13, %f15;\nadd.rn.f32 %f16, %f16, %f17;\ntestp.finite.f32 %p1, %f16;\nselp.f32 %f16, %f16, 0f00000000, %p1;\nadd.rn.f32 %f17, %f14, %f16;\n")
+        self.write("testp.finite.f32 %p1, %f14;\ntestp.finite.f32 %p2, %f17;\n@!%p1 bra L_ad_bad;\n@!%p2 bra L_ad_bad;\nadd.u64 %rd10, %rd2, %rd9;\nst.global.f32 [%rd10], %f14;\nadd.u64 %rd10, %rd3, %rd9;\nst.global.f32 [%rd10], %f16;\nadd.u64 %rd10, %rd4, %rd9;\nst.global.f32 [%rd10], %f10;\nadd.u64 %rd10, %rd0, %rd9;\nst.global.f32 [%rd10], %f17;\nbra L_ad_end;\n")
+        self.write("L_ad_bad:\nmov.u32 %r2, 1;\nst.global.u32 [%rd5], %r2;\nL_ad_end:\nret;\n}\n")
+    }
+}
+
+pub fn emit(target: &var [u8], start: usize) -> usize {
+    let page = Page { data: target, cursor: start, failed: false }
+    page.product()
+    page.branch()
+    page.scatter()
+    page.rewind()
+    page.restore()
+    page.adapt()
+    early page.failed => 0
+    page.cursor
+}

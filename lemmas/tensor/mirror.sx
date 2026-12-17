@@ -1,0 +1,139 @@
+const capacity: usize = 131072
+const width: usize = 512
+const blank: u8 = 0
+
+view Script {
+    target: &var [u8]
+    source: &[u8]
+    cursor: usize
+}
+
+Script : Self {
+    fn write(self: &var Self, text: Text) -> usize {
+        let bytes: [u8; width] = [blank; width]
+        const size = text.write(&var bytes, 0)
+        const end = self.cursor + size
+        early size == width || end > capacity => capacity + 1
+        early self.source.len() > 0 => self.check(text, end)
+        early end > self.target.len() => capacity + 1
+        for index in 0..size {
+            self.target[self.cursor + index] = bytes[index]
+        }
+        end
+    }
+    fn check(self: &Self, text: Text, end: usize) -> usize {
+        early end > self.source.len() || &self.source[self.cursor..end] != text => capacity + 1
+        end
+    }
+    fn put(self: &var Self, text: Text) {
+        self.cursor = self.write(text)
+    }
+    fn product(self: &var Self) {
+        self.put("\nkernel void adjoint(device const float* a [[buffer(0)]], device const float* b [[buffer(1)]], device float* c [[buffer(2)]],\n")
+        self.put("    constant ulong& m [[buffer(3)]], constant ulong& k [[buffer(4)]], constant ulong& n [[buffer(5)]], constant ulong& mode [[buffer(6)]],\n")
+        self.put("    constant ulong& o0 [[buffer(7)]], constant ulong& o1 [[buffer(8)]], constant ulong& o2 [[buffer(9)]],\n")
+        self.put("    uint3 bid [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]], threadgroup float* smem [[threadgroup(0)]]) {\n")
+        self.put("    a += o0; b += o1; c += o2;\n    ulong by = ulong(bid.y) * 16, bx = ulong(bid.x) * 16;\n    uint tx = tid.x, ty = tid.y, fwd = ty * 16 + tx, tr = tx * 16 + ty;\n")
+        self.put("    uint ia = mode == 1 ? fwd : tr, ib = 256 + (mode == 1 ? tr : fwd);\n    float acc = 0.0f;\n")
+        self.put("    for (ulong kt = 0; kt < k; kt += 16) {\n        if (mode == 1) {\n")
+        self.put("            smem[ia] = by + ty < m && kt + tx < k ? a[(by + ty) * k + kt + tx] : 0.0f;\n")
+        self.put("            smem[ib] = bx + ty < n && kt + tx < k ? b[(bx + ty) * k + kt + tx] : 0.0f;\n        } else {\n")
+        self.put("            smem[ia] = kt + ty < k && by + tx < m ? a[(kt + ty) * m + by + tx] : 0.0f;\n")
+        self.put("            smem[ib] = kt + ty < k && bx + tx < n ? b[(kt + ty) * n + bx + tx] : 0.0f;\n        }\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup);\n        for (uint i = 0; i < 16; ++i) acc = fma(smem[ty * 16 + i], smem[256 + i * 16 + tx], acc);\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup);\n    }\n    if (by + ty < m && bx + tx < n) c[(by + ty) * n + bx + tx] = acc;\n}\n")
+    }
+    fn branch(self: &var Self) {
+        self.put("\nkernel void sprout(device const float* inp [[buffer(0)]], device const float* seed [[buffer(1)]], device const float* tab [[buffer(2)]],\n")
+        self.put("    device float* ext [[buffer(3)]], device float* slp [[buffer(4)]], constant ulong& rows [[buffer(5)]], constant ulong& cols [[buffer(6)]],\n")
+        self.put("    constant ulong& tube [[buffer(7)]], constant ulong& sc [[buffer(8)]], constant ulong& o0 [[buffer(9)]], constant ulong& o1 [[buffer(10)]],\n")
+        self.put("    constant ulong& o2 [[buffer(11)]], uint3 bid [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]], threadgroup float* smem [[threadgroup(0)]]) {\n")
+        self.put("    inp += o0; tab += o1; ext += o2;\n    ulong k = bid.x; uint t = tid.x; if (k >= cols) return;\n")
+        self.put("    if (t < 6) smem[t] = tab[k * 6 + t];\n    threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("    uint l = uint(smem[0]), r = uint(smem[1]), e = uint(smem[2]), d = uint(smem[3]);\n    float w = smem[5], tau = max(as_type<float>(uint(tube)), 0.0001f), scale = as_type<float>(uint(sc));\n")
+        self.put("    threadgroup_barrier(mem_flags::mem_threadgroup);\n    Carry acc = {0.0f, 0.0f};\n")
+        self.put("    for (ulong row = t; row < rows; row += 256) {\n        ulong rb = row * cols, idx = rb + k;\n")
+        self.put("        float a = inp[rb + l], b = inp[rb + r], ex = inp[rb + e], s0 = seed[idx] * scale, sw = s0 * w;\n")
+        self.put("        Sample s1 = evaluate(a, b, tau); float uv = s1.value, dl = sw * s1.left, dr = sw * s1.right, de = 0.0f;\n")
+        self.put("        if (d == 2) { Sample s2 = evaluate(uv, ex, tau); uv = s2.value; float g = sw * s2.left; dl = g * s1.left; dr = g * s1.right; de = sw * s2.right; }\n")
+        self.put("        else if (d == 3) { Sample s2 = evaluate(ex, a, tau), s3 = evaluate(uv, s2.value, tau); uv = s3.value; float g1 = sw * s3.left, g2 = sw * s3.right; dl = fma(g1, s1.left, g2 * s2.right); dr = g1 * s1.right; de = g2 * s2.left; }\n")
+        self.put("        float p = s0 * uv, pe = fma(s0, uv, -p); Carry bs = twoSum(acc.high, p); float tl = (bs.low + acc.low) + pe; float hi = bs.high + tl; acc = Carry{hi, tl - (hi - bs.high)};\n")
+        self.put("        slp[idx * 3] = dl; slp[idx * 3 + 1] = dr; slp[idx * 3 + 2] = de;\n    }\n")
+        self.put("    smem[t] = acc.high; smem[256 + t] = acc.low;\n    threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("    for (uint st = 128; st > 0; st >>= 1) { if (t < st) { Carry bs = twoSum(smem[t], smem[t + st]); float tl = bs.low + smem[256 + t] + smem[256 + t + st]; float hi = bs.high + tl; smem[t] = hi; smem[256 + t] = tl - (hi - bs.high); }\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup); }\n    if (t == 0) ext[k] = smem[0] + smem[256];\n}\n")
+    }
+    fn scatter(self: &var Self) {
+        self.put("\nkernel void scatter(device const float* seed [[buffer(0)]], device const float* slp [[buffer(1)]], device const float* tab [[buffer(2)]],\n")
+        self.put("    device float* out [[buffer(3)]], constant ulong& rows [[buffer(4)]], constant ulong& cols [[buffer(5)]],\n")
+        self.put("    constant ulong& sc [[buffer(6)]], constant ulong& o0 [[buffer(7)]],\n")
+        self.put("    uint3 bid [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]], threadgroup uint* smem [[threadgroup(0)]]) {\n")
+        self.put("    tab += o0; ulong row = bid.y; if (row >= rows) return;\n    uint t = tid.x, col = bid.x * 256 + t; ulong rb = row * cols; Carry acc = {0.0f, 0.0f};\n")
+        self.put("    for (ulong kb = 0; kb < cols; kb += 64) {\n        uint ki = t >> 2, fi = t & 3;\n        if (kb + ki < cols) smem[t] = uint(tab[(kb + ki) * 6 + fi]);\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup);\n        if (col < cols) {\n            uint lim = uint(min(ulong(64), cols - kb));\n")
+        self.put("            for (uint j = 0; j < lim; ++j) {\n                uint l = smem[j * 4], r = smem[j * 4 + 1], e = smem[j * 4 + 2], d = smem[j * 4 + 3];\n                ulong sb = (rb + kb + j) * 3;\n")
+        self.put("                if (l == col) { Carry bs = twoSum(acc.high, slp[sb]); float tl = bs.low + acc.low; float hi = bs.high + tl; acc = Carry{hi, tl - (hi - bs.high)}; }\n")
+        self.put("                if (r == col) { Carry bs = twoSum(acc.high, slp[sb + 1]); float tl = bs.low + acc.low; float hi = bs.high + tl; acc = Carry{hi, tl - (hi - bs.high)}; }\n")
+        self.put("                if (d >= 2 && e == col) { Carry bs = twoSum(acc.high, slp[sb + 2]); float tl = bs.low + acc.low; float hi = bs.high + tl; acc = Carry{hi, tl - (hi - bs.high)}; }\n            }\n        }\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup);\n    }\n    if (col < cols) out[rb + col] = seed[rb + col] * as_type<float>(uint(sc)) + (acc.high + acc.low);\n}\n")
+    }
+    fn rewind(self: &var Self) {
+        self.put("\nkernel void rewind(device const float* rates [[buffer(0)]], device const float* deltas [[buffer(1)]], device const float* pos [[buffer(2)]],\n")
+        self.put("    device const float* spd [[buffer(3)]], device float* buf [[buffer(4)]], device float* grate [[buffer(5)]], device float* gstep [[buffer(6)]],\n")
+        self.put("    constant ulong& chans [[buffer(7)]], constant ulong& steps [[buffer(8)]], constant ulong& accum [[buffer(9)]],\n")
+        self.put("    constant ulong& o0 [[buffer(10)]], constant ulong& o1 [[buffer(11)]], uint3 bid [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]]) {\n")
+        self.put("    rates += o0; grate += o0; pos += o1; spd += o1;\n    ulong ch = ulong(bid.x) * 32 + tid.x; if (ch >= chans) return;\n")
+        self.put("    float loss = max(0.0f, rates[ch * 2]), freq = rates[ch * 2 + 1], pg = 0.0f, sg = 0.0f;\n    Carry gl = {0.0f, 0.0f}, gf = {0.0f, 0.0f};\n")
+        self.put("    ulong last = (ch + 1) * steps - 1;\n    for (ulong off = 0; off < steps; ++off) {\n        ulong idx = last - off; float dt = max(0.0f, deltas[idx]);\n")
+        self.put("        float decay = precise::exp(-loss * dt), ph = wrapPhase(-freq * dt), s = precise::sin(ph), c = precise::cos(ph);\n")
+        self.put("        float drive = buf[idx] + pg, drift = sg; buf[idx] = drive;\n        pg = decay * fma(c, drive, s * drift); sg = decay * fma(c, drift, -s * drive); float stg = 0.0f;\n")
+        self.put("        if (dt != 0.0f && off + 1 < steps) {\n            float pp = pos[idx - 1], ps = spd[idx - 1];\n")
+        self.put("            float fst = decay * fma(pp, c, -ps * s), snd = decay * fma(pp, s, ps * c);\n            float fac = fma(drive, fst, drift * snd), ang = fma(drift, fst, -drive * snd);\n")
+        self.put("            stg = fma(-freq, ang, -loss * fac);\n            Carry bf = twoSum(gf.high, -dt * ang); float tf = bf.low + gf.low; float hf = bf.high + tf; gf = Carry{hf, tf - (hf - bf.high)};\n")
+        self.put("            if (loss != 0.0f) { Carry bl = twoSum(gl.high, -dt * fac); float tl = bl.low + gl.low; float hl = bl.high + tl; gl = Carry{hl, tl - (hl - bl.high)}; }\n        }\n")
+        self.put("        gstep[idx] = accum != 0 ? gstep[idx] + stg : stg;\n    }\n    grate[ch * 2] = gl.high + gl.low; grate[ch * 2 + 1] = gf.high + gf.low;\n}\n")
+    }
+    fn restore(self: &var Self) {
+        self.put("\nkernel void restore(device const float* inp [[buffer(0)]], device const float* w [[buffer(1)]], device const float* scl [[buffer(2)]],\n")
+        self.put("    device const float* seed [[buffer(3)]], device float* gx [[buffer(4)]], device float* gw [[buffer(5)]],\n")
+        self.put("    constant ulong& rows [[buffer(6)]], constant ulong& cols [[buffer(7)]], constant ulong& mode [[buffer(8)]],\n")
+        self.put("    constant ulong& o0 [[buffer(9)]], constant ulong& o1 [[buffer(10)]], constant ulong& o2 [[buffer(11)]],\n")
+        self.put("    uint3 bid [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]], threadgroup float* smem [[threadgroup(0)]]) {\n")
+        self.put("    inp += o0; w += o1; gw += o1; scl += o2;\n    if (mode == 1) {\n        ulong col = ulong(bid.x) * 256 + tid.x; if (col >= cols) return;\n")
+        self.put("        Carry sum = {0.0f, 0.0f};\n        for (ulong r = 0; r < rows; ++r) { ulong i = r * cols + col; float v = seed[i] * scl[r] * inp[i]; Carry bs = twoSum(sum.high, v); float tl = bs.low + sum.low; float hi = bs.high + tl; sum = Carry{hi, tl - (hi - bs.high)}; }\n")
+        self.put("        gw[col] = sum.high + sum.low; return;\n    }\n    ulong row = bid.x; uint t = tid.x; if (row >= rows) return;\n")
+        self.put("    float sc = scl[row]; ulong rb = row * cols; Carry dot = {0.0f, 0.0f};\n")
+        self.put("    for (ulong c = t; c < cols; c += 256) { float a = seed[rb + c] * w[c], b = inp[rb + c], p = a * b, pe = fma(a, b, -p);\n")
+        self.put("        Carry bs = twoSum(dot.high, p); float tl = (bs.low + dot.low) + pe; float hi = bs.high + tl; dot = Carry{hi, tl - (hi - bs.high)}; }\n")
+        self.put("    smem[t] = dot.high; smem[256 + t] = dot.low;\n    threadgroup_barrier(mem_flags::mem_threadgroup);\n")
+        self.put("    for (uint st = 128; st > 0; st >>= 1) { if (t < st) { Carry bs = twoSum(smem[t], smem[t + st]);\n")
+        self.put("        float tl = bs.low + smem[256 + t] + smem[256 + t + st]; float hi = bs.high + tl; smem[t] = hi; smem[256 + t] = tl - (hi - bs.high); }\n")
+        self.put("        threadgroup_barrier(mem_flags::mem_threadgroup); }\n    float fac = (sc * sc / float(cols)) * (smem[0] + smem[256]);\n")
+        self.put("    for (ulong c = t; c < cols; c += 256) { ulong i = rb + c; gx[i] = gx[i] + sc * fma(inp[i], -fac, seed[i] * w[c]); }\n}\n")
+    }
+    fn adapt(self: &var Self) {
+        self.put("\nkernel void adapt(device float* w [[buffer(0)]], device const float* g [[buffer(1)]], device float* pool [[buffer(2)]],\n")
+        self.put("    constant ulong& count [[buffer(3)]], constant ulong& fresh [[buffer(4)]], constant ulong& sbits [[buffer(5)]], constant ulong& dbits [[buffer(6)]],\n    constant ulong& bbits [[buffer(7)]], constant ulong& fbits [[buffer(8)]], constant ulong& lbits [[buffer(9)]], constant ulong& base [[buffer(10)]],\n")
+        self.put("    uint3 bid [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]]) {\n    ulong idx = ulong(bid.x) * 256 + tid.x; if (idx >= count) return;\n    device float* hi = pool + base; device float* lo = hi + count; device float* sc = lo + count;\n")
+        self.put("    float step = as_type<float>(uint(sbits)), dec = as_type<float>(uint(dbits)), bias = as_type<float>(uint(bbits)), flr = as_type<float>(uint(fbits)), lim = as_type<float>(uint(lbits));\n    float h = fresh != 0 ? w[idx] : hi[idx], l = fresh != 0 ? 0.0f : lo[idx], s = fresh != 0 ? 0.0f : sc[idx], d = g[idx];\n")
+        self.put("    if (!isfinite(d) || !isfinite(s) || s < 0.0f || !isfinite(h)) { sc[count] = 1.0f; return; }\n")
+        self.put("    float ns = dec * s + (1.0f - dec) * (d * d), width = sqrt(ns / bias) + flr;\n")
+        self.put("    if (!isfinite(ns) || !isfinite(width) || width <= 0.0f) { sc[count] = 1.0f; return; }\n")
+        self.put("    float raw = (step * d) / width; if (lim > 0.0f && fabs(raw) > lim) raw = raw >= 0.0f ? lim : -lim;\n")
+        self.put("    Carry next = twoSum(h, l - raw); float nl = isfinite(next.low) ? next.low : 0.0f; float nw = next.high + nl;\n")
+        self.put("    if (!isfinite(next.high) || !isfinite(nw)) { sc[count] = 1.0f; return; }\n")
+        self.put("    hi[idx] = next.high; lo[idx] = nl; sc[idx] = ns; w[idx] = nw;\n}\n")
+    }
+}
+
+pub fn emit(target: &var [u8], source: &[u8], start: usize) -> usize {
+    let script = Script { target, source, cursor: start }
+    script.product()
+    script.branch()
+    script.scatter()
+    script.rewind()
+    script.restore()
+    script.adapt()
+    early script.cursor > capacity => 0
+    script.cursor
+}

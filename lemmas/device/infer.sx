@@ -1,4 +1,4 @@
-import device.{engine, runner, space}
+import device.{engine, reverse, runner, space}
 import kernel.budget
 import stack.{hammer, layer, loss, tape, train}
 import tensor.{driver, matrix, pair, pocket}
@@ -253,7 +253,7 @@ Work : Self {
             limits.cost = before - self.ledger.remaining()
             const pace = loss.Rate { step: plan.rate, limit: clip, ..loss.rate(plan.rate, step) }
             let tune = Tuner { plan, rate: pace, carry, scales: &var scales, slopes: &slopes, tagged }
-            early !plan.active && !tune.adjust(Store { weights: &var store.weights[..size], entries: store.entries, sites: store.sites }) => Option.none
+            early !plan.active && !tune.adjust(Store { weights: &var store.weights[..size], entries: store.entries, sites: store.sites }, session.host, cache) => Option.none
             early !plan.active => continue
             const busy = limits.active > 0
             const base: f32 = pick(scores.initial > zero, scores.initial, 1.0)
@@ -270,7 +270,7 @@ Work : Self {
             scores.ratio = pick(result.ratio > scores.ratio, result.ratio, scores.ratio)
             status.shifts += pick(frozen, result.counts.shifts, 0)
             status.faults += result.counts.faults
-            early !tune.adjust(Store { weights: &var store.weights[..size], entries: store.entries, sites: store.sites }) => Option.none
+            early !tune.adjust(Store { weights: &var store.weights[..size], entries: store.entries, sites: store.sites }, session.host, cache) => Option.none
             limits.cost = before - self.ledger.remaining()
             limits.early = pick((busy || limits.active > 0) && limits.cost > limits.early, limits.cost, limits.early)
         }
@@ -300,14 +300,15 @@ view Tuner {
 }
 
 Tuner : Self {
-    fn adapt(self: &var Self, store: Store) -> bool {
+    fn adapt(self: &var Self, store: Store, host: &engine.Engine, cache: &var space.Cache) -> bool {
         const size = store.weights.len()
-        early !train.adapt(self.rate, loss.State { carry: &var self.carry[..size], weights: store.weights, scales: &var self.scales[..size], slopes: &self.slopes[..size] }) => false
+        const fast = cache.tune(self.rate, reverse.Task { host, weights: store.weights, last: self.rate.turn + 1 == self.plan.steps })
+        early fast == 2 || (fast == 0 && !train.adapt(self.rate, loss.State { carry: &var self.carry[..size], weights: store.weights, scales: &var self.scales[..size], slopes: &self.slopes[..size] })) => false
         let patch = train.Pocket { entries: &var store.entries[..(self.carry.len() - size)], sites: store.sites, carry: &var self.carry[size..], scales: &var self.scales[size..], slopes: &self.slopes[size..] }
         patch.advance(self.rate, self.plan.active)
     }
-    fn adjust(self: &var Self, store: Store) -> bool {
-        early self.tagged => self.adapt(store)
+    fn adjust(self: &var Self, store: Store, host: &engine.Engine, cache: &var space.Cache) -> bool {
+        early self.tagged => self.adapt(store, host, cache)
         const size = store.weights.len()
         early !train.update(self.carry, store.weights, self.slopes, self.plan.rate) => false
         for slot in size..self.carry.len() {
