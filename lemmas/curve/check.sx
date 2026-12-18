@@ -1,0 +1,141 @@
+import curve.{base, data, draw, hold, range, sheet}
+import kernel.budget
+
+const blank: u8 = 0
+
+pub fn verify(bytes: &[u8]) -> Option<bool> {
+    let ledger = budget.create(bytes.len())
+    const result = sheet.read(bytes, &var ledger)?
+    early ledger.used != bytes.len() => Option.none
+    const left = data.Table { rows: &result.rows, columns: &result.columns, values: &result.dense.values }
+    const right = data.Table { rows: &result.rows, columns: &result.columns, values: &result.fused.values }
+    const cost = hold.Cost { left: &result.dense.cost, right: &result.fused.cost }
+    let check = budget.create(1000)
+    early !left.paired(&right, &var check) => Option.none
+    for index in 0..16 {
+        const widths: [usize; 4] = [5012, 13092, 42820, 168324]
+        const size: usize = 16384 << (index % 4 * 2)
+        early left.rows[index / 4] != widths[index / 4] || left.columns[index % 4] != size => Option.none
+        const bits: u32 = 0x40000001 + (index * 2).as<u32>()
+        early left.values[index] != bits.bits<f32>().as<f64>() => Option.none
+        early right.values[index] != (bits + 1).bits<f32>().as<f64>() => Option.none
+        early cost.left[index] != ((index + 1) * 1000).as<u64>() || cost.right[index] != cost.left[index] + 50 => Option.none
+    }
+    Option.some(true)
+}
+
+pub fn reject(bytes: &[u8], limit: usize) -> bool {
+    let ledger = budget.create(limit)
+    switch sheet.read(bytes, &var ledger) {
+        Option.none => true
+        Option.some(result) => false
+    }
+}
+
+fn locate(bytes: &[u8], prior: Text) -> usize {
+    let pattern: [u8; 64] = [blank; 64]
+    const size = prior.write(&var pattern, 0)
+    early size == 0 || size > bytes.len() => bytes.len()
+    let index: usize = 0
+    loop {
+        early index + size > bytes.len() => bytes.len()
+        early &bytes[index..(index + size)] == &pattern[..size] => break
+        index = index + 1
+    }
+    index
+}
+
+fn change(bytes: &[u8], prior: Text, next: Text) -> bool {
+    const index = locate(bytes, prior)
+    early index == bytes.len() => false
+    let pattern: [u8; 64] = [blank; 64]
+    const end = index + prior.write(&var pattern, 0)
+    let copy = List.filled(bytes.len() + 64, blank)
+    copy[..index].copy(&bytes[..index])
+    const start = next.write(&var copy, index)
+    const length = start + bytes.len() - end
+    copy[start..length].copy(&bytes[end..])
+    reject(&copy[..length], length)
+}
+
+pub fn damage(bytes: &[u8]) -> bool {
+    early change(bytes, "arm\twidth", "arm\twidth") => false
+    early !change(bytes, "arm\twidth", "arm\tdepth") => false
+    early !change(bytes, "\t5012\t", "\t5013\t") => false
+    early !change(bytes, "\t16384\t", "\t16385\t") => false
+    early !change(bytes, "\t16384\t", "\t016384\t") => false
+    early !change(bytes, "\t900\t", "\t901\t") => false
+    early !change(bytes, "\t150\t", "\t201\t") => false
+    early !change(bytes, "\t1200\t", "\t1201\t") => false
+    early !change(bytes, "\t1\t1\t50\t1\t", "\t1\t1\t51\t1\t") => false
+    early !change(bytes, "\t1\t1\t50\t1\t", "\t4\t1\t50\t1\t") => false
+    early !change(bytes, "\t1\t1\t50\t1\t", "\t1\t0\t51\t0\t") => false
+    early !change(bytes, "\t0\t0\t51\t0\t", "\t1\t1\t50\t1\t") => false
+    early !change(bytes, "\t900\t", "\t18446744073709552516\t") => false
+    early !change(bytes, "1.250000\t", "1.25000\t") => false
+    early !change(bytes, "2.000000\t40000001", "2.000001\t40000001") => false
+    early !change(bytes, "\t40000001\t", "\t40400001\t") => false
+    early !change(bytes, "\t40000001\t", "\t7fc00000\t") => false
+    early !change(bytes, "2.000000\t40000001", "0.000000\t00000000") => false
+    early !change(bytes, "\t40000001\t", "\t040000001\t") => false
+    early !change(bytes, "\t0000000000004000\t", "\t0000000000004001\t") => false
+    change(bytes, "fedcba9876543210\n", "fedcba9876543211\n")
+}
+
+pub fn value(bytes: &[u8], tag: Text) -> Option<f64> {
+    let pattern: [u8; 64] = [blank; 64]
+    const start = locate(bytes, tag) + tag.write(&var pattern, 0)
+    early start >= bytes.len() => Option.none
+    let word: u64 = 0
+    for index in start..bytes.len() {
+        early bytes[index] == 10 => Option.some(word.bits<f64>())
+        early bytes[index] < 48 || bytes[index] > 57 => Option.none
+        word = word * 10 + (bytes[index] - 48).as<u64>()
+    }
+    Option.none
+}
+
+pub fn output(bytes: &[u8]) -> bool {
+    let tabs: usize = 0
+    let lines: usize = 0
+    for index in 0..bytes.len() {
+        tabs = tabs + data.unit(bytes[index] == 9)
+        early bytes[index] != 10 => continue
+        early tabs != 5 => false
+        tabs = 0
+        lines = lines + 1
+    }
+    early lines != 206 || bytes[bytes.len() - 1] != 10 => false
+    early locate(bytes, "section\tarm\tkey\tN\tD\tvalue\npoint\teml\tE\t") != 0 => false
+    early locate(bytes, "high\tdelta\tb\tNA\tNA\t") == bytes.len() => false
+    early locate(bytes, "full\tdense\tfull_rank\tNA\tNA\t0\n") == bytes.len() => false
+    early locate(bytes, "draw\tpair\tmisses\tNA\tNA\t400\n") == bytes.len() => false
+    early locate(bytes, "outer_low\teml\tE\tNA\tNA\tNA\n") == bytes.len() => false
+    early locate(bytes, "judge\tdelta\tinsufficient\tNA\tNA\t1\n") == bytes.len() => false
+    early locate(bytes, "hold\tpair\tunreliable\tNA\tNA\t1\n") == bytes.len() => false
+    early locate(bytes, "cell\teml\tactual\t168324\t1048576\t4613937818241073152\n") == bytes.len() => false
+    locate(bytes, "cell\tdense\tactual\t168324\t1048576\t4611686018427387904\n") < bytes.len()
+}
+
+pub fn flip(series: &var draw.Series, ledger: &var budget.Budget) -> Option<bool> {
+    early !base.charge(ledger, draw.rounds) => Option.none
+    let pool = &var series.records
+    let items = &var pool[pool.all()]
+    for index in 0..draw.rounds {
+        const old = items[index]
+        let left = old.left
+        let right = old.right
+        left.values[2] = pick(index < 10, 0.25, 0.75)
+        right.values[2] = 0.5
+        left.rank = index != 0
+        right.rank = true
+        left.done = true
+        right.done = true
+        items[index] = draw.Match { left, right }
+    }
+    series.audit.misses = 1
+    const result = range.report(series, ledger)?
+    early result.kind != 0 || result.stable || !result.delta.known => Option.none
+    early result.delta.outer.judge() != 0 || result.delta.inner.judge() != 2 => Option.none
+    Option.some(result.delta.inner.low[2] == 0.25 && result.delta.outer.low[2] == -0.25)
+}

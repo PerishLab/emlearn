@@ -1,0 +1,130 @@
+import curve.{base, data, fit}
+import kernel.{budget, scalar}
+
+pub const rounds: usize = 400
+
+pub struct Match {
+    pub left: fit.Result
+    pub right: fit.Result
+}
+
+Match : Copy {}
+
+pub struct Count {
+    pub edge: usize
+    pub slow: usize
+    pub rank: usize
+    pub misses: usize
+}
+
+Count : Copy {}
+
+pub struct Audit {
+    pub left: Count
+    pub right: Count
+    pub misses: usize
+    pub total: usize
+    pub skips: [usize; 3]
+}
+
+Audit : Copy {}
+
+fn select(size: usize, seed: &var u64, ledger: &var budget.Budget) -> Option<usize> {
+    const span: u64 = 9007199254740992
+    const width = size.as<u64>()
+    const limit = span - span % width
+    for step in 0..32 {
+        early !base.charge(ledger, 1) => Option.none
+        const value = scalar.advance(seed) >> 11
+        early value < limit => Option.some((value % width).as<usize>())
+    }
+    Option.none
+}
+
+fn sample(weights: &var [usize], seed: &var u64, ledger: &var budget.Budget) -> Option<usize> {
+    early !base.charge(ledger, weights.len()) => Option.none
+    for index in 0..weights.len() {
+        weights[index] = 0
+    }
+    for index in 0..weights.len() {
+        const slot = select(weights.len(), seed, ledger)?
+        weights[slot] = weights[slot] + 1
+    }
+    Option.some(weights.len())
+}
+
+Match : Self {
+    pub fn valid(self: &Self) -> bool {
+        early !self.left.done || !self.right.done => false
+        self.left.rank && self.right.rank
+    }
+    pub fn value(self: &Self, side: usize, index: usize) -> f64 {
+        const left = self.left.values[index]
+        const right = self.right.values[index]
+        early side == 0 => left
+        const delta = left - right
+        early side == 1 => right
+        early left == right => 0.0
+        delta
+    }
+}
+
+Count : Self {
+    fn record(self: &var Self, result: &fit.Result) {
+        self.edge = self.edge + data.unit(result.edge)
+        self.slow = self.slow + data.unit(!result.done)
+        self.rank = self.rank + data.unit(!result.rank)
+        self.misses = self.misses + data.unit(!result.rank || !result.done)
+    }
+}
+
+Audit : Self {
+    fn skip(self: &var Self, plan: &data.Design) -> bool {
+        self.total = self.total + 1
+        self.skips[0] = self.skips[0] + data.unit(plan.count < 5)
+        self.skips[1] = self.skips[1] + data.unit(plan.rows < 3)
+        self.skips[2] = self.skips[2] + data.unit(plan.columns < 3)
+        !plan.ready()
+    }
+    fn record(self: &var Self, pair: &Match) {
+        self.left.record(&pair.left)
+        self.right.record(&pair.right)
+        self.misses = self.misses + data.unit(!pair.valid())
+    }
+}
+
+pub struct Series {
+    pub records: Pool<Match>
+    pub audit: Audit
+    pub full: Match
+}
+
+pub fn run(left: &data.Table, right: &data.Table, ledger: &var budget.Budget) -> Option<Series> {
+    early !left.paired(right, ledger) => Option.none
+    let store = Pool.new<Match>()
+    let seed: u64 = 0x4331304200000001
+    const empty = Count { edge: 0, slow: 0, rank: 0, misses: 0 }
+    let audit = Audit { left: empty, right: empty, misses: 0, total: 0, skips: [0; 3] }
+    let weights: [usize; data.capacity] = [1; data.capacity]
+    const width = left.values.len()
+    const origin = fit.solve(left, &weights[..width], ledger)?
+    const control = fit.solve(right, &weights[..width], ledger)?
+    const full = Match { left: origin, right: control }
+    let count: usize = 0
+    for index in 0..500 {
+        early count == rounds => break
+        const size = sample(&var weights[..left.values.len()], &var seed, ledger)?
+        const plan = left.design(&weights[..size], ledger)?
+        early audit.skip(&plan) => continue
+        const a = fit.solve(left, &weights[..size], ledger)?
+        const b = fit.solve(right, &weights[..size], ledger)?
+        const pair = Match { left: a, right: b }
+        early !base.charge(ledger, 1) => Option.none
+        audit.record(&pair)
+        const slot: Id<Match> = store <- pair
+        early slot.index() != count => Option.none
+        count = count + 1
+    }
+    early count != rounds => Option.none
+    Option.some(Series { records: store, audit, full })
+}

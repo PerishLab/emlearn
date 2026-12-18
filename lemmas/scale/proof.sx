@@ -1,6 +1,8 @@
+import archive.report
 import circuit.{code, screen, unit, wide}
+import curve.{check, spec}
 import kernel.{budget, scalar}
-import scale.{fit, grid, head, meter, model}
+import scale.{fit, grid, head, meter, model, table}
 import stack.step
 import tensor.{matrix, pair}
 
@@ -40,7 +42,7 @@ fn perturb(index: usize, step: f32, net: &var model.Model) -> Option<f64> {
     Option.some(sum)
 }
 
-fn check(initial: bool, net: &var model.Model) -> Option<bool> {
+fn assess(initial: bool, net: &var model.Model) -> Option<bool> {
     const cell = net.gains()
     const graph = cell.graph.key != 0
     const spare = 3 - cell.graph.width
@@ -113,7 +115,7 @@ fn tail(width: usize) -> Option<bool> {
     cell.output[3] = 0.75
     cell.scale = [0.5, 0.75, 0.25]
     net.keep(cell)
-    early !check(false, &var net)? => Option.none
+    early !assess(false, &var net)? => Option.none
     early !reject(1, &net) => Option.none
     const last = net.tail() + 6
     net.weights[last] = zero / zero
@@ -123,7 +125,7 @@ fn tail(width: usize) -> Option<bool> {
         cell.scale[slot] = 0.0
     }
     net.keep(cell)
-    check(true, &var net)
+    assess(true, &var net)
 }
 
 fn starved() -> Option<bool> {
@@ -205,4 +207,74 @@ pub fn verify() -> bool {
     early !corners() => false
     early !pass(starved()) || !pass(sparse()) || !pass(base()) => false
     pass(tail(0)) && pass(tail(1)) && pass(tail(2))
+}
+
+pub fn refused(value: Option<usize>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(size) => size != size
+    }
+}
+
+fn render(target: &var [u8], order: usize, fee: usize, flat: bool) -> Option<usize> {
+    let page = report.Page { data: target, cursor: 0, failed: false }
+    early !table.header(&var page, false) => Option.none
+    for index in 0..grid.count {
+        const point = grid.point(index ^ order)?
+        let gauge = meter.open(100000)
+        gauge.dense = (index / 2 + 1) * 1000 - 100
+        gauge.scale = 10
+        gauge.drift = 20
+        gauge.slot = 30
+        gauge.extra = meter.Extra { screen: index % 2 * fee, update: 40, other: 200, trial: index % 2 * 150 }
+        const used = gauge.total() + gauge.extra.other
+        early !gauge.ledger.charge(used) => Option.none
+        const side = index % 2
+        const tally = table.Tally { table: [18 * side, 0, 0], tested: side, kept: side, index: 51 - side, passed: side == 1 }
+        const identity: [u64; 2] = [point.data.as<u64>(), 0xfedcba9876543210]
+        const bits: u32 = 0x40000001 + index.as<u32>()
+        const loss: f32 = pick(index == grid.count - 1, 3.0, pick(point.screen, 2.25, 2.0))
+        const row = table.Row { point, meter: gauge, loss: pick(flat, loss, bits.bits<f32>()), train: 1.25, tally, identity }
+        early !row.render(&var page) => Option.none
+    }
+    Option.some(page.cursor)
+}
+
+fn inspect() -> Option<bool> {
+    let bytes = List.filled(8192, blank)
+    const size = render(&var bytes, 0, 50, false)?
+    early !check.verify(&bytes[..size])? || !check.damage(&bytes[..size]) => Option.none
+    early !check.reject(&bytes[..size], size - 1) => Option.none
+    early !check.reject(&bytes[..(size / 2)], size) => Option.none
+    early !check.reject(&bytes[..(size - 1)], size) => Option.none
+    early !check.reject(&bytes[..(size + 1)], size + 1) => Option.none
+    const swapped = render(&var bytes, 1, 50, false)?
+    early !check.reject(&bytes[..swapped], swapped) => Option.none
+    const excess = render(&var bytes, 0, 51, false)?
+    Option.some(check.reject(&bytes[..excess], excess))
+}
+
+fn result() -> Option<bool> {
+    let bytes = List.filled(8192, blank)
+    const size = render(&var bytes, 0, 50, true)?
+    let target = List.filled(16384, blank)
+    let short = budget.create(size)
+    early !refused(table.law(&bytes[..size], &var target, &var short)) => Option.none
+    let ledger = budget.create(200000000)
+    const used = table.law(&bytes[..size], &var target, &var ledger)?
+    early !check.output(&target[..used]) => Option.none
+    const left = check.value(&target[..used], "point\teml\tE\tNA\tNA\t")?
+    const right = check.value(&target[..used], "point\tdense\tE\tNA\tNA\t")?
+    const delta = check.value(&target[..used], "point\tdelta\tE\tNA\tNA\t")?
+    early left == right || delta != left - right => Option.none
+    let limit = budget.create(ledger.used - 1)
+    target[0] = blank
+    early !refused(table.law(&bytes[..size], &var target, &var limit)) => Option.none
+    Option.some(target[0] == blank)
+}
+
+pub fn laws() -> i64 {
+    early !pass(inspect()) => 213
+    early !pass(result()) => 214
+    spec.main()
 }

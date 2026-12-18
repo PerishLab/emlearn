@@ -1,0 +1,144 @@
+import curve.base
+import kernel.budget
+
+pub const capacity: usize = 128
+
+pub view Table {
+    pub rows: &[usize]
+    pub columns: &[usize]
+    pub values: &[f64]
+}
+
+pub struct Sample {
+    pub x: [f64; capacity]
+    pub z: [f64; capacity]
+    pub y: [f64; capacity]
+    pub mass: [f64; capacity]
+    pub count: usize
+    pub total: f64
+}
+
+pub struct Design {
+    pub count: usize
+    pub rows: usize
+    pub columns: usize
+    pub origin: usize
+    pub offset: usize
+    pub total: usize
+}
+
+Design : Copy {}
+
+fn ordered(values: &[usize]) -> bool {
+    for index in 0..values.len() {
+        early values[index] == 0 || values[index] > 9007199254740992 => false
+        early index != 0 && values[index] <= values[index - 1] => false
+    }
+    true
+}
+
+fn same(left: &[usize], right: &[usize]) -> bool {
+    early left.len() != right.len() => false
+    for index in 0..left.len() {
+        early left[index] != right[index] => false
+    }
+    true
+}
+
+Table : Self {
+    pub fn paired(self: &Self, right: &Self, ledger: &var budget.Budget) -> bool {
+        early !self.check(ledger) || !right.check(ledger) => false
+        early !base.charge(ledger, self.rows.len() + self.columns.len()) => false
+        same(self.rows, right.rows) && same(self.columns, right.columns)
+    }
+    pub fn changes(self: &Self, weights: &[usize]) -> bool {
+        let first = [0.0; capacity]
+        let second = [0.0; capacity]
+        let left: usize = 0
+        let right: usize = 0
+        for index in 0..weights.len() {
+            early weights[index] == 0 => continue
+            const row = index / self.columns.len()
+            const column = index % self.columns.len()
+            const value = self.values[index]
+            const wide = first[row] != 0.0 && first[row] != value
+            const deep = second[column] != 0.0 && second[column] != value
+            left = left + unit(wide)
+            right = right + unit(deep)
+            first[row] = value
+            second[column] = value
+        }
+        left != 0 && right != 0
+    }
+    pub fn check(self: &Self, ledger: &var budget.Budget) -> bool {
+        const height = self.rows.len()
+        const width = self.columns.len()
+        early height > capacity || width > capacity || width == 0 => false
+        const size = height * width
+        early size == 0 || size > capacity || size != self.values.len() => false
+        early !base.charge(ledger, height + width + size) => false
+        for index in 0..size {
+            early !base.positive(self.values[index]) => false
+        }
+        ordered(self.rows) && ordered(self.columns)
+    }
+    pub fn design(self: &Self, weights: &[usize], ledger: &var budget.Budget) -> Option<Design> {
+        early !self.check(ledger) || weights.len() != self.values.len() => Option.none
+        early !base.charge(ledger, capacity * 2 + weights.len()) => Option.none
+        let seen = [false; capacity]
+        let used = [false; capacity]
+        let plan = Design { count: 0, rows: 0, columns: 0, origin: capacity, offset: capacity, total: 0 }
+        for index in 0..weights.len() {
+            early weights[index] == 0 => continue
+            early weights[index] > capacity => Option.none
+            const row = index / self.columns.len()
+            const column = index % self.columns.len()
+            plan.count = plan.count + 1
+            plan.total = plan.total + weights[index]
+            seen[row] = true
+            used[column] = true
+        }
+        for offset in 0..capacity {
+            const index = capacity - 1 - offset
+            plan.rows = plan.rows + unit(seen[index])
+            plan.columns = plan.columns + unit(used[index])
+            plan.origin = pick(seen[index], index, plan.origin)
+            plan.offset = pick(used[index], index, plan.offset)
+        }
+        Option.some(plan)
+    }
+    pub fn prepare(self: &Self, weights: &[usize], sample: &var Sample, ledger: &var budget.Budget) -> Option<Design> {
+        const plan = self.design(weights, ledger)?
+        early !plan.ready() || !base.charge(ledger, weights.len() * 4) => Option.none
+        const left = self.rows[plan.origin].as<f64>()
+        const right = self.columns[plan.offset].as<f64>()
+        sample.total = plan.total.as<f64>()
+        sample.count = 0
+        for index in 0..weights.len() {
+            early weights[index] == 0 => continue
+            const slot = sample.count
+            sample.x[slot] = base.log(self.rows[index / self.columns.len()].as<f64>() / left)
+            sample.z[slot] = base.log(self.columns[index % self.columns.len()].as<f64>() / right)
+            sample.y[slot] = base.log(self.values[index])
+            sample.mass[slot] = weights[index].as<f64>()
+            sample.count = slot + 1
+        }
+        Option.some(plan)
+    }
+}
+
+pub fn unit(flag: bool) -> usize {
+    early flag => 1
+    0
+}
+
+fn pick(flag: bool, value: usize, prior: usize) -> usize {
+    early flag => value
+    prior
+}
+
+Design : Self {
+    pub fn ready(self: &Self) -> bool {
+        self.count >= 5 && self.rows >= 3 && self.columns >= 3
+    }
+}

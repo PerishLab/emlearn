@@ -1,0 +1,302 @@
+import curve.{base, check, data, draw, fit, hold, range}
+import kernel.{budget, scalar, tile}
+
+const rows: [usize; 6] = [256, 1024, 4096, 16384, 65536, 262144]
+const columns: [usize; 6] = [16384, 65536, 262144, 1048576, 4194304, 16777216]
+
+fn target(index: usize) -> f64 {
+    const values: [f64; 7] = [1.0, 16.0, 0.5, 8.0, 0.25, 0.3333333333333333, 0.6666666666666666]
+    values[index]
+}
+
+fn gate(ledger: &var budget.Budget) -> i64 {
+    early !base.positive(1.0) => 2
+    early 1.0e-14 < scalar.absolute(base.log(0.75) + 0.2876820724517809) => 3
+    early 1.0e-14 < scalar.absolute(base.power(0.0) - 1.0) => 4
+    const value = switch base.predict(0.0, 0.0, base.log(0.75), ledger) {
+        Option.some(number) => number
+        Option.none => 5.0
+    }
+    early value == 5.0 => 5
+    early 1.0e-14 < scalar.absolute(value - 2.75) => 6
+    let block = tile.identity(0.0)
+    block.ridge = 0.0
+    block.weights[0] = 2.0
+    block.weights[4] = 1.0
+    block.weights[5] = 2.0
+    const right: [f64; 4] = [4.0, 5.0, 3.0, 4.0]
+    let result = [0.0; 4]
+    early block.solve(&right, &var result, ledger) <= 0.0 => 7
+    for index in 0..4 {
+        early 1.0e-14 < scalar.absolute(result[index] - (index + 1).as<f64>()) => 8 + index.as<i64>()
+    }
+    0
+}
+
+fn create(values: &var [f64], kind: usize, ledger: &var budget.Budget) -> bool {
+    early !base.charge(ledger, 36) => false
+    let seed: u64 = 17
+    let left = 1.0
+    for row in 0..6 {
+        let right = 1.0 / 1.4142135623730951
+        for column in 0..6 {
+            const value = (1.0 + left) + right
+            const noise: [f64; 3] = [0.0, 0.0001 * value * (1.0 - 2.0 * ((row + column) % 2).as<f64>()), 1.0e-6 * scalar.centered(&var seed)]
+            values[row * 6 + column] = value * base.power(noise[kind])
+            right = right / 1.4142135623730951
+        }
+        left = left / 2.0
+    }
+    true
+}
+
+fn trial(kind: usize, ledger: &var budget.Budget) -> Option<i64> {
+    let values = [0.0; 36]
+    early !create(&var values, kind, ledger) => Option.none
+    const weights: [usize; 36] = [1; 36]
+    const table = data.Table { rows: &rows, columns: &columns, values: &values }
+    const result = fit.solve(&table, &weights, ledger)?
+    early !result.done => Option.some(31)
+    early !result.rank => Option.some(32)
+    const trace = result.trace
+    early result.edge => Option.some(33)
+    early trace.next < trace.loss => Option.some(34)
+    for index in 0..7 {
+        early 0.05 < scalar.absolute(result.values[index] / target(index) - 1.0) => Option.some(40 + index.as<i64>())
+    }
+    Option.some(0)
+}
+
+fn bounds(series: &var draw.Series, count: usize, ledger: &var budget.Budget) -> Option<i64> {
+    early !base.charge(ledger, 400) => Option.none
+    let pool = &var series.records
+    let items = &var pool[pool.all()]
+    for index in 0..400 {
+        let entry = items[index]
+        const done = count <= index
+        let left = entry.left
+        left.values[0] = (400 - index).as<f64>()
+        left.done = done
+        left.rank = true
+        let right = entry.right
+        right.done = true
+        right.rank = true
+        items[index] = draw.Match { left, right }
+    }
+    series.audit.misses = count
+    const result = range.report(series, ledger)?
+    early result.left.main.low[0] != 10.0 || result.left.main.high[0] != 390.0 => Option.some(101)
+    const low = result.left.outer.low[0]
+    early count == 9 && (!result.left.known || low != 1.0) => Option.some(103)
+    early count <= 10 && result.left.outer.high[0] != 390.0 => Option.some(104)
+    early count <= 390 && result.left.inner.low[0] != 10.0 => Option.some(105)
+    early count <= 389 && result.left.inner.high[0] != (390 - count).as<f64>() => Option.some(106)
+    early count >= 10 && (result.stable || result.left.known) => Option.some(107)
+    Option.some(0)
+}
+
+fn repeat(ledger: &var budget.Budget) -> Option<i64> {
+    let values = [0.0; 36]
+    early !create(&var values, 1, ledger) => Option.none
+    const table = data.Table { rows: &rows, columns: &columns, values: &values }
+    let series = draw.run(&table, &table, ledger)?
+    const pool = &series.records
+    const pairs = &pool[pool.all()]
+    early pairs.len() != 400 || !base.charge(ledger, 2800) => Option.none
+    for round in 0..400 {
+        for index in 0..7 {
+            early pairs[round].value(2, index).bits<u64>() != 0 => Option.some(69)
+        }
+    }
+    const report = range.report(&series, ledger)?
+    early report.kind != 0 || !report.stable => Option.some(71)
+    for index in 0..7 {
+        const low = report.left.main.low[index]
+        const high = report.left.main.high[index]
+        early target(index) < low || high < target(index) => Option.some(72 + index.as<i64>())
+        early high <= low => Option.some(80 + index.as<i64>())
+        const zero = report.delta.main.low[index] == 0.0 && report.delta.main.high[index] == 0.0
+        early !zero => Option.some(90 + index.as<i64>())
+    }
+    early report.audit.total != 400 => Option.some(97)
+    early !check.flip(&var series, ledger)? => Option.some(98)
+    const counts: [usize; 5] = [9, 10, 11, 389, 390]
+    for index in 0..5 {
+        const exact = bounds(&var series, counts[index], ledger)?
+        early exact != 0 => Option.some(exact)
+    }
+    Option.some(0)
+}
+
+fn test(index: usize, ledger: &var budget.Budget) -> Option<i64> {
+    let values = [0.0; 36]
+    early !create(&var values, 0, ledger) => Option.none
+    let changed = values
+    let costs: [u64; 36] = [1; 36]
+    let other: [u64; 36] = [1; 36]
+    for slot in 0..36 {
+        const value = rows[slot / 6] * columns[slot % 6]
+        costs[slot] = value.as<u64>()
+        other[slot] = value.as<u64>()
+    }
+    costs[34] = costs[35]
+    other[index] = costs[35] + 1
+    const cost = hold.Cost { left: &costs, right: &other }
+    changed[index] = changed[index] * 2.0
+    const clean = data.Table { rows: &rows, columns: &columns, values: &values }
+    const input = data.Table { rows: &rows, columns: &columns, values: &changed }
+    const test = cost.test(&clean, &input, ledger)?
+    early test.left.count != 3 || test.right.count != 3 => Option.some(151)
+    early !hold.valid(test.left.peak) || hold.valid(test.right.peak) => Option.some(152)
+    const a = test.left.result.predict(rows[index / 6], columns[index % 6], ledger)?
+    const b = test.right.result.predict(rows[index / 6], columns[index % 6], ledger)?
+    early a.bits<u64>() != b.bits<u64>() || 1.0e-6 < scalar.absolute(a - values[index]) => Option.some(153)
+    early !hold.valid(0.10) || hold.valid(0.10000001) => Option.some(154)
+    Option.some(0)
+}
+
+fn swap() -> Option<i64> {
+    let ledger = budget.create(1000000000000)
+    let a = [0.0; 36]
+    let b = [0.0; 36]
+    early !create(&var a, 1, &var ledger) || !create(&var b, 0, &var ledger) => Option.none
+    let scale = 1.0
+    for row in 0..6 {
+        for column in 0..6 {
+            const index = row * 6 + column
+            b[index] = (b[index] - scale) + scale * scale
+        }
+        scale = scale * 0.5
+    }
+    const left = data.Table { rows: &rows, columns: &columns, values: &a }
+    const right = data.Table { rows: &rows, columns: &columns, values: &b }
+    const direct = draw.run(&left, &right, &var ledger)?
+    const reverse = draw.run(&right, &left, &var ledger)?
+    const pool = &direct.records
+    const other = &reverse.records
+    const first = &pool[pool.all()]
+    const second = &other[other.all()]
+    early first.len() != 400 || second.len() != 400 || !base.charge(&var ledger, 2800) => Option.none
+    for step in 0..400 {
+        for index in 0..7 {
+            const value = first[step].value(2, index)
+            const mirror = second[step].value(2, index)
+            early value != 0.0 - mirror => Option.some(161)
+            early value != first[step].left.values[index] - first[step].right.values[index] => Option.some(162)
+        }
+    }
+    const report = range.report(&direct, &var ledger)?
+    early report.kind != 2 || !report.stable => Option.some(163)
+    early 0.0 <= report.delta.main.high[2] => Option.some(164)
+    Option.some(0)
+}
+
+fn rules() -> bool {
+    let band = range.Band { low: [0.0; 7], high: [0.0; 7] }
+    band.high[0] = 1.0
+    band.low[2] = -1.0
+    early band.judge() != 0 => false
+    band.low[0] = 0.5
+    early band.judge() != 1 => false
+    band.high[2] = -0.5
+    band.judge() == 2
+}
+
+fn refused(value: Option<fit.Result>) -> bool {
+    switch value {
+        Option.some(result) => false
+        Option.none => true
+    }
+}
+
+fn invalid(values: &[f64], ledger: &var budget.Budget) -> bool {
+    const table = data.Table { rows: &rows, columns: &columns, values }
+    const valid = table.check(ledger)
+    !valid
+}
+
+fn reject() -> Option<i64> {
+    let audit = budget.create(100000000)
+    let ledger = &var audit
+    let values = [1.0; 36]
+    const weights: [usize; 36] = [1; 36]
+    values[0] = scalar.infinity()
+    early !invalid(&values, ledger) => Option.some(171)
+    values[0] = scalar.broken()
+    early !invalid(&values, ledger) => Option.some(172)
+    values[0] = 0.0
+    early !invalid(&values, ledger) => Option.some(173)
+    values[0] = -1.0
+    early !invalid(&values, ledger) => Option.some(174)
+    values[0] = 1.0
+    const table = data.Table { rows: &rows, columns: &columns, values: &values }
+    const flat = fit.solve(&table, &weights, ledger)?
+    early flat.rank => Option.some(175)
+    let zero = budget.create(0)
+    let short = budget.create(1000)
+    early !refused(fit.solve(&table, &weights, &var zero)) => Option.some(176)
+    early !refused(fit.solve(&table, &weights, &var short)) || short.used == 0 => Option.some(177)
+    const repeat: [usize; 6] = [1, 2, 2, 4, 5, 6]
+    const wrong: [usize; 6] = [1, 3, 2, 4, 5, 6]
+    const duplicate = data.Table { rows: &repeat, columns: &columns, values: &values }
+    const mixed = data.Table { rows: &rows, columns: &wrong, values: &values }
+    early duplicate.check(ledger) || mixed.check(ledger) => Option.some(178)
+    early !invalid(&values[..35], ledger) => Option.some(179)
+    const missing = data.Table { rows: &rows, columns: &columns, values: &values[..35] }
+    early table.paired(&missing, ledger) => Option.some(180)
+    Option.some(0)
+}
+
+fn sparse(values: &[f64], ledger: &var budget.Budget) -> Option<i64> {
+    let weights: [usize; 36] = [0; 36]
+    for index in 0..36 {
+        weights[index] = 6 * data.unit(index % 7 == 0)
+    }
+    const table = data.Table { rows: &rows, columns: &columns, values }
+    const line = fit.solve(&table, &weights, ledger)?
+    early line.rank => Option.some(181)
+    for index in 0..36 {
+        weights[index] = 3 * data.unit(index < 12)
+    }
+    early !refused(fit.solve(&table, &weights, ledger)) => Option.some(182)
+    const plan = table.design(&weights, ledger)?
+    early plan.ready() || plan.rows != 2 => Option.some(183)
+    Option.some(0)
+}
+
+fn status(result: Option<i64>) -> i64 {
+    switch result {
+        Option.some(value) => value
+        Option.none => 200
+    }
+}
+
+pub fn main() -> i64 {
+    let ledger = budget.create(1000000000000)
+    const code = gate(&var ledger)
+    early code != 0 => code
+    for kind in 0..3 {
+        const error = switch trial(kind, &var ledger) {
+            Option.some(value) => value
+            Option.none => 29
+        }
+        early error != 0 => error + kind.as<i64>() * 50
+    }
+    const held = status(test(29, &var ledger))
+    early held != 0 => held
+    early !rules() => 155
+    const invalid = status(reject())
+    early invalid != 0 => invalid
+    let samples = [1.0; 36]
+    let value = 2.0
+    for index in 0..36 {
+        early index % 7 != 0 => continue
+        samples[index] = 1.0 + value
+        value = value / 2.0
+    }
+    const line = status(sparse(&samples, &var ledger))
+    early line != 0 => line
+    const same = status(repeat(&var ledger))
+    early same != 0 => same
+    status(swap())
+}

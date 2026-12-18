@@ -2,6 +2,7 @@ import archive.report
 import circuit.{duel, hop, logic, revise, wide}
 import fs
 import kernel.{budget, scalar}
+import scale.table
 import stream.prose
 
 pub fn argument(index: i64, target: &var [u8]) -> Option<usize> {
@@ -299,4 +300,17 @@ Revision : Self {
         early check.bits<u32>() != after.bits<u32>() => Option.none
         Option.some(saved)
     }
+}
+
+pub fn law(path: &[u8]) -> Option<bool> {
+    let name = List.filled(4096, blank)
+    const width = argument(3, &var name)?
+    const target = &name[..width]
+    early path == target => Option.none
+    let bytes = List.filled(32768, blank)
+    const size = load(path, &var bytes)?
+    let output = List.filled(table.capacity, blank)
+    let ledger = budget.create(1000000000000)
+    const used = table.law(&bytes[..size], &var output, &var ledger)?
+    Option.some(save(target, &output[..used]))
 }

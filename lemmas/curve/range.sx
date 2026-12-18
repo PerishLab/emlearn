@@ -1,0 +1,96 @@
+import curve.{base, draw}
+import kernel.{budget, scalar}
+
+pub struct Band {
+    pub low: [f64; 7]
+    pub high: [f64; 7]
+}
+
+Band : Copy {}
+
+pub struct Bounds {
+    pub main: Band
+    pub outer: Band
+    pub inner: Band
+    pub known: bool
+}
+
+Bounds : Copy {}
+
+pub struct Report {
+    pub left: Bounds
+    pub right: Bounds
+    pub delta: Bounds
+    pub audit: draw.Audit
+    pub stable: bool
+    pub kind: usize
+}
+
+Report : Copy {}
+
+fn insert(values: &var [f64], value: f64, ledger: &var budget.Budget) -> bool {
+    early !scalar.bounded(value) || !base.charge(ledger, 1) => false
+    let slot = values.len() - 1
+    for offset in 1..values.len() {
+        early !base.charge(ledger, 1) => false
+        early values[slot - 1] <= value => break
+        values[slot] = values[slot - 1]
+        slot = slot - 1
+    }
+    values[slot] = value
+    true
+}
+
+fn measure(pairs: &[draw.Match], side: usize, misses: usize, ledger: &var budget.Budget) -> Option<Bounds> {
+    early misses > draw.rounds => Option.none
+    const empty = Band { low: [0.0; 7], high: [0.0; 7] }
+    let result = Bounds { main: empty, outer: empty, inner: empty, known: misses < 10 }
+    let all = [0.0; draw.rounds]
+    let known = [0.0; draw.rounds]
+    for index in 0..7 {
+        let count: usize = 0
+        for round in 0..draw.rounds {
+            const value = pairs[round].value(side, index)
+            early !insert(&var all[..(round + 1)], value, ledger) => Option.none
+            early !pairs[round].valid() => continue
+            count = count + 1
+            early !insert(&var known[..count], value, ledger) => Option.none
+        }
+        early count != draw.rounds - misses || !base.charge(ledger, 6) => Option.none
+        result.main.low[index] = all[9]
+        result.main.high[index] = all[389]
+        early misses > 390 => continue
+        result.inner.low[index] = known[9]
+        early misses == 390 => continue
+        result.inner.high[index] = known[389 - misses]
+        early misses > 10 => continue
+        result.outer.high[index] = known[389]
+        early misses == 10 => continue
+        result.outer.low[index] = known[9 - misses]
+    }
+    Option.some(result)
+}
+
+Band : Self {
+    fn clear(self: &Self, index: usize) -> bool {
+        0.0 < self.low[index] || self.high[index] < 0.0
+    }
+    pub fn judge(self: &Self) -> usize {
+        early self.clear(2) || self.clear(4) => 2
+        early self.clear(0) || self.clear(1) || self.clear(3) => 1
+        0
+    }
+}
+
+pub fn report(series: &draw.Series, ledger: &var budget.Budget) -> Option<Report> {
+    const audit = series.audit
+    const pool = &series.records
+    const pairs = &pool[pool.all()]
+    early pairs.len() != draw.rounds => Option.none
+    const a = measure(pairs, 0, audit.misses, ledger)?
+    const b = measure(pairs, 1, audit.misses, ledger)?
+    const delta = measure(pairs, 2, audit.misses, ledger)?
+    const kind = delta.main.judge()
+    const stable = delta.known && kind == delta.outer.judge() && kind == delta.inner.judge()
+    Option.some(Report { left: a, right: b, delta, audit, stable, kind })
+}

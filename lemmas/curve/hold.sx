@@ -1,0 +1,77 @@
+import curve.{base, data, fit}
+import kernel.{budget, scalar}
+
+pub view Cost {
+    pub left: &[u64]
+    pub right: &[u64]
+}
+
+pub struct Test {
+    pub result: fit.Result
+    pub mean: f64
+    pub peak: f64
+    pub count: usize
+}
+
+Test : Copy {}
+
+pub struct Report {
+    pub left: Test
+    pub right: Test
+}
+
+Report : Copy {}
+
+fn maximum(cost: &[u64]) -> Option<u64> {
+    let peak: u64 = 0
+    for index in 0..cost.len() {
+        early cost[index] == 0 => Option.none
+        early cost[index] <= peak => continue
+        peak = cost[index]
+    }
+    Option.some(peak)
+}
+
+fn evaluate(weights: &[usize], table: &data.Table, ledger: &var budget.Budget) -> Option<Test> {
+    const result = fit.solve(table, weights, ledger)?
+    early !base.charge(ledger, weights.len()) => Option.none
+    let total = 0.0
+    let peak = 0.0
+    let count: usize = 0
+    for index in 0..weights.len() {
+        early weights[index] != 0 => continue
+        const row = table.rows[index / table.columns.len()]
+        const column = table.columns[index % table.columns.len()]
+        const value = result.predict(row, column, ledger)?
+        const error = scalar.absolute(value - table.values[index]) / table.values[index]
+        total = total + error
+        count = count + 1
+        early !scalar.bounded(total) => Option.none
+        early error <= peak => continue
+        peak = error
+    }
+    early count == 0 => Option.none
+    Option.some(Test { result, mean: total / count.as<f64>(), peak, count })
+}
+
+Cost : Self {
+    pub fn test(self: &Self, left: &data.Table, right: &data.Table, ledger: &var budget.Budget) -> Option<Report> {
+        early !left.paired(right, ledger) => Option.none
+        const size = left.values.len()
+        early self.left.len() != size || self.right.len() != size => Option.none
+        early !base.charge(ledger, size * 3) => Option.none
+        const top = maximum(self.left)?
+        const high = maximum(self.right)?
+        let weights: [usize; data.capacity] = [0; data.capacity]
+        for index in 0..size {
+            weights[index] = data.unit(self.left[index] != top && self.right[index] != high)
+        }
+        const a = evaluate(&weights[..size], left, ledger)?
+        const b = evaluate(&weights[..size], right, ledger)?
+        Option.some(Report { left: a, right: b })
+    }
+}
+
+pub fn valid(peak: f64) -> bool {
+    scalar.bounded(peak) && 0.0 <= peak && peak <= 0.10
+}

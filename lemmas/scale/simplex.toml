@@ -12,3 +12,4 @@ tensor = { workspace = true }
 stack = { workspace = true }
 archive = { workspace = true }
 circuit = { workspace = true }
+curve = { workspace = true }
