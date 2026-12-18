@@ -3,6 +3,7 @@ import bench.{arena, cache, recall}
 import corpus
 import device.{digest, engine}
 import digest.{model, train}
+import exam.trial
 import file
 import kernel.budget
 import mode
@@ -262,4 +263,52 @@ fn execute(files: Files) -> Option<bool> {
 
 pub fn run(files: Files) -> i64 {
     mode.ready(execute(files))
+}
+
+fn publish(corpus: &[u8], state: &[u8], name: &[u8], book: &var [u8]) -> Option<bool> {
+    early name != "build" => Option.none
+    let ledger = budget.create(trial.limit)
+    const length = trial.build(corpus, book, &var ledger)?
+    Option.some(file.save(state, &book[..length]))
+}
+
+pub fn exam(path: &[u8], build: bool) -> Option<bool> {
+    const limit: usize = 4096
+    let first = List.filled(limit, blank)
+    let second = List.filled(limit, blank)
+    const left = file.argument(3, &var first)?
+    const right = file.argument(4, &var second)?
+    const state = &first[..left]
+    const name = &second[..right]
+    early path == state || state == name => Option.none
+    let ledger = budget.create(trial.limit)
+    let corpus = List.filled(16777216, blank)
+    const size = file.text(2, &var corpus, &var ledger)?
+    let book = List.filled(trial.size, blank)
+    early build => publish(&corpus[..size], state, name, &var book)
+    let third = List.filled(limit, blank)
+    let fourth = List.filled(limit, blank)
+    let last = List.filled(limit, blank)
+    const a = file.argument(5, &var third)?
+    const b = file.argument(6, &var fourth)?
+    const choice = file.argument(7, &var last)?
+    const scores = &third[..a]
+    const details = &fourth[..b]
+    const full = &last[..choice] == "full"
+    early !full && &last[..choice] != "small" => Option.none
+    early scores == details || path == scores || path == details => Option.none
+    early state == scores || state == details || name == scores => Option.none
+    early name == details || file.load(name, &var book)? != trial.size => Option.none
+    let bytes = List.filled(33554432, blank)
+    const used = file.load(state, &var bytes)?
+    let rows = List.filled(65536, blank)
+    let items = List.filled(2097152, blank)
+    let table = report.Page { data: &var rows, cursor: 0, failed: false }
+    let evidence = report.Page { data: &var items, cursor: 0, failed: false }
+    const input = trial.Input { corpus: &corpus[..size], states: &bytes[..used], book: &book, full }
+    const output = trial.Output { scores: &var table, details: &var evidence }
+    early !trial.assess(input, output, &var ledger)? => Option.none
+    const length = evidence.cursor
+    const count = table.cursor
+    Option.some(file.save(details, &items[..length]) && file.save(scores, &rows[..count]))
 }

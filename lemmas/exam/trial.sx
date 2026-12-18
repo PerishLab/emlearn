@@ -1,0 +1,210 @@
+import archive.report
+import circuit.screen
+import exam.{audit, batch, paper, score, seal}
+import kernel.{budget, scalar}
+import knee.{curve, page}
+import scale.{fit, grid, state, table}
+
+pub const size: usize = seal.size
+pub const limit: usize = fit.limit
+const cells: usize = grid.count / 2
+const places: u64 = 1000000
+
+pub view Input {
+    pub corpus: &[u8]
+    pub states: &[u8]
+    pub book: &[u8]
+    pub full: bool
+}
+
+pub view Output {
+    pub scores: &var report.Page
+    pub details: &var report.Page
+}
+
+struct Study {
+    data: List<f64>
+    census: List<f64>
+}
+
+pub fn build(corpus: &[u8], target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+    const length = seal.write(target, ledger)?
+    const check = audit.inspect(target, corpus, ledger)?
+    early check.questions != paper.count => Option.none
+    Option.some(length)
+}
+
+fn average(total: f64, count: usize) -> Option<f64> {
+    early count == 0 || !scalar.bounded(total) || total < 0.0 => Option.none
+    Option.some(total / count.as<f64>())
+}
+
+fn decimal(value: f64, sheet: &var report.Page) -> bool {
+    const scaled = value * places.as<f64>() + 0.5
+    early !scalar.bounded(scaled) || 1.0e18 < scaled => false
+    const fixed = scaled.as<u64>()
+    sheet.put("\t")
+    sheet.number(fixed / places)
+    sheet.put(".")
+    let position: u64 = places
+    for index in 0..6 {
+        position = position / 10
+        sheet.number(fixed / position % 10)
+    }
+    !sheet.failed
+}
+
+fn span(group: usize) -> usize {
+    pick(group + 1 == score.groups, paper.base, paper.span)
+}
+
+fn unique(row: &table.Row) -> usize {
+    pick(row.point.screen, screen.count - row.tally.table[0], 0)
+}
+
+Study : Self {
+    fn write(self: &Self, target: &var report.Page, ledger: &var budget.Budget) -> Option<bool> {
+        page.write(target, &self.data, &self.census, ledger)
+    }
+    fn collect(self: &var Self, point: usize, row: &table.Row, result: &score.Report) -> Option<bool> {
+        early point >= grid.count => Option.none
+        for group in 0..score.groups {
+            const width = span(group)
+            early page.width(group) != width => Option.none
+            for block in 0..paper.blocks {
+                const slot = group * paper.blocks + block
+                const start = (point * score.groups * paper.blocks + slot) * curve.scores
+                early result.blocks.hits[slot] > width => Option.none
+                self.data[start] = result.blocks.hits[slot].as<f64>()
+                self.data[start + 1] = 0.0 - average(result.blocks.bits[slot], width)?
+            }
+        }
+        early !row.point.screen => Option.some(true)
+        const index = point / 2
+        self.census[index] = row.tally.kept.as<f64>()
+        self.census[index + cells] = unique(row).as<f64>()
+        self.census[index + cells * 2] = row.tally.table[1].as<f64>()
+        Option.some(true)
+    }
+}
+
+fn valid(sheet: &report.Page) -> bool {
+    !sheet.failed
+}
+
+Output : Self {
+    fn finish(self: &var Self, study: &Study, ledger: &var budget.Budget) -> Option<bool> {
+        study.write(self.details, ledger)
+    }
+    fn header(self: &var Self, check: &audit.Report) -> bool {
+        self.scores.put("point\tarm\twidth\tdepth\tn\td\tc\tgroup\tcount\thits\taccuracy\tbpb")
+        self.scores.put("\taccuracy_bits\tbpb_bits\ttested\tkept\tdistinct\tduplicates")
+        self.scores.put("\tcollisions\tbypassed\tgraph\n")
+        self.details.put("audit\tdocuments\tprefixes\tquestions\tintegers\tmaximum\tcorpus_id\n")
+        self.details.label("book\t", check.documents)
+        self.details.label("\t", check.prefixes)
+        self.details.label("\t", check.questions)
+        self.details.label("\t", check.integers)
+        self.details.label("\t", check.maximum)
+        self.details.put("\t")
+        self.details.number(check.identity)
+        self.details.put("\npoint\tquestion\tprediction\tcorrect\tnll_bits\n")
+        valid(self.scores) && valid(self.details)
+    }
+    fn totals(self: &var Self, index: usize, row: &table.Row, totals: &score.Totals) -> Option<bool> {
+        const point = row.point
+        const tally = row.tally
+        const gauge = &row.meter
+        for group in 0..score.groups {
+            const count = paper.blocks * span(group)
+            const rate = average(totals.hits[group].as<f64>(), count)?
+            const loss = average(totals.bits[group], count)?
+            self.scores.number(index.as<u64>())
+            self.scores.put(pick(point.screen, "\teml", "\tdense"))
+            self.scores.label("\t", point.tier.width)
+            self.scores.label("\t", point.tier.depth)
+            self.scores.label("\t", point.tier.weights())
+            self.scores.label("\t", point.data)
+            self.scores.label("\t", gauge.total())
+            self.scores.label("\t", group)
+            self.scores.label("\t", count)
+            self.scores.label("\t", totals.hits[group])
+            early !decimal(rate, self.scores) || !decimal(loss, self.scores) => Option.none
+            page.hex(rate, self.scores)
+            page.hex(loss, self.scores)
+            self.scores.label("\t", tally.tested)
+            self.scores.label("\t", tally.kept)
+            self.scores.label("\t", unique(row))
+            self.scores.label("\t", tally.table[0])
+            self.scores.label("\t", tally.table[1])
+            self.scores.label("\t", tally.table[2])
+            self.scores.label("\t", tally.index)
+            self.scores.put("\n")
+        }
+        Option.some(valid(self.scores))
+    }
+    fn record(self: &var Self, index: usize, result: &score.Report) -> bool {
+        for item in 0..paper.count {
+            self.details.number(index.as<u64>())
+            self.details.label("\t", item)
+            self.details.label("\t", result.bytes[item].as<usize>())
+            self.details.label("\t", result.correct[item].as<usize>())
+            page.hex(result.loss[item].bits<f64>(), self.details)
+            self.details.put("\n")
+            early !valid(self.details) => false
+        }
+        true
+    }
+}
+
+view Run {
+    source: Input
+    output: &var Output
+    study: &var Study
+    ledger: &var budget.Budget
+    cursor: usize
+}
+
+Run : Self {
+    fn read(self: &var Self, index: usize) -> Option<fit.Outcome> {
+        const start = self.cursor
+        const length = state.span(&self.source.states[start..])?
+        early !self.ledger.charge(length) => Option.none
+        self.cursor = start + length
+        batch.read(self.source.corpus, &self.source.states[start..(start + length)], index, self.source.full)
+    }
+    fn score(self: &var Self, index: usize, outcome: &fit.Outcome) -> Option<bool> {
+        early !self.ledger.charge(paper.count + score.groups * (paper.blocks + 1)) => Option.none
+        const point = pick(self.source.full, index, index / 4 * grid.slices * 2 + index % 4)
+        const book = seal.Book { data: self.source.book }
+        const result = score.run(book, &outcome.net, self.ledger)?
+        early !self.study.collect(point, &outcome.row, &result)? => Option.none
+        early !self.output.totals(point, &outcome.row, &result.groups)? => Option.none
+        Option.some(self.output.record(point, &result))
+    }
+    fn run(self: &var Self) -> Option<bool> {
+        const count = pick(self.source.full, grid.count, grid.quarter)
+        for index in 0..(count / 2) {
+            const left = self.read(index * 2)?
+            const right = self.read(index * 2 + 1)?
+            early !batch.paired(&left, &right) => Option.none
+            early !self.score(index * 2, &left)? => Option.none
+            early !self.score(index * 2 + 1, &right)? => Option.none
+        }
+        early self.cursor != self.source.states.len() => Option.none
+        early !self.source.full => Option.some(true)
+        self.output.finish(self.study, self.ledger)
+    }
+}
+
+pub fn assess(input: Input, output: Output, ledger: &var budget.Budget) -> Option<bool> {
+    const check = audit.inspect(input.book, input.corpus, ledger)?
+    early !ledger.charge(curve.size + 3 * cells) => Option.none
+    const zero: f64 = 0.0
+    let study = Study { data: List.filled(curve.size, zero), census: List.filled(3 * cells, zero) }
+    let writer = output
+    early !writer.header(&check) => Option.none
+    let source = input
+    let run = Run { source, output: &var writer, study: &var study, ledger, cursor: 0 }
+    run.run()
+}

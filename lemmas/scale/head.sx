@@ -217,7 +217,7 @@ fn entropy(scores: &var [f32], labels: &[u8], rows: usize) -> Option<f64> {
     Option.some(sum)
 }
 
-fn predict(scores: &var [f32], outputs: &[f32], mass: &[f32], gauge: &var meter.Meter) -> bool {
+pub fn predict(scores: &var [f32], outputs: &[f32], mass: &[f32], gauge: &var meter.Meter) -> bool {
     const classes = grid.classes
     const width = mass.len() / classes - 1
     const rows = scores.len() / classes

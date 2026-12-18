@@ -1,0 +1,11 @@
+pub const blocks: usize = 64
+pub const span: usize = 4
+pub const base: usize = 7
+pub const chains: usize = blocks * span * 3
+pub const count: usize = chains + blocks * base
+pub const width: usize = 50
+
+pub fn length(index: usize) -> usize {
+    const digits: usize = 21
+    pick(index < chains, width, digits + 7)
+}

@@ -1,0 +1,130 @@
+import archive.report
+import kernel.{budget, scalar}
+import knee.{curve, rank, sample}
+
+pub const capacity: usize = 32768
+const levels: usize = 4
+const points: usize = levels * levels
+const measures: usize = 3
+const blank: u8 = 0
+
+pub fn hex(value: f64, page: &var report.Page) {
+    const symbols: [Text; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    const bits = value.bits<u64>()
+    page.put("\t")
+    for index in 0..16 {
+        const digit = (bits >> ((15 - index) * 4).as<u64>()) & 15
+        page.put(symbols[digit.as<usize>()])
+    }
+}
+
+fn emit(value: Option<f64>, scale: f64, page: &var report.Page) {
+    switch value {
+        Option.none => page.put("\tNA")
+        Option.some(number) => hex(number / scale, page)
+    }
+}
+
+fn flag(value: bool, page: &var report.Page) {
+    page.put(pick(value, "\t1", "\t0"))
+}
+
+fn limit(active: usize, value: f64) -> Option<f64> {
+    early active == 0 => Option.none
+    Option.some(value)
+}
+
+fn header(page: &var report.Page) {
+    page.put("\nline\tarm\tgroup\taxis\tfixed\tsingle\tjoint\tstrict\trobust")
+    page.put("\thits01\thits12\thits23\thitsLiteral\thitsStrict")
+    page.put("\thitsRatio\thitsRobust\thitsMid\thitsPP\thitsPN\thitsNP\thitsNN")
+    page.put("\tgain01\tgain12\tgain23\tgainLiteral\tgainStrict")
+    page.put("\tgainRatio\tgainRobust\tgainMid\tgainPP\tgainPN\tgainNP\tgainNN\n")
+}
+
+pub fn width(group: usize) -> usize {
+    pick(group + 1 == curve.groups, 7, 4)
+}
+
+fn render(row: sample.Row, scale: f64, page: &var report.Page) {
+    for edge in 0..(levels - 1) {
+        hex(row.change.gains[edge] / scale, page)
+    }
+    flag(row.change.literal, page)
+    flag(row.change.strict, page)
+    flag(row.change.ratio, page)
+    flag(row.robust, page)
+    for part in 0..sample.tests {
+        emit(row.parts[part].bound(), scale, page)
+    }
+}
+
+fn position(line: usize, page: &var report.Page) {
+    page.label("\t", line / curve.slices % curve.groups)
+    page.put(pick(line % curve.slices < levels, "\ttier", "\tdata"))
+}
+
+fn lines(page: &var report.Page, family: &sample.Report) -> Option<bool> {
+    page.put("family\trounds\ttests\tactive\tlimit\n")
+    page.label("knee\t", sample.rounds)
+    page.label("\t", curve.count * curve.scores * sample.tests)
+    page.label("\t", family.active)
+    emit(limit(family.active, family.limit), 1.0, page)
+    header(page)
+    for line in 0..curve.count {
+        const pair = family.pair(line)?
+        page.number(line.as<u64>())
+        page.put(pick(line < curve.count / 2, "\tdense", "\teml"))
+        position(line, page)
+        page.label("\t", line % levels)
+        flag(pair.single(), page)
+        flag(pair.joint(), page)
+        flag(pair.strict(), page)
+        flag(pair.robust(), page)
+        render(pair.hits, width(line / curve.slices % curve.groups).as<f64>(), page)
+        render(pair.gain, 1.0, page)
+        page.put("\n")
+        early page.failed => Option.none
+    }
+    Option.some(true)
+}
+
+fn links(census: &[f64], family: &sample.Report, page: &var report.Page, ledger: &var budget.Budget) -> Option<bool> {
+    const names: [Text; 3] = ["accepted", "distinct", "collisions"]
+    page.put("rank\tgroup\taxis\thits\tgain\n")
+    for measure in 0..measures {
+        const start = measure * points
+        const values = &census[start..(start + points)]
+        for index in 0..(curve.groups * curve.slices / levels) {
+            const line = curve.count / 2 + index * levels
+            const link = rank.relate(values, family, line, ledger)?
+            page.put(names[measure])
+            position(line, page)
+            emit(link.hits, 1.0, page)
+            emit(link.gain, 1.0, page)
+            page.put("\n")
+            early page.failed => Option.none
+        }
+    }
+    Option.some(true)
+}
+
+pub fn write(page: &var report.Page, data: &[f64], census: &[f64], ledger: &var budget.Budget) -> Option<bool> {
+    early page.failed || page.cursor > page.data.len() => Option.none
+    early census.len() != measures * points || !ledger.charge(census.len()) => Option.none
+    for index in 0..census.len() {
+        const value = census[index]
+        early !scalar.bounded(value) || value < 0.0 || scalar.floor(value) != value => Option.none
+    }
+    const family = sample.assess(data, ledger)?
+    early !ledger.charge(capacity) => Option.none
+    let bytes = List.filled(capacity, blank)
+    let sheet = report.Page { data: &var bytes, cursor: 0, failed: false }
+    early !lines(&var sheet, &family)? || !links(census, &family, &var sheet, ledger)? => Option.none
+    page.failed = sheet.cursor > page.data.len() - page.cursor
+    early page.failed => Option.none
+    const end = page.cursor + sheet.cursor
+    page.data[page.cursor..end].copy(&sheet.data[..sheet.cursor])
+    page.cursor = end
+    Option.some(true)
+}

@@ -1,0 +1,170 @@
+import exam.{paper, seal}
+import kernel.budget
+import scale.{fit, grid}
+
+const digits: usize = 20
+const entries: usize = paper.count * 2
+
+pub struct Report {
+    pub documents: usize
+    pub prefixes: usize
+    pub questions: usize
+    pub integers: usize
+    pub maximum: usize
+    pub identity: u64
+}
+
+struct Index {
+    heads: List<usize>
+    links: List<usize>
+    keys: List<u64>
+}
+
+Index : Self {
+    fn insert(self: &var Self, slot: usize, key: u64) {
+        const bin = key.as<usize>() % entries
+        self.keys[slot] = key
+        self.links[slot] = self.heads[bin]
+        self.heads[bin] = slot
+    }
+}
+
+view Filter {
+    data: &[u8]
+    table: &Index
+}
+
+Filter : Self {
+    fn clear(self: &Self, text: &[u8], whole: bool, ledger: &var budget.Budget) -> bool {
+        early !ledger.charge(text.len() + 1) => false
+        const book = seal.Book { data: self.data }
+        const key = grid.hash(text)
+        const table = self.table
+        let slot = table.heads[key.as<usize>() % entries]
+        loop {
+            early slot == entries => break
+            early !ledger.charge(1) => false
+            const current = slot
+            slot = table.links[slot]
+            early table.keys[current] != key => continue
+            early whole => false
+            early current >= paper.count => continue
+            early !ledger.charge(text.len()) || seal.same(text, book.prompt(current)) => false
+        }
+        true
+    }
+    fn scan(self: &Self, text: &[u8], report: &var Report, ledger: &var budget.Budget) -> bool {
+        early !self.clear(text, true, ledger) || !ledger.charge(text.len()) => false
+        const book = seal.Book { data: self.data }
+        const chain = book.prompt(0)
+        const sum = book.prompt(paper.chains)
+        let run: usize = 0
+        let active = false
+        for at in 0..text.len() {
+            const byte = text[at]
+            const digit = byte >= 48 && byte <= 57
+            report.integers += pick(digit && !active, 1, 0)
+            active = digit
+            run = pick(digit, run + pick(run > 0 || byte != 48, 1, 0), 0)
+            early run > digits => false
+            const width = pick(digit && run == 0, 1, run)
+            report.maximum = pick(width > report.maximum, width, report.maximum)
+            early digit => continue
+            early byte != chain[0] && byte != sum[0] => continue
+            const size = pick(byte == chain[0], chain.len(), sum.len())
+            early size > text.len() - at => continue
+            const row = &text[at..(at + size)]
+            early row[size - 1] != chain[chain.len() - 1] => continue
+            early !self.clear(row, false, ledger) => false
+        }
+        true
+    }
+}
+
+fn index(book: &seal.Book, ledger: &var budget.Budget) -> Option<Index> {
+    early !ledger.charge(entries * 3 + paper.count * (paper.width * 3 + 1)) => Option.none
+    const empty: u64 = 0
+    let table = Index { heads: List.filled(entries, entries), links: List.filled(entries, entries), keys: List.filled(entries, empty) }
+    let pair: [u8; 51] = [0; 51]
+    for slot in 0..paper.count {
+        const row = book.prompt(slot)
+        pair[..row.len()].copy(row)
+        pair[row.len()] = book.answer(slot)?
+        table.insert(slot, grid.hash(row))
+        table.insert(paper.count + slot, grid.hash(&pair[..(row.len() + 1)]))
+    }
+    Option.some(table)
+}
+
+pub fn inspect(data: &[u8], corpus: &[u8], ledger: &var budget.Budget) -> Option<Report> {
+    const questions = seal.open(data, ledger)?
+    early corpus.len() == 0 || !ledger.charge(corpus.len()) => Option.none
+    const book = seal.Book { data }
+    const table = index(&book, ledger)?
+    const filter = Filter { data, table: &table }
+    early !ledger.charge(corpus.len()) => Option.none
+    let report = Report { documents: 0, prefixes: 0, questions, integers: 0, maximum: 0, identity: grid.hash(corpus) }
+    let start: usize = 0
+    loop {
+        const stop = grid.next(corpus, start)
+        early stop == start || !filter.scan(&corpus[start..stop], &var report, ledger) => Option.none
+        report.documents += 1
+        early stop == corpus.len() => break
+        start = stop + 1
+    }
+    const length = grid.data(grid.slices - 1)? + 1
+    early !ledger.charge(length + fit.sample + 1) => Option.none
+    const blank: u8 = 0
+    let train = List.filled(length, blank)
+    let hold = List.filled(fit.sample + 1, blank)
+    early grid.fill(corpus, false, &var train, ledger)? != length => Option.none
+    early grid.fill(corpus, true, &var hold, ledger)? != hold.len() => Option.none
+    for slice in 0..grid.slices {
+        const end = grid.data(slice)? + 1
+        early !filter.scan(&train[..end], &var report, ledger) => Option.none
+        report.prefixes += 1
+    }
+    early !filter.scan(&hold, &var report, ledger) => Option.none
+    report.prefixes += 1
+    Option.some(report)
+}
+
+pub fn separate(prompt: &[u8], source: &[u8], ledger: &var budget.Budget) -> Option<bool> {
+    early prompt.len() == 0 || prompt.len() > 64 => Option.none
+    early source.len() < prompt.len() => Option.some(true)
+    for at in 0..(source.len() - prompt.len() + 1) {
+        early !ledger.charge(prompt.len()) => Option.none
+        early seal.same(prompt, &source[at..(at + prompt.len())]) => Option.none
+    }
+    Option.some(true)
+}
+
+pub fn suffix(data: &[u8], ledger: &var budget.Budget) -> Option<usize> {
+    early !ledger.charge(paper.blocks + 70) => Option.none
+    const book = seal.Book { data }
+    let counts: [usize; 70] = [0; 70]
+    for block in 0..paper.blocks {
+        const index = paper.chains + block * paper.base
+        const row = book.prompt(index)
+        early row.len() != paper.length(index) => Option.none
+        const last = row[row.len() - 7]
+        const answer = book.answer(index)?
+        early last < 48 || last > 57 => Option.none
+        early answer < 48 || answer > 54 => Option.none
+        const key = (last - 48).as<usize>() * paper.base + (answer - 48).as<usize>()
+        counts[key] = counts[key] + 1
+    }
+    let total: usize = 0
+    for digit in 0..10 {
+        let best: usize = 0
+        let kinds: usize = 0
+        for slot in 0..paper.base {
+            const count = counts[digit * paper.base + slot]
+            best = pick(count > best, count, best)
+            kinds += pick(count > 0, 1, 0)
+        }
+        early kinds < 2 => Option.none
+        total += best
+    }
+    Option.some(total)
+}

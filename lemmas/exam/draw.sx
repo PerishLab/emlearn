@@ -1,0 +1,89 @@
+import exam.paper
+import kernel.scalar
+
+pub const seed: usize = 579
+const step: usize = 13
+const zero: u8 = 48
+const first: u8 = 65
+
+fn shuffle(values: &var [u8], state: &var u64) {
+    for turn in 0..(values.len() - 1) {
+        const size = values.len() - turn
+        const at = scalar.advance(state).as<usize>() % size
+        const held = values[at]
+        values[at] = values[size - 1]
+        values[size - 1] = held
+    }
+}
+
+fn table(row: usize, target: &var [u8], state: &var u64) {
+    const prefix: [u8; 8] = [first, 40, zero, 49, 50, 51, 41, 61]
+    for index in 0..prefix.len() {
+        target[index] = prefix[index]
+    }
+    target[0] = first + row.as<u8>()
+    for index in 0..paper.span {
+        target[prefix.len() + index] = zero + index.as<u8>()
+    }
+    shuffle(&var target[prefix.len()..(step - 1)], state)
+    target[step - 1] = 32
+}
+
+pub view Row {
+    pub index: usize
+    pub target: &var [u8]
+}
+
+Row : Self {
+    fn chain(self: &var Self) -> u8 {
+        const block = self.index / paper.span
+        let state = (seed + block).as<u64>()
+        let order: [u8; 3] = [0, 1, 2]
+        for row in 0..order.len() {
+            table(row, &var self.target[row * step..], &var state)
+        }
+        shuffle(&var order, &var state)
+        const depth = block / paper.blocks + 1
+        const center = paper.width - depth - 2
+        for at in (step * order.len())..center {
+            self.target[at] = 32
+        }
+        let value = (self.index % paper.span).as<u8>()
+        self.target[center] = zero + value
+        for level in 0..depth {
+            const row = order[level]
+            const at = center - (level + 1) * 2
+            self.target[at] = first + row
+            self.target[at + 1] = 40
+            self.target[center + level + 1] = 41
+            value = self.target[row.as<usize>() * step + 8 + value.as<usize>()] - zero
+        }
+        self.target[paper.width - 1] = 61
+        zero + value
+    }
+    fn sum(self: &var Self) -> u8 {
+        const offset = self.index - paper.chains
+        const block = paper.chains / paper.span + offset / paper.base
+        let state = (seed + block).as<u64>()
+        let value = scalar.advance(&var state).as<usize>() % 9 + 1
+        self.target[0] = 40
+        self.target[1] = zero + value.as<u8>()
+        const end = paper.length(self.index) - 6
+        for at in 2..end {
+            const digit = scalar.advance(&var state).as<usize>() % 10
+            self.target[at] = zero + digit.as<u8>()
+            value = (value * 10 + digit) % paper.base
+        }
+        const add = offset % paper.base
+        const tail: [u8; 6] = [43, zero + add.as<u8>(), 41, 37, 55, 61]
+        for at in 0..tail.len() {
+            self.target[end + at] = tail[at]
+        }
+        zero + ((value + add) % paper.base).as<u8>()
+    }
+    pub fn fill(self: &var Self) -> Option<u8> {
+        early self.index >= paper.count || self.target.len() != paper.length(self.index) => Option.none
+        early self.index < paper.chains => Option.some(self.chain())
+        Option.some(self.sum())
+    }
+}

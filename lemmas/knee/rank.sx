@@ -1,0 +1,55 @@
+import kernel.{budget, scalar}
+import knee.{curve, sample}
+
+const count: usize = 12
+
+pub struct Link {
+    pub hits: Option<f64>
+    pub gain: Option<f64>
+}
+
+fn position(values: &[f64], index: usize) -> f64 {
+    let total: f64 = 0.0
+    for other in 0..count {
+        const value = values[other]
+        early value == values[index] => continue
+        total = total + pick(value < values[index], 1.0, -1.0)
+    }
+    total
+}
+
+fn compare(left: &[f64], right: &[f64]) -> Option<f64> {
+    let first: f64 = 0.0
+    let second: f64 = 0.0
+    let product: f64 = 0.0
+    for index in 0..count {
+        const a = position(left, index)
+        const b = position(right, index)
+        first = first + a * a
+        second = second + b * b
+        product = product + a * b
+    }
+    early first == 0.0 || second == 0.0 => Option.none
+    Option.some(product / scalar.root(first * second))
+}
+
+pub fn relate(values: &[f64], report: &sample.Report, line: usize, ledger: &var budget.Budget) -> Option<Link> {
+    early line < curve.count / 2 || line >= curve.count || line % 4 != 0 => Option.none
+    early values.len() != 16 || !ledger.charge(count * (4 * count + 1)) => Option.none
+    let delta: [f64; 12] = [0.0; 12]
+    let hits: [f64; 12] = [0.0; 12]
+    let gain: [f64; 12] = [0.0; 12]
+    for fixed in 0..4 {
+        const points = curve.points(line + fixed)?
+        const pair = report.pair(line + fixed)?
+        for edge in 0..3 {
+            const index = fixed * 3 + edge
+            const change = values[points[edge + 1] / 2] - values[points[edge] / 2]
+            early !scalar.bounded(change) => Option.none
+            delta[index] = change
+            hits[index] = pair.hits.change.gains[edge]
+            gain[index] = pair.gain.change.gains[edge]
+        }
+    }
+    Option.some(Link { hits: compare(&delta, &hits), gain: compare(&delta, &gain) })
+}

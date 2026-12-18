@@ -1,0 +1,319 @@
+import exam.{audit, batch, fixture, paper, score, seal}
+import kernel.{budget, scalar}
+import scale.{fit, grid, head, meter, model, state, table, trunk}
+
+const zero: f32 = 0.0
+
+fn rejected(data: &[u8], ledger: &var budget.Budget) -> bool {
+    switch seal.open(data, ledger) {
+        Option.none => true
+        Option.some(count) => count != count
+    }
+}
+
+fn stamp(data: &var [u8]) {
+    const end = data.len() - 8
+    let value: u64 = 0xcbf29ce484222325
+    for at in 0..end {
+        value = (value ^ data[at].as<u64>()) * 0x100000001b3
+    }
+    for at in end..data.len() {
+        data[at] = (value & 255).as<u8>()
+        value = value >> 8
+    }
+}
+
+fn damage(data: &var [u8], ledger: &var budget.Budget) -> bool {
+    const last = data.len() - 1
+    data[last] = data[last] ^ 1
+    early !rejected(data, ledger) => false
+    data[last] = data[last] ^ 1
+    stamp(data)
+    early rejected(data, ledger) => false
+    const key = last - 8
+    data[key] = data[key] ^ 1
+    stamp(data)
+    early !rejected(data, ledger) => false
+    data[key] = data[key] ^ 1
+    const start: usize = 8
+    const span = paper.span * paper.width
+    for at in start..(start + span) {
+        data[at + span] = data[at]
+    }
+    stamp(data)
+    rejected(data, ledger)
+}
+
+fn clean(data: &[u8], ledger: &var budget.Budget) -> Option<bool> {
+    const book = seal.Book { data }
+    early !fixture.check(data)? => Option.none
+    early audit.suffix(data, ledger)? != 19 => Option.none
+    const prompt = book.prompt(0)
+    early !audit.separate(prompt, book.prompt(1), ledger)? => Option.none
+    switch audit.separate(prompt, book.data, ledger) {
+        Option.none => Option.some(!ledger.exhausted)
+        Option.some(ok) => Option.some(!ok)
+    }
+}
+
+fn close(left: f64, right: f64) -> bool {
+    scalar.absolute(left - right) < 0.000000001
+}
+
+fn entropy() -> Option<i64> {
+    let ledger = budget.create(10000)
+    let values: [f32; 256] = [0.0; 256]
+    const flat = score.mark(&values, 0, &var ledger)?
+    early !flat.correct || flat.byte != 0 => Option.some(21)
+    early !close(flat.loss / scalar.log(2.0), 8.0) => Option.some(22)
+    values[255] = zero - 1024.0
+    const near = score.mark(&values, 0, &var ledger)?
+    early 1.0e-14 < scalar.absolute(near.loss - 5.541263545158426) => Option.some(35)
+    const one: f32 = 1.0
+    values[255] = one
+    values[201] = one
+    early values[201] != one || values[255] != one => Option.some(34)
+    const tie = score.mark(&values, 255, &var ledger)?
+    early tie.correct => Option.some(23)
+    early tie.byte != 201 => Option.some(29)
+    early 1.0e-13 < scalar.absolute(tie.loss - 4.55851221667899) => Option.some(24)
+    values[7] = zero - 1024.0
+    const rare = score.mark(&values, 7, &var ledger)?
+    early 1.0e-12 < scalar.absolute(rare.loss - 1029.5546502621185) => Option.some(25)
+    values[255] = scalar.broken().as<f32>()
+    switch score.mark(&values, 0, &var ledger) {
+        Option.none => Option.some(pick(ledger.exhausted, 26, 0))
+        Option.some(result) => Option.some(pick(result.correct, 27, 28))
+    }
+}
+
+fn prefix(net: &model.Model) -> Option<bool> {
+    let gauge = meter.open(1000000)
+    const size = model.rows * net.shape.columns
+    let inputs = List.filled(size, zero)
+    let outputs = List.filled(size, zero)
+    let plain = List.filled(size, zero)
+    let cache = List.filled(size * 4 + model.rows, zero)
+    let bytes: [u8; 64] = [209; 64]
+    bytes[0] = 17
+    bytes[1] = 41
+    bytes[2] = 93
+    early !net.encode(&bytes, &var inputs) => Option.none
+    early !trunk.forward(net, trunk.Pass { inputs: &inputs, outputs: &var outputs, cache: &var cache, meter: &var gauge }) => Option.none
+    early !head.lift(&var outputs, &var plain, net, &var gauge)? => Option.none
+    let expected = List.filled(3 * grid.classes, zero)
+    early !head.predict(&var expected, &outputs, &net.weights[net.head()..net.tail()], &var gauge) => Option.none
+    let values: [f32; 256] = [0.0; 256]
+    for row in 0..3 {
+        early !score.forward(net, &bytes[3..], &var values, &var gauge)? => Option.none
+        early !score.forward(net, &bytes[..(row + 1)], &var values, &var gauge)? => Option.none
+        for index in 0..grid.classes {
+            early values[index].bits<u32>() != expected[row * grid.classes + index].bits<u32>() => Option.none
+        }
+    }
+    Option.some(!gauge.ledger.exhausted)
+}
+
+fn sample(data: &var [u8]) -> usize {
+    const start = seal.size - paper.count - 8
+    let index: usize = 0
+    for block in 0..(paper.blocks * score.groups) {
+        const group = block / paper.blocks
+        const count = pick(group == 3, paper.base, paper.span)
+        for slot in 0..count {
+            data[start + index] = pick(slot < group + 1 + block % 2, 0, 255)
+            index += 1
+        }
+    }
+    start
+}
+
+fn inspect(report: &score.Report) -> i64 {
+    const right = 4.551867057433294 / scalar.log(2.0)
+    const wrong = right + 1.0 / scalar.log(2.0)
+    for group in 0..score.groups {
+        const count = pick(group == 3, paper.base, paper.span)
+        let hits: usize = 0
+        let bits: f64 = 0.0
+        for slot in 0..paper.blocks {
+            const block = group * paper.blocks + slot
+            const errors = group + 1 + slot % 2
+            const total = right * (count - errors).as<f64>() + wrong * errors.as<f64>()
+            early report.blocks.hits[block] != count - errors => 1000 + block.as<i64>()
+            early !close(report.blocks.bits[block], total) => 2000 + block.as<i64>()
+            hits += count - errors
+            bits = bits + total
+        }
+        early report.groups.hits[group] != hits || !close(report.groups.bits[group], bits) => 40 + group.as<i64>()
+    }
+    0
+}
+
+fn separate(first: &score.Report, second: &score.Report) -> bool {
+    early !seal.same(&first.bytes, &second.bytes) => false
+    early first.correct[0] != 0 || second.correct[0] != 1 => false
+    for index in 1..paper.count {
+        early first.loss[index] != second.loss[index] || first.correct[index] != second.correct[index] => false
+    }
+    true
+}
+
+fn blind(data: &var [u8], net: &model.Model) -> Option<bool> {
+    const start = seal.size - paper.count - 8
+    let gauge = meter.open(100000)
+    let values: [f32; 256] = [0.0; 256]
+    early !score.forward(net, &data[8..(8 + paper.width)], &var values, &var gauge)? => Option.none
+    const top = score.mark(&values, 0, &var gauge.ledger)?
+    const other: u8 = pick(top.byte == 0, 1, 0)
+    const wrong = score.mark(&values, other, &var gauge.ledger)?
+    const right = score.mark(&values, top.byte, &var gauge.ledger)?
+    let ledger = budget.create(100000000)
+    data[start] = other
+    const first = score.run(seal.Book { data }, net, &var ledger)?
+    data[start] = top.byte
+    const second = score.run(seal.Book { data }, net, &var ledger)?
+    early first.loss[0] != wrong.loss.bits<u64>() || second.loss[0] != right.loss.bits<u64>() => Option.none
+    Option.some(first.bytes[0] == top.byte && separate(&first, &second))
+}
+
+fn limited(data: &[u8], net: &model.Model) -> i64 {
+    let ledger = budget.create(20000)
+    const result = score.run(seal.Book { data }, net, &var ledger)
+    switch result {
+        Option.none => pick(ledger.exhausted && ledger.used > 0, 0, 32)
+        Option.some(report) => pick(report.bytes.len() == paper.count, 41, 42)
+    }
+}
+
+fn marks(data: &var [u8], net: &model.Model) -> Option<i64> {
+    const start = sample(data)
+    early start + paper.count + 8 != data.len() => Option.some(31)
+    const limit = limited(data, net)
+    early limit != 0 => Option.some(limit)
+    let ledger = budget.create(100000000)
+    const first = score.run(seal.Book { data }, net, &var ledger)?
+    early first.bytes[0] != 255 => Option.some(33)
+    early first.bytes[1] != 255 => Option.some(34)
+    early first.correct[0] != 0 || first.correct[1] != 1 => Option.some(35)
+    const code = inspect(&first)
+    early code != 0 => Option.some(code)
+    const loss = 4.551867057433294
+    early first.loss[1] != loss.bits<u64>() => Option.some(36)
+    early first.loss[0] != (loss + 1.0).bits<u64>() => Option.some(39)
+    Option.some(0)
+}
+
+fn tiny() -> Option<i64> {
+    const point = grid.Point { tier: grid.Tier { width: 4, depth: 1 }, data: 64, screen: false }
+    let net = model.create(point, model.rows)?
+    let cell = net.gains()
+    cell.gate = 1.0
+    cell.output[0] = 1.0
+    net.keep(cell)
+    early !prefix(&net)? => Option.some(37)
+    const fill: u8 = 209
+    let data = List.filled(seal.size, fill)
+    early !blind(&var data, &net)? => Option.some(38)
+    for index in net.head()..net.tail() {
+        net.weights[index] = zero
+    }
+    net.weights[net.bias() + 255] = zero + 1.0
+    marks(&var data, &net)
+}
+
+fn check() -> Option<bool> {
+    let ledger = budget.create(10000000)
+    const empty: u8 = 0
+    let data = List.filled(seal.size + 1, empty)
+    early seal.write(&var data[..seal.size], &var ledger)? != seal.size => Option.none
+    early seal.open(&data[..seal.size], &var ledger)? != 1216 => Option.none
+    early !clean(&data[..seal.size], &var ledger)? => Option.none
+    early !rejected(&data, &var ledger) || !rejected(&data[..(seal.size - 1)], &var ledger) => Option.none
+    let short = budget.create(1)
+    early !rejected(&data[..seal.size], &var short) || !short.exhausted => Option.none
+    early !damage(&var data[..seal.size], &var ledger) => Option.none
+    Option.some(!ledger.exhausted)
+}
+
+fn absent(value: Option<fit.Outcome>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(outcome) => false
+    }
+}
+
+fn pair() -> Option<bool> {
+    const fill: u8 = 72
+    const split = grid.base + 1
+    let corpus = List.filled(split + fit.sample + 2, fill)
+    corpus[split] = 30
+    const point = grid.locate(0, false)?
+    let net = model.create(point, model.rows)?
+    const cell = net.gains()
+    net.keep(cell)
+    const loss = fit.evaluate(&net, &corpus[(split + 1)..])?
+    const identity = [grid.hash(&corpus[..split]), grid.hash(&corpus[(split + 1)..])]
+    let gauge = meter.open(fit.limit)
+    gauge.dense = 100
+    early !gauge.ledger.charge(gauge.dense) => Option.none
+    const tally = table.Tally { table: [0; 3], tested: 0, kept: 0, index: 51, passed: false }
+    const item = fit.Outcome { row: table.Row { point, meter: gauge, loss, train: zero, tally, identity }, net }
+    const size = state.size(point.tier.weights(), point.tier.width)
+    let bytes = List.filled(size + 1, fill)
+    early state.write(&item, &var bytes)? != size || !absent(batch.read(&corpus, &bytes, 0, false)) => Option.none
+    const left = batch.read(&corpus, &bytes[..size], 0, false)?
+    let row = left.row
+    row.point = grid.locate(1, true)?
+    gauge.extra = meter.Extra { screen: 5, trial: 1, update: 0, other: 1 }
+    early !gauge.ledger.charge(6) => Option.none
+    row.meter = gauge
+    row.tally = table.Tally { table: [18, 0, 0], tested: 0, kept: 0, index: 51, passed: false }
+    let peer = model.create(row.point, model.rows)?
+    peer.keep(cell)
+    let sample = fit.Outcome { row, net: peer }
+    early state.write(&sample, &var bytes)? != size => Option.none
+    early !absent(batch.read(&corpus, &bytes[..size], 0, true)) => Option.none
+    let right = batch.read(&corpus, &bytes[..size], 1, true)?
+    early !batch.paired(&left, &right) || batch.paired(&right, &left) => Option.none
+    const saved = row
+    row.tally = tally
+    sample.row = row
+    early state.write(&sample, &var bytes)? != size => Option.none
+    early !absent(batch.read(&corpus, &bytes[..size], 1, true)) => Option.none
+    row = saved
+    const sign: u32 = 0x80000000
+    row.train = sign.bits<f32>()
+    right.row = row
+    early batch.paired(&left, &right) => Option.none
+    row = saved
+    early !gauge.point(meter.Kind.linear, 1) => Option.none
+    row.meter = gauge
+    right.row = row
+    early batch.paired(&left, &right) => Option.none
+    right.row = saved
+    let weights = &var right.net.weights
+    weights[0] = weights[0] + 1.0
+    Option.some(!batch.paired(&left, &right))
+}
+
+fn pass(value: Option<bool>) -> bool {
+    switch value {
+        Option.none => false
+        Option.some(ok) => ok
+    }
+}
+
+pub fn main() -> i64 {
+    early !pass(pair()) => 40
+    const code = switch entropy() {
+        Option.none => 20
+        Option.some(value) => value
+    }
+    early code != 0 => code
+    const result = switch tiny() {
+        Option.none => 30
+        Option.some(value) => value
+    }
+    early result != 0 => result
+    pick(pass(check()), 0, 1)
+}

@@ -12,13 +12,13 @@ Emlearn 采用三层纯 Simplex 工作区：
 
 - 第零层（`lemmas/emlearn/`）拥有实数 EML 原式、符号消解及定义条件的零浮点表示，包含有序节点、原式根、结果根和正性要求。
 - 第一层（`lemmas/kernel/`、`lemmas/evolve/`）拥有确定性线性预算（`Budget`）、有界标量与 4×4 分块 Cholesky 代数（`kernel`），以及三通道 2×2 阻尼谐振异步汇流、4×4 耦合变量投影逆伴随、双命中护盾与正锥迟滞冻结演化（`evolve`）。
-- 第二层中，`tensor` 提供 Carry 软双精度、稀疏口袋、融合算子与 PTX/MSL。`stack` 提供有界磁带、残差伴随、耦合、重整化与结晶。`digest` 负责门控、胃部记忆、字节模型、反刍、MDL 审计、凋亡与文档结晶。`stream` 解码和异步对齐音频、图像与 UTF-8。`archive` 负责 EMLC v1 存盘、纯推与 X 光。`circuit` 负责保域算子、宽主干与 Fisher 筛选。384 位规范字节码无模板回读，64 位同键逐字复核，表满旁路。`device` 负责三端训练、推理、胃部核与稀疏热修补。`bench` 负责同参基线、四模型盲测、召回与问答。`scale` 负责文档切分、规模对照、乘加、冻结状态与拟合报告。`curve` 负责幂律拟合、配对重采样与外推。
-- `apps/emlearn/` 独占宿主 CLI 与 `fs`，驱动符号消解、训练、固化、推理、评测与修订。`grid` 跑规模网格，`law` 读表拟合，`scale` 保留多模态用途。
+- 第二层中，`tensor` 提供 Carry 软双精度、稀疏口袋、融合算子与 PTX/MSL。`stack` 提供有界磁带、残差伴随、耦合、重整化与结晶。`digest` 负责门控、胃部记忆、字节模型、反刍、MDL 审计、凋亡与文档结晶。`stream` 解码和异步对齐音频、图像与 UTF-8。`archive` 负责 EMLC v1 存盘、纯推与 X 光。`circuit` 负责保域算子、宽主干与 Fisher 筛选。384 位规范字节码无模板回读，64 位同键逐字复核，表满旁路。`device` 负责三端训练、推理、胃部核与稀疏热修补。`bench` 负责同参基线、四模型盲测、召回与问答。`scale` 负责文档切分、规模对照、乘加、冻结状态与拟合报告。`curve` 负责幂律拟合、配对重采样与外推。`exam` 负责封卷、语料审计与冻结评测。`knee` 负责双度量拐点、同时界和秩相关。
+- `apps/emlearn/` 独占宿主 CLI 与 `fs`，驱动符号消解、训练、固化、推理、评测与修订。`grid` 跑规模网格，`law` 读表拟合，`exam` 制卷与评分，`scale` 保留多模态用途。
 
 ## Invariants
 
 - 第零层零浮点与符号隔离：`lemmas/emlearn/` 零外部依赖、零 `f32`/`f64` 记号。每个 E 的右操作数严格为正；仅已知为正的 1 或指数免记自身正性条件；内层要求不得因外层化简而删除，正性冲突显式标记空域；相同子项共享编号且条件按并集合并；解析失败返回 `Option.none`；禁用浮点采样替代等价证明。
-- 依赖无环，禁止反向耦合。`emlearn` 与 `kernel` 独立无依赖。`evolve`、`tensor`、`curve` 各仅依赖 `kernel`。下列各引理都依赖 `kernel`、`tensor`，额外依赖如下。
+- 依赖无环，禁止反向耦合。`emlearn` 与 `kernel` 独立无依赖。`evolve`、`tensor`、`curve` 各仅依赖 `kernel`。`knee` 依赖 `kernel`、`archive`。`exam` 依赖 `kernel`、`curve`、`archive`、`scale`、`circuit`、`knee`。下列各引理都依赖 `kernel`、`tensor`，额外依赖如下。
   - `stream` 无额外依赖。`stack` 依赖 `emlearn`。`digest` 依赖 `stack`。`archive` 依赖 `emlearn`、`stack`。
   - `circuit` 依赖 `emlearn`、`stack`、`digest`、`archive`。`device` 依赖 `stack`、`digest`、`circuit`。`bench` 依赖 `stack`、`digest`、`archive`、`device`。
   - `scale` 依赖 `stack`、`archive`、`circuit`、`curve`。
@@ -34,15 +34,15 @@ Emlearn 采用三层纯 Simplex 工作区：
 
 - 第零层符号契约由 `lemmas/emlearn/form.sx` 定义，CLI 与 `fs` 由 `apps/emlearn/{main,mode,file,pure,corpus,bench,write,patch,recall,read}.sx` 消费。
 - 第一层契约由 `lemmas/kernel/{budget,scalar,wave,tile}.sx` 与 `lemmas/evolve/{flow,frame,pool,evolve}.sx` 定义。
-- 第二层契约见 `lemmas/{tensor,stack,digest,stream,archive,circuit,device,bench,scale,curve}/` 下各模块的公开接口。网格、算力、状态与拟合报告由 `scale/{grid,meter,state,table}` 定义，拟合与抽样见 `curve/{fit,draw,range,hold}`。
+- 第二层契约见 `lemmas/{tensor,stack,digest,stream,archive,circuit,device,bench,scale,curve,exam,knee}/` 下各模块的公开接口。网格、算力、状态与拟合报告由 `scale/{grid,meter,state,table}` 定义，拟合与抽样见 `curve/{fit,draw,range,hold}`。评测见 `exam/{audit,batch,score,trial}` 和 `knee/{sample,rank,page}`。
 - 工作区与最小权能由两级 `simplex.toml` 声明；布局与发布 Lemma 清单见 `plumb.toml`。
 - 组织登记归 PerishLab/.github。产品决策、章程演进、进度和验收归 PerishLab/emlearn 原生 Issue。
 
 ## Verification
 
-执行 `simplex format --check`、`simplex build --verify`、`simplex specs <目录>` 和 `simplex entropy --json`。验证原式重建、受保护抵消、正性与空域、零浮点链接、预算、耦合逆伴随差分（`< 1e-8`）、谐振收缩、迟滞冻结、 `Carry` 防吞没、正锥光滑拼接、四算子对齐、多层有界磁带零泄漏、单模态极值符号重整化回落（`3->1`）与跨模态突变残留大树（`3->3`）迟滞冻结（`chat=0`）、WAV PCM / PGM·PPM / 严格 UTF-8 摄取与畸形拒绝、`EMLC v1` 百万参数往返 `0` ULP 纯推一致性与单比特篡改拒绝、X 光对齐度、同预算四模型盲测对照、基元结晶（`CRYSTAL`）与 `<=5%` 稀疏口袋零遗忘热修补（`patch`）及三端（Windows PTX、macOS Metal、Linux 多线程 SIMD）真机对齐与 `.emlc` 互读。`absorb`、`bridge`、`immune`、`revise` 固化后读盲卷、题和标签，逐题清零，无 RAG 和文档 KV，换标档案不变。`bridge` 双轮结晶与分层消融，`immune` 第三轮冲突凋亡，`revise` 从双跳档案仅用第四轮和验证集，按反事实收益和零旁损再结晶，不动主干和深层律。均支持纯回放。`revise` 双题组同评，修订 ≥85%，比原档案高 ≥60 个百分点，旁支不变且盲卷 BPB 不升。`circuit` 验证三宽 BPB 递减、梯度误差 < 1e-5、筛选加速 ≥ 5 倍和重载零漂移。`grid` 验整篇隔离、同参同步、MAC 差 ≤5%、拒选同权、档案重放和三端子表逐位一致。`law` 验带噪参数恢复、区间覆盖、留出并集与三端逐位一致。交付前执行 `ectropy .`、`plumb doctor --locked .` 和受管 Guard。
+执行 `simplex format --check`、`simplex build --verify`、`simplex specs <目录>` 和 `simplex entropy --json`。验证原式重建、受保护抵消、正性与空域、零浮点链接、预算、耦合逆伴随差分（`< 1e-8`）、谐振收缩、迟滞冻结、 `Carry` 防吞没、正锥光滑拼接、四算子对齐、多层有界磁带零泄漏、单模态极值符号重整化回落（`3->1`）与跨模态突变残留大树（`3->3`）迟滞冻结（`chat=0`）、WAV PCM / PGM·PPM / 严格 UTF-8 摄取与畸形拒绝、`EMLC v1` 百万参数往返 `0` ULP 纯推一致性与单比特篡改拒绝、X 光对齐度、同预算四模型盲测对照、基元结晶（`CRYSTAL`）与 `<=5%` 稀疏口袋零遗忘热修补（`patch`）及三端（Windows PTX、macOS Metal、Linux 多线程 SIMD）真机对齐与 `.emlc` 互读。`absorb`、`bridge`、`immune`、`revise` 固化后读盲卷、题和标签，逐题清零，无 RAG 和文档 KV，换标档案不变。`bridge` 双轮结晶与分层消融，`immune` 第三轮冲突凋亡，`revise` 从双跳档案仅用第四轮和验证集，按反事实收益和零旁损再结晶，不动主干和深层律。均支持纯回放。`revise` 双题组同评，修订 ≥85%，比原档案高 ≥60 个百分点，旁支不变且盲卷 BPB 不升。`circuit` 验证三宽 BPB 递减、梯度误差 < 1e-5、筛选加速 ≥ 5 倍和重载零漂移。`grid` 验整篇隔离、同参同步、MAC 差 ≤5%、拒选同权、档案重放和三端子表逐位一致。`law` 验带噪参数恢复、区间覆盖、留出并集与三端逐位一致。`exam` 验零重叠、21 位外推、冻结态、整块配对、双度量与三端一致。交付前执行 `ectropy .`、`plumb doctor --locked .` 和受管 Guard。
 
 ## Exit
 
-- 当 `lemmas/{tensor,stack,digest,stream,archive,circuit,device,bench,scale,curve}` 有至少两个外部封域消费者，且 `Carry`、有界磁带、胃部记忆、四算子 ABI、PTX/MSL 代码生成及通用流式/存盘/评测契约跨连续稳定版本收敛且无专属符号耦合时，拆分为独立封域并经 Wharf 依赖消费。
+- 当 `lemmas/{tensor,stack,digest,stream,archive,circuit,device,bench,scale,curve,exam,knee}` 有至少两个外部封域消费者，且 `Carry`、有界磁带、胃部记忆、四算子 ABI、PTX/MSL 代码生成及通用流式/存盘/评测契约跨连续稳定版本收敛且无专属符号耦合时，拆分为独立封域并经 Wharf 依赖消费。
 - 合并或退役判据：若其他封域以唯一公开接口完整承接实数 EML 符号代数与有界多模态演化契约且消费者完成回验，合并或退役；若未来需突破零宿主纯 Simplex 边界、引入第三方库或触及第零层零浮点隔离，须先单独审议章程。
