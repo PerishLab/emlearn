@@ -1,5 +1,5 @@
 import archive.{format, report}
-import circuit.{code, hop, logic, unit, wide}
+import circuit.{code, hop, logic, tape, unit, wide}
 import kernel.{budget, scalar}
 
 struct Tally {
@@ -56,7 +56,7 @@ fn law(key: usize, model: &wide.Model, ledger: &var budget.Budget) -> Option<boo
     const slot = hop.seek(key, model, true)
     early slot >= hop.capacity * 2 => Option.none
     const cell = model.load(slot + 16, ledger)?
-    early cell.index != 1 => Option.none
+    early !cell.graph.power() => Option.none
     for lane in 0..32 {
         const expected = hop.bit(key, lane)
         early cell.output[lane].as<f32>().bits<u32>() != expected.bits<u32>() => Option.none
@@ -110,7 +110,7 @@ Probe : Self {
             early !deep && match => continue
             const anchor = model.load(index + 16, ledger)?
             const scale = anchor.scale[0]
-            early anchor.index != 1 => Option.none
+            early !anchor.graph.power() => Option.none
             early scale <= 0.0 => Option.none
             loss = loss + measure(deep, slot == index, &anchor, ledger)?
         }
@@ -150,6 +150,8 @@ fn prune(slot: usize, count: usize, model: &var wide.Model, ledger: &var budget.
     const site = 2 * 128 + 32 + count
     early !logic.prune(site, &var model.entries) => Option.none
     early !logic.note(site, 2, &var model.records) => Option.none
+    const place = tape.Slot { width: 128, index: slot + 16 }
+    place.clear(&var model.mass)
     for lane in hop.offset(slot)..hop.offset(slot + 1) {
         model.mass[lane] = wide.zero
     }

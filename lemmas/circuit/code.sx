@@ -1,3 +1,4 @@
+import circuit.tape
 import emlearn.form
 import kernel.{budget, scalar}
 
@@ -19,44 +20,7 @@ pub fn blank() -> Graph {
 }
 
 pub fn rank(kind: form.Kind) -> usize {
-    switch kind {
-        form.Kind.zero => 0
-        form.Kind.one => 1
-        form.Kind.symbol => 2
-        form.Kind.power => 3
-        form.Kind.log => 4
-        form.Kind.sum => 5
-        form.Kind.subtract => 6
-        form.Kind.product => 7
-        form.Kind.ratio => 8
-        form.Kind.branch => 9
-    }
-}
-
-view Source {
-    raw: &[form.Node]
-}
-
-Source : Self {
-    fn weight(self: &Self, index: usize) -> usize {
-        const item = self.raw[index]
-        const tag = rank(item.kind)
-        early tag < 3 => 1
-        const head = 1 + self.weight(item.left)
-        early tag < 5 => head
-        head + self.weight(item.right)
-    }
-    fn before(self: &Self, left: usize, right: usize) -> bool {
-        const first = self.weight(left)
-        const last = self.weight(right)
-        early first != last => first < last
-        const head = self.raw[left]
-        const tail = self.raw[right]
-        early head.kind != tail.kind => rank(head.kind) < rank(tail.kind)
-        early rank(head.kind) < 3 => head.left < tail.left
-        early head.left != tail.left => self.before(head.left, tail.left)
-        rank(head.kind) >= 5 && self.before(head.right, tail.right)
-    }
+    tape.rank(kind)
 }
 
 fn length(number: usize) -> usize {
@@ -82,6 +46,26 @@ pub fn bits(nodes: &[form.Node], count: usize) -> usize {
 }
 
 Graph : Self {
+    pub fn same(self: &Self, other: &Graph) -> bool {
+        early self.key != other.key || self.count != other.count || self.root != other.root => false
+        early self.width != other.width => false
+        for slot in 0..3 {
+            early self.symbols[slot] != other.symbols[slot] => false
+        }
+        for index in 0..24 {
+            const left = self.nodes[index]
+            const right = other.nodes[index]
+            early left.kind != right.kind || left.positive != right.positive => false
+            early left.left != right.left || left.right != right.right => false
+        }
+        true
+    }
+    pub fn power(self: &Self) -> bool {
+        early self.count != 2 || self.root != 1 => false
+        const leaf = self.nodes[0]
+        early leaf.kind != form.Kind.symbol || leaf.left != 97 || leaf.positive => false
+        self.nodes[1].kind == form.Kind.power
+    }
     pub fn tax(self: &Self, columns: usize, rows: usize, active: usize) -> f64 {
         early self.key == 0 => 0.0
         const binding = self.width.as<f64>() * scalar.log(columns.as<f64>())
@@ -102,75 +86,14 @@ Graph : Self {
     }
 }
 
-struct Order {
-    post: [usize; 512]
-    walk: [usize; 32]
-    count: usize
-    roots: [usize; 32]
-    size: usize
-}
-
-Order : Self {
-    fn insert(self: &var Self, source: &Source, index: usize) -> bool {
-        early self.size == 32 => false
-        let slot = self.size
-        loop {
-            early slot == 0 => break
-            early !source.before(index, self.roots[slot - 1]) => break
-            self.roots[slot] = self.roots[slot - 1]
-            slot -= 1
-        }
-        self.roots[slot] = index
-        self.size += 1
-        true
+fn build(result: Option<tape.Image>) -> Option<Graph> {
+    const image = result?
+    let graph = Graph { nodes: image.nodes, count: image.count, root: image.root, symbols: [0; 3], width: 0, key: image.key }
+    for index in 0..image.count {
+        const item = image.nodes[index]
+        early item.kind == form.Kind.symbol && !graph.bind(item.left) => Option.none
     }
-    fn visit(self: &var Self, source: &Source, index: usize, graph: &var Graph) -> Option<usize> {
-        early self.post[index] != 0 => Option.some(self.post[index] - 1)
-        let item = source.raw[index]
-        const tag = rank(item.kind)
-        early tag == 9 || self.count == 24 => Option.none
-        early tag == 2 && !graph.bind(item.left) => Option.none
-        const start = self.count
-        self.count += 1
-        for step in 0..pick(tag >= 3, 1, 0) {
-            item.left = self.visit(source, item.left, graph)?
-        }
-        for step in 0..pick(tag >= 5, 1, 0) {
-            item.right = self.visit(source, item.right, graph)?
-        }
-        const slot = graph.count
-        graph.nodes[slot] = item
-        graph.count += 1
-        self.walk[start] = slot
-        self.post[index] = graph.count
-        Option.some(slot)
-    }
-    fn seal(self: &Self, graph: &Graph) -> u64 {
-        early self.size == 0 && graph.nodes[graph.root].kind == form.Kind.one => 0
-        let slots: [usize; 32] = [0; 32]
-        for index in 0..self.count {
-            slots[self.walk[index]] = index
-        }
-        let low = (self.count * 64 + self.size).as<u64>()
-        let high: u64 = 0x9e3779b97f4a7c15
-        for index in 0..(self.count + self.size) {
-            let word: usize = 0
-            for step in 0..pick(index < self.count, 1, 0) {
-                const item = graph.nodes[self.walk[index]]
-                const tag = rank(item.kind)
-                const left = pick(tag < 3, item.left, slots[item.left % 32])
-                const right = pick(tag < 5, 0, slots[item.right])
-                word = (tag * 128 + left) * 32 + right
-            }
-            for step in 0..pick(index >= self.count, 1, 0) {
-                word = slots[self.post[self.roots[index - self.count]] - 1]
-            }
-            low = (low ^ word.as<u64>()) * 0x100000001b3
-            high = (high + word.as<u64>()) * 0xbf58476d1ce4e5b9
-        }
-        const key = scalar.advance(&var low) ^ scalar.advance(&var high)
-        pick(key == 0, 1, key)
-    }
+    Option.some(graph)
 }
 
 pub fn compile(input: &[u8], ledger: &var budget.Budget) -> Option<Graph> {
@@ -178,20 +101,47 @@ pub fn compile(input: &[u8], ledger: &var budget.Budget) -> Option<Graph> {
     let raw: [form.Node; 512] = [form.blank(); 512]
     const result = form.parse(input, &var raw)?
     early result.empty => Option.none
-    const tree = Source { raw: &raw }
-    let order = Order { post: [0; 512], walk: [0; 32], count: 0, roots: [0; 32], size: 0 }
-    for index in 0..result.used {
-        early raw[index].positive && !order.insert(&tree, index) => Option.none
+    build(tape.arrange(&raw[..result.used], result.value, false))
+}
+
+pub fn encode(graph: &Graph) -> [u16; 24] {
+    let words: [u16; 24] = [0; 24]
+    const first = graph.nodes[0]
+    early graph.count == 1 && first.kind == form.Kind.one && !first.positive => words
+    for index in 0..graph.count {
+        const item = graph.nodes[index]
+        const tag = rank(item.kind)
+        const flags = pick(item.positive, 16, 0) + pick(index == graph.root, 32, 0)
+        const payload = item.left + pick(tag >= 5, item.right * 32, 0)
+        words[index] = (tag + 1 + flags + payload * 64).as<u16>()
     }
-    let graph = blank()
-    const root = order.visit(&tree, result.value, &var graph)?
-    graph.root = root
-    for index in 0..order.size {
-        const source = order.roots[index]
-        const slot = order.visit(&tree, source, &var graph)?
-        early slot >= graph.count => Option.none
+    words
+}
+
+pub fn decode(words: &[u16; 24]) -> Option<Graph> {
+    build(tape.read(words))
+}
+
+pub fn store(graph: &Graph, slot: &tape.Slot, mass: &var [f32]) {
+    const start = slot.offset()
+    const words = encode(graph)
+    slot.write(&words, mass)
+    for index in 0..4 {
+        mass[start + index] = ((graph.key >> (16 * index).as<u64>()) & 65535).as<f32>()
     }
-    graph.key = order.seal(&graph)
+    mass[start + 11] = pick(graph.key == 0, 0, graph.count).as<f32>()
+}
+
+pub fn load(mass: &[f32], slot: &tape.Slot, ledger: &var budget.Budget) -> Option<Graph> {
+    early !ledger.charge(25) => Option.none
+    const start = slot.offset()
+    const words = slot.fetch(mass)?
+    const graph = decode(&words)?
+    for index in 0..4 {
+        const word = (graph.key >> (16 * index).as<u64>()) & 65535
+        early mass[start + index] != word.as<f32>() => Option.none
+    }
+    early mass[start + 11] != pick(graph.key == 0, 0, graph.count).as<f32>() => Option.none
     Option.some(graph)
 }
 
@@ -204,34 +154,49 @@ pub fn parse(text: Text, ledger: &var budget.Budget) -> Option<Graph> {
 
 pub struct Table {
     keys: List<u64>
+    tapes: List<u16>
     filled: List<u8>
     pub hits: usize
+    pub collisions: usize
+    pub bypassed: usize
 }
 
 pub fn create(slots: usize) -> Table {
     const empty: u64 = 0
+    const word: u16 = 0
     const clear: u8 = 0
-    Table { keys: List.filled(slots, empty), filled: List.filled(slots, clear), hits: 0 }
+    Table { keys: List.filled(slots, empty), tapes: List.filled(slots * 24, word), filled: List.filled(slots, clear), hits: 0, collisions: 0, bypassed: 0 }
 }
 
 Table : Self {
-    pub fn fresh(self: &var Self, key: u64) -> Option<bool> {
+    pub fn fresh(self: &var Self, graph: &Graph) -> bool {
         const slots = self.keys.len()
+        const words = encode(graph)
         for step in 0..slots {
-            const slot = (key.as<usize>() % slots + step) % slots
-            early self.filled[slot] == 0 => self.keep(slot, key)
-            early self.keys[slot] == key => self.hit()
+            const slot = (graph.key.as<usize>() % slots + step) % slots
+            early self.filled[slot] == 0 => self.keep(slot, graph.key, &words)
+            early self.keys[slot] != graph.key => continue
+            early self.same(slot, &words) => self.hit()
+            self.collisions += 1
         }
-        Option.none
+        self.bypassed += 1
+        true
     }
-    fn hit(self: &var Self) -> Option<bool> {
+    fn same(self: &Self, slot: usize, words: &[u16]) -> bool {
+        for index in 0..24 {
+            early self.tapes[slot * 24 + index] != words[index] => false
+        }
+        true
+    }
+    fn hit(self: &var Self) -> bool {
         self.hits += 1
-        Option.some(false)
+        false
     }
-    fn keep(self: &var Self, slot: usize, key: u64) -> Option<bool> {
+    fn keep(self: &var Self, slot: usize, key: u64, words: &[u16]) -> bool {
         self.filled[slot] = 1
         self.keys[slot] = key
-        Option.some(true)
+        self.tapes[(slot * 24)..((slot + 1) * 24)].copy(words)
+        true
     }
 }
 

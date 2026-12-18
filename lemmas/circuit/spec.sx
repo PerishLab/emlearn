@@ -1,4 +1,4 @@
-import circuit.{code, duel, hop, logic, revise, screen, unit, wide}
+import circuit.{code, duel, hop, logic, revise, screen, tape, unit, wide}
 import emlearn.form
 import kernel.budget
 
@@ -28,23 +28,80 @@ fn symbols(ledger: &var budget.Budget) -> Option<bool> {
             const plain = family(index * 2, letter.as<u8>(), ledger)?
             const wrap = family(index * 2 + 1, letter.as<u8>(), ledger)?
             early plain.key != wrap.key || plain.key == 0 => Option.none
-            early !seen.fresh(plain.key)? || seen.fresh(wrap.key)? => Option.none
+            early !seen.fresh(&plain) || seen.fresh(&wrap) => Option.none
         }
     }
     Option.some(seen.hits == 78)
+}
+
+fn equal(left: &[f64], right: &[f64]) -> bool {
+    for lane in 0..left.len() {
+        early left[lane].bits<u64>() != right[lane].bits<u64>() => false
+    }
+    true
+}
+
+fn exact(words: [u16; 24], graph: code.Graph, ledger: &var budget.Budget) -> Option<bool> {
+    const copy = code.decode(&words)?
+    early !copy.same(&graph) => Option.none
+    let first = unit.create(graph, 0)
+    first.output[0] = 0.5
+    let last = unit.create(copy, 0)
+    last.output[0] = 0.5
+    const input: [f64; 3] = [0.25, 0.5, 0.75]
+    const seed: [f64; 3] = [0.125, 0.25, 0.5]
+    const left = first.forward(&input, ledger)?
+    const right = last.forward(&input, ledger)?
+    early left.value.bits<u64>() != right.value.bits<u64>() => Option.none
+    const low = first.back(unit.Row { input: &input, seed: &seed }, &left, ledger)?
+    const high = last.back(unit.Row { input: &input, seed: &seed }, &right, ledger)?
+    early low.gate.bits<u64>() != high.gate.bits<u64>() => Option.none
+    Option.some(equal(&low.input, &high.input) && equal(&low.output, &high.output) && equal(&low.scale, &high.scale))
+}
+
+fn invalid(cases: &[u16]) -> bool {
+    for index in 0..(cases.len() / 4) {
+        let words: [u16; 24] = [0; 24]
+        words[..4].copy(&cases[(index * 4)..((index + 1) * 4)])
+        early !rejected(code.decode(&words)) => false
+    }
+    true
+}
+
+fn compact(index: usize, ledger: &var budget.Budget) -> Option<bool> {
+    const text = code.text(index)
+    let bytes: [u8; 256] = [0; 256]
+    let raw: [form.Node; 512] = [form.blank(); 512]
+    const size = text.write(&var bytes, 0)
+    const result = form.parse(&bytes[..size], &var raw)?
+    const reduced = code.graph(index, ledger)?
+    const bits = code.bits(&reduced.nodes, reduced.count)
+    Option.some(bits == 10 && bits < code.bits(&raw, result.used))
 }
 
 fn domain(ledger: &var budget.Budget) -> Option<bool> {
     const one = code.parse("1", ledger)?
     early one.key != 0 || one.tax(32, 256, 8) != 0.0 => Option.none
     const cancel = code.parse("E(E(a,E(E(a,1),1)),1)", ledger)?
-    early cancel.key != 0 => Option.none
+    early cancel.key != 0 || !exact(code.encode(&cancel), cancel, ledger)? => Option.none
+    for index in 0..screen.count {
+        const graph = code.graph(index, ledger)?
+        early !exact(code.encode(&graph), graph, ledger)? => Option.none
+    }
     const plain = code.graph(0, ledger)?
     const demand = code.graph(8, ledger)?
     const guarded = code.graph(9, ledger)?
     early demand.key == plain.key || guarded.key == 0 => Option.none
     early demand.nodes[demand.root].kind != form.Kind.symbol => Option.none
     early guarded.nodes[guarded.root].kind != form.Kind.one => Option.none
+    let seen = code.create(2)
+    let empty = code.create(0)
+    let twin = demand
+    twin.key = plain.key
+    early !seen.fresh(&plain) || !seen.fresh(&twin) || seen.fresh(&twin) => Option.none
+    early seen.hits != 1 || seen.collisions != 2 => Option.none
+    early !seen.fresh(&guarded) || !empty.fresh(&guarded) => Option.none
+    early seen.bypassed != 1 || empty.bypassed != 1 => Option.none
     const sum = code.graph(3, ledger)?
     const reverse = code.graph(20, ledger)?
     early sum.key != reverse.key => Option.none
@@ -55,31 +112,17 @@ fn domain(ledger: &var budget.Budget) -> Option<bool> {
     }
     early !rejected(code.parse("E(a,E(1,E(E(1,1),1)))", ledger)) => Option.none
     early !rejected(code.parse("E(a,)", ledger)) => Option.none
-    let empty = budget.create(0)
-    early !rejected(code.parse("1", &var empty)) => Option.none
-    const text = code.text(7)
-    let bytes: [u8; 256] = [0; 256]
-    let raw: [form.Node; 512] = [form.blank(); 512]
-    const size = text.write(&var bytes, 0)
-    const result = form.parse(&bytes[..size], &var raw)?
-    const reduced = code.graph(7, ledger)?
-    const bits = code.bits(&reduced.nodes, reduced.count)
-    Option.some(bits == 10 && bits < code.bits(&raw, result.used))
-}
-
-fn damaged(result: Option<bool>) -> bool {
-    switch result {
-        Option.none => true
-        Option.some(value) => !value
-    }
+    let spent = budget.create(0)
+    early !rejected(code.parse("1", &var spent)) => Option.none
+    compact(7, ledger)
 }
 
 fn round(width: usize, ledger: &var budget.Budget) -> Option<bool> {
-    const error = unit.check(width, ledger)?
-    early !(error * 100000.0 < 1.0) => Option.none
+    early !(unit.check(width, ledger)? * 100000.0 < 1.0) => Option.none
     let model = wide.create(width)?
     early !model.seed(ledger)? => Option.none
-    let cell = unit.create(code.graph(5, ledger)?, 5)
+    let cell = unit.create(code.parse("E(E(a,E(b,1)),E(c,E(a,1)))", ledger)?, 999)
+    early cell.graph.width != 3 || !exact(code.encode(&cell.graph), cell.graph, ledger)? => Option.none
     for lane in 0..width {
         cell.output[lane] = 0.03125
         model.mass[lane * 256 + 97] = wide.zero + 0.125
@@ -87,34 +130,22 @@ fn round(width: usize, ledger: &var budget.Budget) -> Option<bool> {
     model.store(15, &cell)
     const bytes: [u8; 8] = [97, 98, 97, 99, 98, 97, 100, 97]
     const score = model.evaluate(&bytes, ledger)?
-    const blank: u8 = 0
     let raw = List.filled(1048576, blank)
     const size = model.pack(&var raw, ledger)?
     let restored = wide.create(width)?
     early !restored.restore(&raw[..size], ledger)? => Option.none
+    const saved = restored.load(15, ledger)?
+    early !saved.graph.same(&cell.graph) => Option.none
     const after = restored.evaluate(&bytes, ledger)?
     early after.bits<u32>() != score.bits<u32>() => Option.none
     raw[size / 2] = raw[size / 2] ^ 1
-    early !damaged(restored.restore(&raw[..size], ledger)) => Option.none
+    early ready(restored.restore(&raw[..size], ledger)) => Option.none
+    const place = tape.Slot { width, index: 15 }
+    model.mass[place.tail()] = wide.zero + 0.5
+    const broken = model.pack(&var raw, ledger)?
+    early ready(restored.restore(&raw[..broken], ledger)) => Option.none
     const repeat = restored.evaluate(&bytes, ledger)?
     Option.some(repeat.bits<u32>() == score.bits<u32>())
-}
-
-fn sweep(model: &wide.Model, batch: &wide.Batch, ledger: &var budget.Budget) -> Option<usize> {
-    const size = batch.rows * batch.width
-    let copy = wide.Batch { width: batch.width, rows: batch.rows, labels: List.filled(batch.rows, batch.labels[0]), values: List.filled(size, wide.zero) }
-    copy.labels[..batch.rows].copy(&batch.labels)
-    const start = ledger.used
-    for index in 0..screen.count {
-        const graph = code.graph(index, ledger)?
-        let cell = unit.create(graph, index)
-        cell.output[0] = 0.125
-        copy.values[..size].copy(&batch.values[..size])
-        early !unit.apply(&cell, batch.width, &var copy.values, ledger)? => Option.none
-        const score = copy.score(&model.mass, ledger)?
-        early score < 0.0 => Option.none
-    }
-    Option.some(ledger.used - start)
 }
 
 fn speed(ledger: &var budget.Budget) -> Option<bool> {
@@ -124,20 +155,19 @@ fn speed(ledger: &var budget.Budget) -> Option<bool> {
     model.mass[98] = wide.zero - 0.5
     model.mass[32 * 256 + 97] = wide.zero + 4.0
     model.mass[32 * 256 + 98] = wide.zero + 4.0
-    const letter: u8 = 97
-    let bytes = List.filled(4097, letter)
+    let bytes = List.filled(4097, blank)
     for index in 0..4097 {
         bytes[index] = (97 + index % 2).as<u8>()
     }
     let train = wide.encode(&bytes[..130], 32, 129, ledger)?
     let valid = wide.encode(&bytes[..513], 32, 512, ledger)?
     early !model.trunk(&var train, ledger)? || !model.trunk(&var valid, ledger)? => Option.none
-    const full = sweep(&model, &valid, ledger)?
+    const trial = screen.Trial { train: &train, valid: &valid }
+    const full = trial.sweep(&model, ledger)?
     const start = ledger.used
     const baseline = valid.score(&model.mass, ledger)?
     const cost = ledger.used - start
     const before = ledger.used
-    const trial = screen.Trial { train: &train, valid: &valid }
     const report = trial.run(&var model, ledger)?
     const funnel = ledger.used - before - cost
     early baseline.bits<u64>() != report.base.bits<u64>() => Option.none
@@ -153,19 +183,29 @@ fn ready(result: Option<bool>) -> bool {
     }
 }
 
-fn bridge() -> Option<bool> {
-    let funds = budget.create(10000000000)
-    let ledger = &var funds
+const heat: Text = "Alpha below 20 quiet regime above 20 active regime\nBeta below 80 active regime above 80 quiet regime\n"
+const blank: u8 = 0
+const law: Text = "quiet regime K5 active regime Z9\n"
+
+fn train(text: Text, ledger: &var budget.Budget) -> Option<wide.Model> {
     let model = wide.create(128)?
     early !model.seed(ledger)? => Option.none
     let bytes: [u8; 256] = [0; 256]
-    const heat: Text = "Alpha below 20 quiet regime above 20 active regime\nBeta below 80 active regime above 80 quiet regime\n"
-    const law: Text = "quiet regime K5 active regime Z9\n"
-    const size = heat.write(&var bytes, 0)
+    const size = text.write(&var bytes, 0)
     early !hop.train(false, &var model, &bytes[..size], ledger)? => Option.none
     const length = law.write(&var bytes, 0)
     early !hop.train(true, &var model, &bytes[..length], ledger)? => Option.none
+    Option.some(model)
+}
+
+fn bridge() -> Option<bool> {
+    let funds = budget.create(10000000000)
+    let ledger = &var funds
+    let model = train(heat, ledger)?
+    let bytes: [u8; 256] = [0; 256]
     early hop.count(false, &model) != 2 || hop.count(true, &model) != 2 => Option.none
+    const cell = model.load(16, ledger)?
+    early cell.index != 1 || !cell.graph.power() => Option.none
     const relay = hop.Relay { model: &model }
     const line: Text = "Beta 79\nAlpha reports 20"
     const stop = line.write(&var bytes, 0)
@@ -181,9 +221,8 @@ fn bridge() -> Option<bool> {
     let corpus: [u8; 256] = [0; 256]
     const split = heat.write(&var corpus, 0)
     const extent = law.write(&var corpus, split)
-    const trial = exam.compare(&corpus[..(split + length)], split, ledger)?
+    const trial = exam.compare(&corpus[..(split + extent)], split, ledger)?
     early extent == 0 || trial.full != 100.0 || trial.rate != 100.0 => Option.none
-    const blank: u8 = 0
     let raw = List.filled(1048576, blank)
     const count = model.pack(&var raw, ledger)?
     const before = model.evaluate(&bytes[..rows], ledger)?
@@ -195,15 +234,8 @@ fn bridge() -> Option<bool> {
 fn guard() -> Option<bool> {
     let funds = budget.create(10000000000)
     let ledger = &var funds
-    let model = wide.create(128)?
-    early !model.seed(ledger)? => Option.none
+    let model = train(heat, ledger)?
     let bytes: [u8; 256] = [0; 256]
-    const heat: Text = "Alpha below 20 quiet regime above 20 active regime\nBeta below 80 active regime above 80 quiet regime\n"
-    const law: Text = "quiet regime K5 active regime Z9\n"
-    const size = heat.write(&var bytes, 0)
-    early !hop.train(false, &var model, &bytes[..size], ledger)? => Option.none
-    const length = law.write(&var bytes, 0)
-    early !hop.train(true, &var model, &bytes[..length], ledger)? => Option.none
     const mixed: Text = "quiet regime K5\nquiet regime Z9 active regime K5\nGamma below 42 quiet regime above 42 active regime\n"
     const stop = mixed.write(&var bytes, 0)
     early logic.spikes(&bytes[..stop]) != 0 => Option.none
@@ -212,7 +244,6 @@ fn guard() -> Option<bool> {
     early audit.flagged != 0 || audit.log[0].cost <= 0.0 || audit.log[1].cost <= 0.0 => Option.none
     early audit.log[0].graph != 0 || audit.log[1].graph != 0 => Option.none
     early hop.count(false, &model) != 3 || hop.count(true, &model) != 2 => Option.none
-    const blank: u8 = 0
     let raw = List.filled(1048576, blank)
     const count = model.pack(&var raw, ledger)?
     let copy = wide.create(128)?
@@ -241,15 +272,8 @@ fn answers(text: Text, model: &wide.Model, ledger: &var budget.Budget) -> Option
 fn change() -> Option<bool> {
     let funds = budget.create(10000000000)
     let ledger = &var funds
-    let model = wide.create(128)?
-    early !model.seed(ledger)? => Option.none
+    let model = train("Alpha below 20 quiet regime above 20 active regime\nBeta below 80 quiet regime above 80 active regime\n", ledger)?
     let bytes: [u8; 256] = [0; 256]
-    const heat: Text = "Alpha below 20 quiet regime above 20 active regime\nBeta below 80 quiet regime above 80 active regime\n"
-    const law: Text = "quiet regime K5 active regime Z9\n"
-    const size = heat.write(&var bytes, 0)
-    early !hop.train(false, &var model, &bytes[..size], ledger)? => Option.none
-    const length = law.write(&var bytes, 0)
-    early !hop.train(true, &var model, &bytes[..length], ledger)? => Option.none
     early !answers("Z9\nZ9\nK5\nZ9\n", &model, ledger)? => Option.none
     const start = hop.offset(1)
     const end = hop.offset(hop.capacity * 2)
@@ -259,9 +283,9 @@ fn change() -> Option<bool> {
     const reverse: Text = "Alpha below 120 active regime above 120 quiet regime"
     const missing: Text = "Alpha below 120 quiet regime above 120 unknown regime"
     const flip = reverse.write(&var bytes, 0)
-    early !damaged(board.digest(&bytes[..flip], &var model, ledger)) => Option.none
+    early ready(board.digest(&bytes[..flip], &var model, ledger)) => Option.none
     const gap = missing.write(&var bytes, 0)
-    early !damaged(board.digest(&bytes[..gap], &var model, ledger)) => Option.none
+    early ready(board.digest(&bytes[..gap], &var model, ledger)) => Option.none
     early !answers("Z9\nZ9\nK5\nZ9\n", &model, ledger)? => Option.none
     const update: Text = "1. Module Alpha from 20 Kelvin to 120 Kelvin below 120 quiet regime above 120 active regime\n"
     const count = update.write(&var bytes, 0)
@@ -278,6 +302,12 @@ fn change() -> Option<bool> {
 
 pub fn main() -> i64 {
     let ledger = budget.create(1000000000000)
+    const payload: [u16; 28] = [42, 0, 0, 0, 32, 0, 0, 0, 97, 0, 0, 0, 1, 2084, 0, 0, 7907, 0, 0, 0, 6179, 0, 0, 0, 6243, 6291, 6355, 6419]
+    const order: [u16; 32] = [36, 0, 0, 0, 100, 0, 0, 0, 1, 1, 2086, 0, 1, 2, 102, 0, 1, 6243, 0, 0, 1, 2, 4134, 0, 1, 2, 38, 0, 1, 2, 2086, 1]
+    const roots: [u16; 16] = [1, 0, 0, 0, 33, 36, 0, 0, 33, 0, 6291, 0, 34, 0, 0, 0]
+    const guards: [u16; 20] = [49, 0, 0, 0, 50, 0, 0, 0, 1, 52, 0, 0, 1, 2, 2103, 0, 6243, 6291, 6291, 0]
+    early !invalid(&payload) || !invalid(&order) => 10
+    early !invalid(&roots) || !invalid(&guards) => 11
     early !ready(change()) => 9
     early !ready(guard()) => 8
     early !ready(bridge()) => 7
