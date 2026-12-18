@@ -54,6 +54,7 @@ Page : Self {
 }
 
 fn help() -> i64 {
+    early !mode.put("emlearn bridge BASE_ARCHIVE OUT_ARCHIVE R1_ENTITIES R2_LAWS VAL_UTF8 BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\nemlearn bridge ARCHIVE BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\n") => 1
     early !mode.put("emlearn circuit OUT_ARCHIVE RUNG_TRAIN RUNG_VAL RUNG_BLIND\nemlearn circuit ARCHIVE RUNG_BLIND\n") => 1
     early !mode.put("emlearn absorb BASE_ARCHIVE OUT_ARCHIVE R1 R2 R3_POISON R4 R5 VAL_UTF8 BLIND_UTF8 QA_PROMPTS QA_ANSWERS\nemlearn absorb ARCHIVE BLIND_UTF8 QA_PROMPTS QA_ANSWERS\n") => 1
     early !mode.put("emlearn ruminate BASE_ARCHIVE OUT_ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8\n") => 1
@@ -90,6 +91,7 @@ fn command() -> Option<i64> {
     const main = file.argument(2, &var first)?
     const action = &verb[..head]
     const archive = &first[..main]
+    early (count == 10 || count == 6) && action == "bridge" => Option.some(mode.ready(patch.bridge(archive, count == 10)))
     early (count == 4 || count == 6) && action == "circuit" => Option.some(mode.ready(circuit(archive, count)))
     early count == 4 => Option.none
     early (count == 13 || count == 6) && action == "absorb" => Option.some(mode.ready(read.absorb(archive, count == 13)))
@@ -248,7 +250,7 @@ pub fn main() -> i64 {
     early count == 4 => dispatch()
     early count == 5 || count == 8 => dispatch()
     early count == 3 || count == 6 => dispatch()
-    early count == 7 || count == 9 => dispatch()
+    early count == 7 || count == 9 || count == 10 => dispatch()
     early count == 12 || count == 13 || count == 14 => dispatch()
     early count == 15 => dispatch()
     early count != 2 => reject()

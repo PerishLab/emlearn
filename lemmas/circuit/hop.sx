@@ -1,0 +1,321 @@
+import archive.format
+import circuit.{code, unit, wide}
+import kernel.{budget, scalar}
+import tensor.{pair, pocket}
+
+pub struct Word {
+    pub stop: usize
+    pub kind: usize
+    pub key: usize
+}
+
+Word : Copy {}
+
+fn class(byte: u8) -> usize {
+    early byte >= 65 && byte <= 90 => 1
+    early byte >= 97 && byte <= 122 => 2
+    early byte >= 48 && byte <= 57 => 3
+    0
+}
+
+pub fn word(line: &[u8], start: usize) -> Word {
+    let stop = start
+    let key: usize = 0
+    const kind = class(line[start])
+    for index in start..line.len() {
+        const byte = line[index].as<usize>()
+        const tag = class(line[index])
+        early tag == 0 => break
+        stop += 1
+        early kind == 3 && (tag != 3 || key > 100000000) => Word { stop, kind: 0, key: 0 }
+        key = pick(kind == 3, key * 10 + byte - 48, (key * 257 + byte) % 4294967291)
+    }
+    early stop == start => Word { stop: start + 1, kind: 0, key: 0 }
+    const size = stop - start
+    early size == 2 && kind == 1 && class(line[start + 1]) == 3 => Word { stop, kind: 4, key: line[start].as<usize>() * 256 + line[start + 1].as<usize>() }
+    early kind == 3 => Word { stop, kind, key }
+    early size < 3 => Word { stop, kind: 0, key }
+    early line[start..stop] == "regime" => Word { stop, kind: 5, key }
+    Word { stop, kind, key: (key * 2654435761) % 4294967291 }
+}
+
+pub fn end(data: &[u8], start: usize) -> usize {
+    for index in start..data.len() {
+        early data[index] == 10 => index
+    }
+    data.len()
+}
+
+pub struct Fact {
+    pub key: usize
+    pub limit: usize
+    pub low: usize
+    pub high: usize
+    pub action: usize
+}
+
+Fact : Copy {}
+
+pub fn extract(line: &[u8], cursor: &var usize) -> Fact {
+    let fact = Fact { key: 0, limit: 0, low: 0, high: 0, action: 0 }
+    let prior: usize = 0
+    loop {
+        early (*cursor) >= line.len() => break
+        const start = *cursor
+        const item = word(line, start)
+        *cursor = item.stop
+        fact.key = pick(item.kind == 1 && fact.limit == 0, item.key, fact.key)
+        fact.limit = pick(item.kind == 3, item.key, fact.limit)
+        early item.kind == 4 => Fact { key: fact.low, low: fact.low, high: 0, action: item.key, limit: 0 }
+        prior = pick(item.kind == 2 && item.stop - start >= 5, item.key, prior)
+        early item.kind != 5 && !(line[0] >= 128 && item.kind == 2) => continue
+        fact.high = pick(fact.low == 0, fact.high, prior)
+        fact.low = pick(fact.low == 0, prior, fact.low)
+    }
+    fact
+}
+
+pub fn bit(key: usize, lane: usize) -> f32 {
+    pick(((key >> lane) & 1) == 0, wide.zero + 0.1767766953, wide.zero - 0.1767766953)
+}
+
+pub fn align(key: usize, weights: &[f32]) -> f32 {
+    let total = wide.zero
+    for lane in 0..32 {
+        total = total + bit(key, lane) * weights[lane]
+    }
+    total
+}
+
+pub fn offset(slot: usize) -> usize {
+    35264 + slot * 140
+}
+
+pub fn site(slot: usize) -> usize {
+    (slot / 12 * 2 + slot % 2) * 128 + slot
+}
+
+pub fn count(deep: bool, model: &wide.Model) -> usize {
+    let total: usize = 0
+    const tree = &model.entries
+    const entries = &tree[tree.all()]
+    for slot in (pick(deep, 12, 0))..(pick(deep, 12, 0) + 12) {
+        const start = offset(slot)
+        const active = model.mass[start + 11] != wide.zero
+        early active != (entries[site(slot)].grade >= 3) => 0
+        early !active => continue
+        early model.mass[start + 9] >= wide.zero => 0
+        total += 1
+    }
+    total
+}
+
+fn seek(key: usize, model: &wide.Model, deep: bool) -> usize {
+    for slot in (pick(deep, 12, 0))..(pick(deep, 12, 0) + 12) {
+        const start = offset(slot)
+        early model.mass[start + 11] == wide.zero => slot
+        early align(key, &model.mass[(start + 12)..]) > wide.zero + 0.99 => slot
+    }
+    24
+}
+
+fn response(value: f64, cell: &unit.Unit, ledger: &var budget.Budget) -> Option<f64> {
+    const input: [f64; 1] = [value - cell.scale[1]]
+    const run = cell.forward(&input, ledger)?
+    Option.some(run.value / (run.value + run.gate))
+}
+
+fn fit(law: bool, fact: Fact, ledger: &var budget.Budget) -> Option<unit.Unit> {
+    let cell = unit.create(code.graph(1, ledger)?, 1)
+    early cell.graph.key == 0 => Option.none
+    const upper = pick(law, 1.0, scalar.log(1.0 + fact.limit.as<f64>()))
+    const lower = pick(law, 0.75, scalar.log(scalar.maximum(1.0, fact.limit.as<f64>())))
+    const center = pair.sum(lower.as<f32>(), upper.as<f32>())
+    cell.scale[0] = (4.0 / (upper - lower)).as<f32>().as<f64>()
+    cell.scale[1] = center.scale(wide.zero + 0.5).collapse().as<f64>()
+    const drop = response(lower, &cell, ledger)?
+    const rise = response(upper, &cell, ledger)?
+    const gain = 0.5 - scalar.square(drop) - scalar.square(1.0 - rise)
+    const delta = cell.graph.tax(128, 64, 2) - 64.0 * gain / code.base
+    early !scalar.bounded(delta) || delta >= 0.0 => Option.none
+    cell.scale[2] = delta
+    for lane in 0..32 {
+        cell.output[lane] = bit(fact.key, lane).as<f64>()
+        cell.output[32 + lane] = bit(fact.low, lane).as<f64>()
+        cell.output[64 + lane] = bit(fact.high, lane).as<f64>()
+        early !law => continue
+        const head = fact.action / 256
+        cell.output[32 + lane] = code.sign(head, lane).as<f64>()
+        cell.output[64 + lane] = code.sign(head ^ (fact.action % 256), lane).as<f64>()
+    }
+    Option.some(cell)
+}
+
+fn mark(slot: usize, tree: &var Pool<pocket.Entry>) {
+    let entries = &var tree[tree.all()]
+    entries[site(slot)] = pocket.Entry { left: 0, right: 32, extra: 64, weight: wide.zero, depth: pick(slot < 12, 2, 3), grade: 3 }
+}
+
+fn note(slot: usize, book: &var Pool<format.Record>) {
+    let records = &var book[book.all()]
+    records[site(slot)] = format.Record { scale: 1.0, ratio: 1.0, peak: pick(slot < 12, 2, 3), turns: 0, frozen: true, channel: 2 }
+}
+
+fn same(mass: &[f32], cell: &unit.Unit) -> bool {
+    early mass[8] != cell.scale[1].as<f32>() => false
+    for lane in 0..96 {
+        early mass[12 + lane] != cell.output[lane].as<f32>() => false
+    }
+    true
+}
+
+fn freeze(slot: usize, model: &var wide.Model, cell: &unit.Unit) -> bool {
+    const start = offset(slot)
+    early model.mass[start + 11] != wide.zero => same(&model.mass[start..], cell)
+    model.store(slot + 16, cell)
+    mark(slot, &var model.entries)
+    note(slot, &var model.records)
+    true
+}
+
+pub fn train(deep: bool, model: &var wide.Model, data: &[u8], ledger: &var budget.Budget) -> Option<bool> {
+    early model.shape.columns != 128 || !ledger.charge(data.len() * 512) => Option.none
+    let row: usize = 0
+    loop {
+        early row >= data.len() => break
+        const stop = end(data, row)
+        const line = &data[row..stop]
+        row = stop + 1
+        let cursor: usize = 0
+        loop {
+            early cursor >= line.len() => break
+            const fact = extract(line, &var cursor)
+            early fact.key == 0 || (fact.action != 0) != deep => continue
+            early !deep && (fact.limit == 0 || fact.high == 0) => continue
+            const slot = seek(fact.key, model, deep)
+            early slot == 24 => Option.none
+            const cell = fit(deep, fact, ledger)?
+            early !freeze(slot, model, &cell) => Option.none
+        }
+    }
+    Option.some(count(deep, model) > 0)
+}
+
+pub view Relay {
+    pub model: &wide.Model
+}
+
+Relay : Self {
+    fn scan(self: &Self, line: &[u8], state: &var [f32]) {
+        const model = self.model
+        let cursor: usize = 0
+        loop {
+            early cursor >= line.len() => break
+            const item = word(line, cursor)
+            cursor = item.stop
+            early item.kind == 0 => continue
+            state[127] = pick(item.kind == 3, scalar.log(1.0 + item.key.as<f64>()).as<f32>(), state[127])
+            early item.kind != 1 => continue
+            const slot = seek(item.key, self.model, false)
+            early slot == 24 => continue
+            early model.mass[offset(slot) + 11] == wide.zero => continue
+            for lane in 0..32 {
+                state[lane] = bit(item.key, lane)
+            }
+        }
+    }
+    fn fire(self: &Self, slot: usize, state: &var [f32], ledger: &var budget.Budget) -> Option<bool> {
+        const model = self.model
+        const start = offset(slot)
+        early model.mass[start + 11] == wide.zero => Option.some(true)
+        const deep = slot >= 12
+        const source: usize = pick(deep, 32, 0)
+        let dot: f64 = 0.0
+        for lane in 0..32 {
+            dot = dot + state[source + lane].as<f64>() * model.mass[start + 12 + lane].as<f64>()
+        }
+        early dot < pick(deep, 0.5, 0.99) => Option.some(true)
+        const cell = model.load(slot + 16, ledger)?
+        early cell.graph.key == 0 || cell.scale[2] >= 0.0 => Option.none
+        const gain = response(pick(deep, dot, state[127].as<f64>()), &cell, ledger)?
+        for lane in 0..32 {
+            const low = cell.output[32 + lane]
+            const high = cell.output[64 + lane]
+            const blend = dot * (low + gain * (high - low))
+            const target = pick(deep, 64, 32) + lane
+            state[target] = state[target] + pick(deep, gain * low, blend).as<f32>()
+            early !deep => continue
+            state[96 + lane] = state[96 + lane] + (gain * high).as<f32>()
+        }
+        Option.some(true)
+    }
+    fn read(self: &Self, state: &[f32], prior: usize) -> Option<usize> {
+        const model = self.model
+        let best: usize = 0
+        let peak: f64 = 0.0
+        for byte in 0..256 {
+            let score = model.mass[32768 + byte].as<f64>()
+            for lane in 0..32 {
+                const index = pick(prior == 256, 64, 96) + lane
+                const key = pick(prior == 256, byte, byte ^ prior)
+                const weight = model.mass[index * 256 + byte] + code.sign(key, lane) * 8.0
+                score = score + weight.as<f64>() * state[index].as<f64>()
+            }
+            early !scalar.bounded(score) => Option.none
+            early byte > 0 && score <= peak => continue
+            peak = score
+            best = byte
+        }
+        Option.some(best)
+    }
+    pub fn answer(self: &Self, line: &[u8], ledger: &var budget.Budget) -> Option<usize> {
+        const model = self.model
+        early model.shape.columns != 128 || !ledger.charge(32768 + line.len() * 512) => Option.none
+        let state: [f32; 128] = [0.0; 128]
+        let start: usize = 0
+        for index in 0..line.len() {
+            start = pick(line[index] == 10, index + 1, start)
+        }
+        self.scan(&line[start..], &var state)
+        for level in 0..4 {
+            state[127] = pick(level == 2, wide.zero, state[127])
+            for index in 0..6 {
+                const slot = level / 2 * 12 + 2 * index + level % 2
+                early !self.fire(slot, &var state, ledger)? => Option.none
+            }
+        }
+        const head = self.read(&state, 256)?
+        const tail = self.read(&state, head)?
+        Option.some(head * 256 + tail)
+    }
+}
+
+pub fn wipe(group: usize, mass: &var [f32]) {
+    for slot in (group * 12)..(group * 12 + 12) {
+        const start = offset(slot)
+        for index in 0..12 {
+            mass[start + index] = wide.zero
+        }
+    }
+}
+
+pub fn overlap(query: &[u8], line: &[u8]) -> usize {
+    let score: usize = 0
+    let cursor: usize = 0
+    loop {
+        early cursor >= query.len() => break
+        const item = word(query, cursor)
+        cursor = item.stop
+        early item.kind == 0 => continue
+        let index: usize = 0
+        loop {
+            early index >= line.len() => break
+            const token = word(line, index)
+            index = token.stop
+            early item.key != token.key || item.kind != token.kind => continue
+            score += pick(item.kind == 1, 4, 1)
+            break
+        }
+    }
+    score
+}

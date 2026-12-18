@@ -1,4 +1,4 @@
-import circuit.{code, screen, unit, wide}
+import circuit.{code, duel, hop, screen, unit, wide}
 import emlearn.form
 import kernel.budget
 
@@ -153,8 +153,48 @@ fn ready(result: Option<bool>) -> bool {
     }
 }
 
+fn bridge() -> Option<bool> {
+    let funds = budget.create(10000000000)
+    let ledger = &var funds
+    let model = wide.create(128)?
+    early !model.seed(ledger)? => Option.none
+    let bytes: [u8; 256] = [0; 256]
+    const heat: Text = "Alpha below 20 quiet regime above 20 active regime\nBeta below 80 active regime above 80 quiet regime\n"
+    const law: Text = "quiet regime K5 active regime Z9\n"
+    const size = heat.write(&var bytes, 0)
+    early !hop.train(false, &var model, &bytes[..size], ledger)? => Option.none
+    const length = law.write(&var bytes, 0)
+    early !hop.train(true, &var model, &bytes[..length], ledger)? => Option.none
+    early hop.count(false, &model) != 2 || hop.count(true, &model) != 2 => Option.none
+    const relay = hop.Relay { model: &model }
+    const line: Text = "Beta 79\nAlpha reports 20"
+    const stop = line.write(&var bytes, 0)
+    const answer = relay.answer(&bytes[..stop], ledger)?
+    early answer != 90 * 256 + 57 => Option.none
+    const prompts: Text = "Beta 81\nAlpha 19\nAlpha 20\nBeta 79\n"
+    const answers: Text = "K5\nK5\nZ9\nZ9\n"
+    let labels: [u8; 64] = [0; 64]
+    const rows = prompts.write(&var bytes, 0)
+    const keys = answers.write(&var labels, 0)
+    const exam = duel.Exam { prompts: &bytes[..rows], answers: &labels[..keys] }
+    early exam.score(&model, false, ledger)? != 100.0 => Option.none
+    let corpus: [u8; 256] = [0; 256]
+    const split = heat.write(&var corpus, 0)
+    const extent = law.write(&var corpus, split)
+    const trial = exam.compare(&corpus[..(split + length)], split, ledger)?
+    early extent == 0 || trial.full != 100.0 || trial.rate != 100.0 => Option.none
+    const blank: u8 = 0
+    let raw = List.filled(1048576, blank)
+    const count = model.pack(&var raw, ledger)?
+    const before = model.evaluate(&bytes[..rows], ledger)?
+    const result = exam.replay(duel.Test { raw: &raw[..count], blind: &bytes[..rows] }, ledger)?
+    early before.bits<u32>() != result.loss.as<f32>().bits<u32>() => Option.none
+    Option.some(result.score == 100.0 && result.shallow == 0.0 && result.late == 0.0)
+}
+
 pub fn main() -> i64 {
     let ledger = budget.create(1000000000000)
+    early !ready(bridge()) => 7
     early !ready(symbols(&var ledger)) => 1
     early !ready(domain(&var ledger)) => 2
     early !ready(round(32, &var ledger)) => 3
