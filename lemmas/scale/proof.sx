@@ -1,0 +1,208 @@
+import circuit.{code, screen, unit, wide}
+import kernel.{budget, scalar}
+import scale.{fit, grid, head, meter, model}
+import stack.step
+import tensor.{matrix, pair}
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+
+pub fn pass(value: Option<bool>) -> bool {
+    switch value {
+        Option.none => false
+        Option.some(clean) => clean
+    }
+}
+
+fn sample(seed: bool) -> [f32; 8] {
+    const inputs: [f32; 8] = [0.375, 0.875, 0.25, 0.625, 0.5, 0.125, 0.375, 0.75]
+    const seeds: [f32; 8] = [0.25, 0.875, 0.5, 0.125, 0.375, 0.25, 0.625, 0.5]
+    early seed => seeds
+    inputs
+}
+
+fn perturb(index: usize, step: f32, net: &var model.Model) -> Option<f64> {
+    const target = net.tail() + index % 8
+    const saved = net.weights[target]
+    let values = sample(false)
+    let plain: [f32; 8] = [zero; 8]
+    let gauge = meter.open(fit.limit)
+    net.weights[target] = saved + pick(index < 8, step, zero)
+    values[index % 8] = values[index % 8] + pick(index < 8, zero, step)
+    const valid = head.lift(&var values, &var plain, net, &var gauge)
+    net.weights[target] = saved
+    early !pass(valid) => Option.none
+    const seed = sample(true)
+    let sum: f64 = 0.0
+    for lane in 0..8 {
+        sum = sum + seed[lane].as<f64>() * values[lane].as<f64>()
+    }
+    Option.some(sum)
+}
+
+fn check(initial: bool, net: &var model.Model) -> Option<bool> {
+    const cell = net.gains()
+    const graph = cell.graph.key != 0
+    const spare = 3 - cell.graph.width
+    let gauge = meter.open(fit.limit)
+    let values = sample(false)
+    let plain: [f32; 8] = [zero; 8]
+    let slopes: [f32; 8] = [zero; 8]
+    let seed = sample(true)
+    early !head.lift(&var values, &var plain, net, &var gauge)? => Option.none
+    early gauge.slot != 2 * (4 + spare) => Option.none
+    let ledger = budget.create(fit.limit)
+    for row in 0..pick(initial, 2, 0) {
+        let input: [f64; 4] = [0.0; 4]
+        for lane in 0..4 {
+            input[lane] = plain[row * 4 + lane].as<f64>()
+        }
+        const value = cell.forward(&input, &var ledger)?.value
+        for lane in 0..4 {
+            const index = row * 4 + lane
+            early values[index] != plain[index] + (cell.output[lane] * value).as<f32>() => Option.none
+        }
+    }
+    early !head.drop(head.Slot { plain: &var plain, seeds: &var seed, slopes: &var slopes, meter: &var gauge }, net)? => Option.none
+    const cost = pick(graph, 4 + cell.edges() + 8 + 3 * spare, 7)
+    early gauge.slot != 2 * (4 + spare + cost) => Option.none
+    const step: f32 = 0.0009765625
+    for index in 0..16 {
+        const high = perturb(index, step, net)?
+        const low = perturb(index, zero - step, net)?
+        const numeric = (high - low) / (2.0 * step.as<f64>())
+        const exact = pick(index < 8, slopes[index % 8], seed[index % 8]).as<f64>()
+        early !scalar.bounded(numeric) || !scalar.bounded(exact) || scalar.absolute(exact) < 0.001 => Option.none
+        early scalar.absolute(numeric - exact) > 0.0002 * (1.0 + scalar.absolute(exact)) => Option.none
+    }
+    Option.some(true)
+}
+
+fn empty(value: Option<bool>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(item) => false
+    }
+}
+
+fn reject(limit: usize, net: &model.Model) -> bool {
+    let gauge = meter.open(limit)
+    let values = sample(false)
+    let plain = sample(false)
+    let slopes: [f32; 8] = [zero; 8]
+    let seed = sample(true)
+    early !empty(head.lift(&var values, &var plain, net, &var gauge)) => false
+    gauge = meter.open(limit)
+    empty(head.drop(head.Slot { plain: &var plain, seeds: &var seed, slopes: &var slopes, meter: &var gauge }, net))
+}
+
+fn tail(width: usize) -> Option<bool> {
+    let ledger = budget.create(fit.limit)
+    let cell = unit.create(code.blank(), 0)
+    for item in 0..pick(width == 0, 0, 1) {
+        cell.graph = code.graph(pick(width == 1, 0, 10), &var ledger)?
+    }
+    early cell.graph.width != width || (cell.graph.key == 0) != (width == 0) => Option.none
+    let net = model.create(grid.Point { tier: grid.Tier { width: 4, depth: 1 }, data: 2, screen: width != 0 }, 2)?
+    early net.weights.len() != net.tail() + 8 => Option.none
+    cell.lanes = [2, 3, 0]
+    cell.gate = 0.25
+    cell.output[0] = 0.5
+    cell.output[1] = 0.375
+    cell.output[2] = 0.25
+    cell.output[3] = 0.75
+    cell.scale = [0.5, 0.75, 0.25]
+    net.keep(cell)
+    early !check(false, &var net)? => Option.none
+    early !reject(1, &net) => Option.none
+    const last = net.tail() + 6
+    net.weights[last] = zero / zero
+    early !reject(fit.limit, &net) => Option.none
+    early width == 0 => Option.some(true)
+    for slot in width..3 {
+        cell.scale[slot] = 0.0
+    }
+    net.keep(cell)
+    check(true, &var net)
+}
+
+fn starved() -> Option<bool> {
+    let poor = meter.open(3)
+    early poor.point(meter.Kind.linear, 2) || !poor.ledger.exhausted || poor.total() != 0 => Option.none
+    early poor.point(meter.Kind.plain, 1) => Option.none
+    let gauge = meter.open(864)
+    const inputs = List.filled(32, zero + 0.5)
+    const weights = List.filled(64, zero + 0.25)
+    let output = List.filled(32, zero)
+    const plane = matrix.Grid { batches: 1, rows: 4, inner: 8, columns: 8 }
+    const large = matrix.Grid { rows: 32769, ..plane }
+    early gauge.product(large, matrix.Product { left: &inputs, right: &weights, output: &var output }) => Option.none
+    early gauge.ledger.used != 0 => Option.none
+    for round in 0..3 {
+        early !gauge.product(plane, matrix.Product { left: &inputs, right: &weights, output: &var output }) => Option.none
+    }
+    early gauge.product(plane, matrix.Product { left: &inputs, right: &weights, output: &var output }) => Option.none
+    early gauge.dense != 768 || gauge.ledger.used != 864 || !gauge.ledger.exhausted => Option.none
+    Option.some(true)
+}
+
+fn sparse() -> Option<bool> {
+    let gauge = meter.open(100)
+    const rates: [f32; 4] = [0.5, 0.0, 0.0, 0.0]
+    const gaps: [f32; 4] = [1.0, 1.0, 0.0, 1.0]
+    let slopes: [f32; 4] = [0.0; 4]
+    let down: [f32; 4] = [0.0; 4]
+    let steps: [f32; 4] = [0.0; 4]
+    early gauge.bound(&var slopes, 1.0) != zero || gauge.extra.update != 0 => Option.none
+    const echo = step.Echo { rates: &rates, deltas: &gaps, position: &gaps, speed: &gaps, seeds: &gaps }
+    early !gauge.rewind([2, 2], echo, step.Drift { down: &var down, rate: &var slopes, steps: &var steps }) => Option.none
+    Option.some(gauge.drift == 4 * 2 + 6 && gauge.ledger.used == 22)
+}
+
+fn base() -> Option<bool> {
+    let model = wide.create(32)?
+    const train = wide.Batch { width: 32, rows: 4, labels: List.filled(4, blank), values: List.filled(128, zero) }
+    const valid = wide.Batch { width: 32, rows: 512, labels: List.filled(512, blank), values: List.filled(16384, zero) }
+    let gauge = meter.open(fit.limit)
+    const result = gauge.screen(screen.Trial { train: &train, valid: &valid }, &var model)?
+    early result.tested != 0 || result.kept != 0 => Option.none
+    let ledger = budget.create(fit.limit)
+    let seen = code.create(128)
+    let count: usize = 0
+    for index in 0..screen.count {
+        const graph = code.graph(index, &var ledger)?
+        early !seen.fresh(&graph) || graph.key == 0 => continue
+        count += 1
+    }
+    const cost = 512 * 32 * 256 + 4 * 32 * (256 + 256 + 1) + count * (4 * 32 + 8)
+    early count == 0 || gauge.extra.screen != cost || gauge.extra.other != gauge.extra.trial => Option.none
+    Option.some(gauge.ledger.used == cost + gauge.extra.trial)
+}
+
+fn round(left: f32, right: f32, prior: f32, expected: u32) -> bool {
+    let values = List.filled(8, zero)
+    const product = f32x8.splat(left).fma(f32x8.splat(right), f32x8.splat(prior))
+    product.store(&var values, 0)
+    const term = pair.fused(pair.Operands { left, right }, prior)
+    values[1] = term
+    values[0].bits<u32>() == expected && values[1].bits<u32>() == expected
+}
+
+fn corners() -> bool {
+    const first: f32 = 1.000244140625
+    const next: f32 = 1.000732421875
+    const tiny: f32 = 8.673617379884035e-19
+    early !round(first, first, zero, 0x3f801000) => false
+    early !round(first, first, tiny, 0x3f801001) => false
+    early !round(first, first, zero - tiny, 0x3f801000) => false
+    early !round(zero - first, first, zero - tiny, 0xbf801001) => false
+    early !round(next, first, zero, 0x3f802002) => false
+    early !round(next, first, zero - tiny, 0x3f802001) => false
+    round(first, first, zero - first, 0x39800800)
+}
+
+pub fn verify() -> bool {
+    early !corners() => false
+    early !pass(starved()) || !pass(sparse()) || !pass(base()) => false
+    pass(tail(0)) && pass(tail(1)) && pass(tail(2))
+}

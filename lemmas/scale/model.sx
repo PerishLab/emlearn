@@ -1,0 +1,126 @@
+import circuit.{code, unit}
+import kernel.scalar
+import scale.grid
+import stack.{layer, step}
+import tensor.pair
+
+pub const rows: usize = 64
+const zero: f32 = 0.0
+
+pub struct Model {
+    pub point: grid.Point
+    pub shape: layer.Shape
+    pub weights: List<f32>
+    pub table: List<f32>
+    pub cells: Pool<unit.Unit>
+    pub live: bool
+}
+
+pub fn create(point: grid.Point, length: usize) -> Option<Model> {
+    const width = point.tier.width
+    const depth = point.tier.depth
+    const shape = layer.Shape { depth, rows: length, columns: width, floor: 0.00001, tube: 0.02, gain: 0.5 }
+    let model = Model { point, shape, weights: List.filled(point.tier.weights(), zero), table: List.filled(grid.classes * width, zero), cells: Pool.new<unit.Unit>(), live: false }
+    const handle: Id<unit.Unit> = model.cells <- unit.create(code.blank(), 0)
+    early handle.index() != 0 => Option.none
+    model.seed()
+    Option.some(model)
+}
+
+Model : Self {
+    pub fn stride(self: &Self) -> usize {
+        step.stride(self.point.tier.width)
+    }
+    pub fn span(self: &Self) -> usize {
+        self.stride() + self.point.tier.width
+    }
+    pub fn head(self: &Self) -> usize {
+        self.point.tier.trunk()
+    }
+    pub fn bias(self: &Self) -> usize {
+        self.head() + self.point.tier.width * grid.classes
+    }
+    pub fn tail(self: &Self) -> usize {
+        self.bias() + grid.classes
+    }
+    pub fn gains(self: &Self) -> unit.Unit {
+        const width = self.point.tier.width
+        const base = self.tail()
+        const pool = &self.cells
+        const whole = pool.all()
+        const items = &pool[whole]
+        let cell = items[0]
+        for lane in 0..width {
+            cell.output[lane] = self.weights[base + lane].as<f64>()
+        }
+        for slot in 0..3 {
+            cell.scale[slot] = self.weights[base + width + slot].as<f64>()
+        }
+        cell.gate = self.weights[base + width + 3].as<f64>()
+        cell
+    }
+    pub fn keep(self: &var Self, cell: unit.Unit) {
+        const width = self.point.tier.width
+        const base = self.tail()
+        let pool = &var self.cells
+        const whole = pool.all()
+        let items = &var pool[whole]
+        items[0] = cell
+        for lane in 0..width {
+            self.weights[base + lane] = cell.output[lane].as<f32>()
+        }
+        for slot in 0..3 {
+            self.weights[base + width + slot] = cell.scale[slot].as<f32>()
+        }
+        self.weights[base + width + 3] = cell.gate.as<f32>()
+        self.live = true
+    }
+    pub fn lift(self: &Self, carry: &var [pair.Carry]) {
+        for index in self.tail()..self.weights.len() {
+            carry[index] = pair.lift(self.weights[index])
+        }
+    }
+    fn seed(self: &var Self) {
+        const width = self.point.tier.width
+        const span = self.span()
+        const spread: f32 = (zero + 0.2) / width.as<f32>().sqrt()
+        let state: u64 = 0x51a7c3d9e1b2f043
+        for level in 0..self.point.tier.depth {
+            const base = level * span
+            for channel in 0..width {
+                self.weights[base + channel] = zero + 1.0
+                self.weights[base + width + channel * 2] = ((channel % 8) / 2).as<f32>() * 2.5 + 0.5
+                self.weights[base + width + channel * 2 + 1] = ((channel / 8) % 8 + 1).as<f32>() * 1.6
+                self.weights[base + self.stride() + channel] = zero + 0.05
+            }
+            for cell in 0..(width * width) {
+                const lead: f32 = pick(cell / width == cell % width, 0.25, zero)
+                self.weights[base + width * 3 + cell] = lead + scalar.centered(&var state).as<f32>() * spread
+            }
+        }
+        const scale: f32 = (zero + 0.5) / width.as<f32>().sqrt()
+        for cell in 0..(width * grid.classes) {
+            self.weights[self.head() + cell] = scalar.centered(&var state).as<f32>() * scale
+            self.table[cell] = scalar.centered(&var state).as<f32>()
+        }
+    }
+    pub fn prior(self: &var Self, data: &[u8]) {
+        let counts: [usize; 256] = [1; 256]
+        for index in 1..data.len() {
+            counts[data[index].as<usize>()] += 1
+        }
+        const total = (data.len() + 255).as<f64>()
+        for class in 0..grid.classes {
+            self.weights[self.bias() + class] = scalar.log(counts[class].as<f64>() / total).as<f32>()
+        }
+    }
+    pub fn encode(self: &Self, bytes: &[u8], inputs: &var [f32]) -> bool {
+        const width = self.point.tier.width
+        early inputs.len() < bytes.len() * width => false
+        for index in 0..bytes.len() {
+            const code = bytes[index].as<usize>() * width
+            inputs[(index * width)..((index + 1) * width)].copy(&self.table[code..(code + width)])
+        }
+        true
+    }
+}

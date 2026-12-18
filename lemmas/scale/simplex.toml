@@ -1,0 +1,14 @@
+schema = "simplex.lemma/v1"
+
+[lemma]
+scope = "perish"
+name = "scale"
+version = "0.1.0"
+channel = "stable"
+
+[deps]
+kernel = { workspace = true }
+tensor = { workspace = true }
+stack = { workspace = true }
+archive = { workspace = true }
+circuit = { workspace = true }

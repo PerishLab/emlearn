@@ -1,14 +1,17 @@
 import bench
 import corpus
-import device.{engine, wide}
+import device.{engine, wide, worker}
 import emlearn.form
 import file
+import gpu
 import kernel.budget
 import mode
 import patch
 import pure
 import read
 import recall
+import scale.{grid, head, model}
+import tensor.matrix
 import write
 
 const blank: u8 = 0
@@ -62,7 +65,7 @@ fn help() -> i64 {
     early !mode.put("emlearn ruminate BASE_ARCHIVE OUT_ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8\n") => 1
     early !mode.put("emlearn read ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8 LONG_UTF8 [full|micro]\nemlearn read ARCHIVE BLIND_UTF8 LONG_UTF8\n") => 1
     early !mode.put("emlearn EXPR\nEXPR = 1 | a..z | E(EXPR,EXPR)\nE(a,b) = exp(a) - ln(b). Real expressions only. All requirements apply.\nMaximum depth 64, 4095 input bytes, 512 nodes. Try E(1,x).\nemlearn inspect ARCHIVE\nemlearn infer ARCHIVE AUDIO IMAGE SYMBOL\nemlearn train ARCHIVE AUDIO IMAGE SYMBOL\n") => 1
-    early !mode.put("emlearn scale ARCHIVE WAV PGM TXT full|micro\nemlearn map ARCHIVE BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn bench ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT [MASKED_WAV MASKED_PGM MASKED_TXT] TRAP_WAV TRAP_PGM TRAP_TXT\n") => 1
+    early !mode.put("emlearn scale ARCHIVE WAV PGM TXT full|micro\nemlearn grid CORPUS_UTF8 TABLE_TSV CLOCK_TSV STATE_BIN full|small|POINT\nemlearn grid CORPUS_UTF8 STATE_BIN TABLE_TSV check\nemlearn map ARCHIVE BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn bench ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT [MASKED_WAV MASKED_PGM MASKED_TXT] TRAP_WAV TRAP_PGM TRAP_TXT\n") => 1
     early !mode.put("emlearn write ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT\nemlearn recall ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT\nemlearn patch BASE PATCHED ST_WAV ST_PGM ST_TXT TE_WAV TE_PGM TE_TXT BL_WAV BL_PGM BL_TXT [shift|raw]\n") => 1
     0
 }
@@ -83,6 +86,52 @@ fn display(input: &[u8]) -> i64 {
             0
         }
     }
+}
+
+view Local {
+    workers: usize
+    remote: &var [f32]
+    proof: head.Audit
+}
+
+Local : head.Probe {
+    fn take(self: &var Local) -> head.Audit {
+        const result = self.proof
+        self.proof.clear()
+        result
+    }
+    fn check(self: &var Local, plane: matrix.Grid, product: matrix.Product) -> bool {
+        early self.workers < 2 || plane.rows < self.workers || plane.columns % 8 != 0 => false
+        early !worker.multiply(plane, matrix.Product { left: product.left, right: product.right, output: self.remote }, self.workers, &var self.proof.ledger) => false
+        self.proof.accept(plane, product.output, self.remote)
+    }
+}
+
+fn shared() -> bool {
+    early gpu.count() != 0 => false
+    switch gpu.open(0) {
+        Result.ok(card) => false
+        Result.err(kind) => kind == Fault.alien
+    }
+}
+
+fn survey(session: &mode.Session, paths: corpus.Paths, remote: &var [f32]) -> Option<i64> {
+    early session.host.accelerated() => mode.sweep(session, paths, remote)
+    early !shared() => Option.none
+    const host = session.host
+    const workers = host.workers
+    let team = Local { workers, remote, proof: head.start() }
+    Option.some(mode.ready(corpus.survey(session.selector, paths, "worker-simd", &var team)))
+}
+
+fn sweep(selector: &[u8], paths: corpus.Paths) -> Option<i64> {
+    const host = engine.open(4)
+    const zero: f32 = 0.0
+    let remote = List.filled(model.rows * grid.classes, zero)
+    const session = mode.Session { host: &host, selector }
+    const status = survey(&session, paths, &var remote)
+    early !engine.close(host) => Option.none
+    status
 }
 
 fn command() -> Option<i64> {
@@ -116,16 +165,19 @@ fn command() -> Option<i64> {
     early count == 12 && action == "bench" => compare(1, paths)
     early (count == 13 || count == 14) && action == "patch" => repair(archive, &second[..sound], &third[..picture], &last[..text])
     early count == 15 && action == "bench" => compare(2, paths)
-    early count == 7 && action == "scale" => scale(paths)
+    early count == 7 => scale(action, paths)
     early count != 6 => Option.none
+    early action == "grid" => Option.some(mode.ready(corpus.verify(paths)))
     early action == "infer" => Option.some(mode.evaluate(paths))
     early action == "train" => Option.some(mode.build(paths))
     Option.none
 }
 
-fn scale(paths: corpus.Paths) -> Option<i64> {
+fn scale(action: &[u8], paths: corpus.Paths) -> Option<i64> {
     let name = List.filled(capacity, blank)
     const size = file.argument(6, &var name)?
+    early action == "grid" => sweep(&name[..size], paths)
+    early action != "scale" => Option.none
     Option.some(bench.scale(&name[..size], paths))
 }
 

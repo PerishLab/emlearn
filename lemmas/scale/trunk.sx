@@ -1,0 +1,159 @@
+import scale.{meter, model}
+import stack.{layer, step}
+import tensor.{matrix, pair}
+
+const zero: f32 = 0.0
+
+pub view Pass {
+    pub inputs: &[f32]
+    pub outputs: &var [f32]
+    pub cache: &var [f32]
+    pub meter: &var meter.Meter
+}
+
+pub view Trace {
+    pub seeds: &var [f32]
+    pub slopes: &var [f32]
+    pub cache: &[f32]
+    pub meter: &var meter.Meter
+}
+
+view Run {
+    shape: layer.Shape
+    weights: &[f32]
+    outputs: &var [f32]
+    meter: &var meter.Meter
+}
+
+view Back {
+    shape: layer.Shape
+    weights: &[f32]
+    seeds: &var [f32]
+    slopes: &var [f32]
+    meter: &var meter.Meter
+}
+
+view Soft {
+    inputs: &[f32]
+    gains: &[f32]
+    values: &var [f32]
+}
+
+view Spread {
+    inputs: &[f32]
+    gains: &[f32]
+    seeds: &[f32]
+    down: &var [f32]
+    weights: &var [f32]
+}
+
+fn slot(soft: Soft, columns: usize, gauge: &var meter.Meter) -> bool {
+    const size = soft.values.len()
+    early soft.gains.len() < columns || soft.inputs.len() < size || !gauge.point(meter.Kind.soft, size) => false
+    for index in 0..size {
+        const value = soft.inputs[index]
+        soft.values[index] = soft.gains[index % columns] * value / (zero + 1.0 + value.abs())
+    }
+    step.bounded(soft.values, size)
+}
+
+fn spread(spread: Spread, columns: usize, gauge: &var meter.Meter) -> bool {
+    const size = spread.down.len()
+    early spread.gains.len() < columns || !step.clear(spread.weights, columns) => false
+    early !gauge.point(meter.Kind.spread, size) => false
+    for index in 0..size {
+        const value = spread.inputs[index]
+        const soft = zero + 1.0 + value.abs()
+        const column = index % columns
+        spread.down[index] = spread.seeds[index] * spread.gains[column] / (soft * soft)
+        spread.weights[column] = spread.weights[column] + spread.seeds[index] * value / soft
+    }
+    step.bounded(spread.down, size) && step.bounded(spread.weights, columns)
+}
+
+fn block(run: Run, store: &var [f32]) -> bool {
+    const shape = run.shape
+    const width = shape.columns
+    const size = shape.rows * width
+    const mix = width * 3
+    const stride = mix + width * width
+    const scale = (&shape).scale()
+    let drive = List.filled(size, zero)
+    let branch = List.filled(size, zero)
+    const deltas = List.filled(size, zero + 1.0)
+    store[..size].copy(&run.outputs[..size])
+    const extent = matrix.Extent { rows: shape.rows, columns: width, floor: shape.floor }
+    early !run.meter.reduce(extent, matrix.Norm { inputs: &run.outputs[..size], weights: &run.weights[..width], outputs: &var drive, scales: &var store[(size * 4)..(size * 4 + shape.rows)] }) => false
+    early !run.meter.wave([shape.rows, width], step.Wave { rates: &run.weights[width..mix], deltas: &deltas, drive: &drive, position: &var store[size..(size * 2)], speed: &var store[(size * 2)..(size * 3)] }) => false
+    const grid = matrix.Grid { batches: 1, rows: shape.rows, inner: width, columns: width }
+    early !run.meter.product(grid, matrix.Product { left: &store[size..(size * 2)], right: &run.weights[mix..stride], output: &var store[(size * 3)..(size * 4)] }) => false
+    early !slot(Soft { inputs: &store[(size * 3)..(size * 4)], gains: &run.weights[stride..(stride + width)], values: &var branch }, width, run.meter) => false
+    early !run.meter.point(meter.Kind.add, size) => false
+    for index in 0..size {
+        run.outputs[index] = run.outputs[index] + scale * (store[size * 3 + index] + branch[index])
+        early !pair.bounded(run.outputs[index]) => false
+    }
+    true
+}
+
+fn unwind(back: Back, store: &[f32]) -> bool {
+    const shape = back.shape
+    const width = shape.columns
+    const size = shape.rows * width
+    const mix = width * 3
+    const stride = mix + width * width
+    const scale = (&shape).scale()
+    let pull = List.filled(size, zero)
+    let down = List.filled(size, zero)
+    let work = List.filled(size, zero)
+    let side = List.filled(size, zero)
+    let steps = List.filled(size, zero)
+    const deltas = List.filled(size, zero + 1.0)
+    early !back.meter.point(meter.Kind.plain, size) => false
+    for index in 0..size {
+        pull[index] = scale * back.seeds[index]
+    }
+    early !spread(Spread { inputs: &store[(size * 3)..(size * 4)], gains: &back.weights[stride..(stride + width)], seeds: &pull, down: &var down, weights: &var back.slopes[stride..(stride + width)] }, width, back.meter) => false
+    early !back.meter.point(meter.Kind.add, size) || !step.add(&var pull, &down, 1.0) => false
+    const grid = matrix.Grid { batches: 1, rows: shape.rows, inner: width, columns: width }
+    early !back.meter.back(grid, step.Span { left: &store[size..(size * 2)], right: &back.weights[mix..stride], seeds: &pull, down: &var down, kernel: &var back.slopes[mix..stride] }) => false
+    const echo = step.Echo { rates: &back.weights[width..mix], deltas: &deltas, position: &store[size..(size * 2)], speed: &store[(size * 2)..(size * 3)], seeds: &down }
+    early !back.meter.rewind([shape.rows, width], echo, step.Drift { down: &var work, rate: &var back.slopes[width..mix], steps: &var steps }) => false
+    const extent = matrix.Extent { rows: shape.rows, columns: width, floor: shape.floor }
+    early !back.meter.norm(extent, layer.Norm { inputs: &store[..size], weights: &back.weights[..width], scales: &store[(size * 4)..(size * 4 + shape.rows)], seeds: &work, down: &var side, scale: &var back.slopes[..width] }) => false
+    back.meter.point(meter.Kind.add, size) && step.add(back.seeds, &side, 1.0)
+}
+
+pub fn forward(net: &model.Model, pass: Pass) -> bool {
+    const shape = net.shape
+    const width = shape.columns
+    const size = shape.rows * width
+    const span = net.span()
+    const frame = size * 4 + shape.rows
+    early pass.inputs.len() < size || pass.outputs.len() < size => false
+    early pass.cache.len() < shape.depth * frame => false
+    pass.outputs[..size].copy(&pass.inputs[..size])
+    for level in 0..shape.depth {
+        const base = level * span
+        const run = Run { shape, weights: &net.weights[base..(base + span)], outputs: pass.outputs, meter: pass.meter }
+        early !block(run, &var pass.cache[(level * frame)..((level + 1) * frame)]) => false
+    }
+    true
+}
+
+pub fn backward(net: &model.Model, trace: Trace) -> bool {
+    const shape = net.shape
+    const width = shape.columns
+    const size = shape.rows * width
+    const span = net.span()
+    const frame = size * 4 + shape.rows
+    early trace.seeds.len() < size || trace.slopes.len() < shape.depth * span => false
+    early trace.cache.len() < shape.depth * frame => false
+    for offset in 0..shape.depth {
+        const level = shape.depth - 1 - offset
+        const base = level * span
+        const back = Back { shape, weights: &net.weights[base..(base + span)], seeds: trace.seeds, slopes: &var trace.slopes[base..(base + span)], meter: trace.meter }
+        early !unwind(back, &trace.cache[(level * frame)..((level + 1) * frame)]) => false
+    }
+    true
+}

@@ -1,0 +1,125 @@
+import archive.report
+import scale.{grid, meter}
+
+const scale: f64 = 1000000.0
+const places: usize = 6
+
+pub struct Tally {
+    pub table: [usize; 3]
+    pub tested: usize
+    pub kept: usize
+    pub index: usize
+    pub passed: bool
+}
+
+Tally : Copy {}
+
+pub struct Row {
+    pub point: grid.Point
+    pub meter: meter.Meter
+    pub loss: f32
+    pub train: f32
+    pub tally: Tally
+    pub identity: [u64; 2]
+}
+
+Row : Copy {}
+
+fn stamp(page: &var report.Page) -> bool {
+    page.put("arm\twidth\tdepth\td\tmillis\n")
+    !page.failed
+}
+
+pub fn header(page: &var report.Page, clock: bool) -> bool {
+    early clock => stamp(page)
+    page.put("arm\twidth\tdepth\tn\td\tc\tdense\tscale\tdrift\tslot\t")
+    page.put("screen\tupdate\tother\ttrial\tused\ttrain\tbpb\tbits\t")
+    page.put("hits\tcollisions\tbypassed\ttested\tkept\t")
+    page.put("graph\tpassed\tdata\tholdout\n")
+    !page.failed
+}
+
+pub fn bounded(value: f32) -> bool {
+    const bits = value.bits<u32>()
+    (bits >> 23) & 0xff != 0xff
+}
+
+fn decimal(value: f32, page: &var report.Page) {
+    const fixed = (value.as<f64>() * scale + 0.5).as<u64>()
+    const whole = fixed / scale.as<u64>()
+    page.number(whole)
+    page.put(".")
+    let place: u64 = scale.as<u64>() / 10
+    for index in 0..places {
+        page.number(fixed / place % 10)
+        place = pick(index + 1 < places, place / 10, place)
+    }
+}
+
+fn spell(bits: u64, digits: usize, page: &var report.Page) {
+    const symbols: [Text; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    page.put("\t")
+    for index in 0..digits {
+        const digit = (bits >> ((digits - 1 - index) * 4).as<u64>()) & 15
+        page.put(symbols[digit.as<usize>()])
+    }
+}
+
+fn lead(point: grid.Point, page: &var report.Page) {
+    page.put(pick(point.screen, "eml", "dense"))
+    page.label("\t", point.tier.width)
+    page.label("\t", point.tier.depth)
+}
+
+pub fn clock(point: grid.Point, elapsed: u64, page: &var report.Page) -> bool {
+    lead(point, page)
+    page.label("\t", point.data)
+    page.put("\t")
+    page.number(elapsed)
+    page.put("\n")
+    !page.failed
+}
+
+Tally : Self {
+    pub fn render(self: &Self, page: &var report.Page) {
+        for index in 0..3 {
+            page.label("\t", self.table[index])
+        }
+        page.label("\t", self.tested)
+        page.label("\t", self.kept)
+        page.label("\t", self.index)
+        page.label("\t", pick(self.passed, 1, 0))
+    }
+}
+
+Row : Self {
+    pub fn render(self: &Self, page: &var report.Page) -> bool {
+        early !bounded(self.loss) || self.loss < 0.0 || !bounded(self.train) => false
+        early self.meter.total() == 0 || self.meter.ledger.exhausted => false
+        early self.meter.ledger.used != self.meter.total() + self.meter.extra.other => false
+        early self.meter.extra.trial > self.meter.extra.other => false
+        lead(self.point, page)
+        page.label("\t", self.point.tier.weights())
+        page.label("\t", self.point.data)
+        page.label("\t", self.meter.total())
+        page.label("\t", self.meter.dense)
+        page.label("\t", self.meter.scale)
+        page.label("\t", self.meter.drift)
+        page.label("\t", self.meter.slot)
+        page.label("\t", self.meter.extra.screen)
+        page.label("\t", self.meter.extra.update)
+        page.label("\t", self.meter.extra.other)
+        page.label("\t", self.meter.extra.trial)
+        page.label("\t", self.meter.ledger.used)
+        page.put("\t")
+        decimal(self.train, page)
+        page.put("\t")
+        decimal(self.loss, page)
+        spell(self.loss.bits<u32>().as<u64>(), 8, page)
+        self.tally.render(page)
+        spell(self.identity[0], 16, page)
+        spell(self.identity[1], 16, page)
+        page.put("\n")
+        !page.failed
+    }
+}

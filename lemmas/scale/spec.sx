@@ -1,0 +1,301 @@
+import archive.report
+import kernel.budget
+import scale.{fit, grid, head, meter, model, proof, state, table, trunk}
+import tensor.matrix
+
+const zero: f32 = 0.0
+const blank: u8 = 0
+
+fn missing(value: Option<grid.Point>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(point) => point.data == 0
+    }
+}
+
+fn refused(value: Option<usize>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(size) => size != size
+    }
+}
+
+fn lattice() -> Option<bool> {
+    early !missing(grid.point(grid.count)) || !missing(grid.small(8)) || !refused(grid.data(4)) => Option.none
+    const least = grid.tier(0)?.weights()
+    const most = grid.tier(3)?.weights()
+    early least != 5012 || most != 168324 || most < least * 30 => Option.none
+    early grid.data(3)? != 1048576 => Option.none
+    for index in 0..grid.count {
+        const point = grid.point(index)?
+        const other = grid.point(index ^ 1)?
+        early point.tier.weights() != other.tier.weights() || point.data != other.data || point.screen == other.screen => Option.none
+        early point.data != grid.base << (index / 2 % 4 * 2) => Option.none
+    }
+    for index in 0..8 {
+        const point = grid.small(index)?
+        early point.tier.width > 32 || point.data > 65536 || point.screen != (index % 2 == 1) => Option.none
+    }
+    Option.some(true)
+}
+
+fn corpus(target: &var [u8]) -> usize {
+    const text: [u8; 15] = [100, 111, 99, 32, 48, 48, 48, 32, 116, 101, 120, 116, 10, 10, 46]
+    for index in 0..120 {
+        const start = index * 16
+        target[start..(start + 15)].copy(&text)
+        const digits: [usize; 3] = [index / 100, index / 10 % 10, index % 10]
+        for place in 0..3 {
+            target[start + 4 + place] = (48 + digits[place]).as<u8>()
+        }
+        early index == 119 => break
+        target[start + 15] = 30
+    }
+    1919
+}
+
+fn frame(bytes: &[u8], target: &var [u8]) -> usize {
+    const count = bytes.len() / 15
+    for index in 0..count {
+        const start = index * 16
+        target[start..(start + 15)].copy(&bytes[(index * 15)..(index * 15 + 15)])
+        target[start + 15] = 30
+    }
+    count * 16 - 1
+}
+
+fn audit(train: &[u8], hold: &[u8]) -> Option<bool> {
+    let left = List.filled(1920, blank)
+    let right = List.filled(1920, blank)
+    const kept = frame(train, &var left)
+    const held = frame(hold, &var right)
+    let ledger = budget.create(100000)
+    early grid.overlap(&left[..kept], &right[..held], &var ledger)? != 0 => Option.none
+    right[..15].copy(&train[..15])
+    early grid.overlap(&left[..kept], &right[..held], &var ledger)? != 1 => Option.none
+    let poor = budget.create(kept + held * 2)
+    Option.some(refused(grid.overlap(&left[..kept], &right[..held], &var poor)) && poor.exhausted)
+}
+
+fn malformed() -> Option<bool> {
+    const bad: [u8; 5] = [65, 30, 30, 66, 30]
+    let head = List.filled(1, blank)
+    let ledger = budget.create(100)
+    early !refused(grid.fill(&bad[..0], false, &var head, &var ledger)) => Option.none
+    early !refused(grid.fill(&bad[2..4], false, &var head, &var ledger)) => Option.none
+    early !refused(grid.fill(&bad[..4], false, &var head, &var ledger)) => Option.none
+    early !refused(grid.fill(&bad[3..], false, &var head, &var ledger)) => Option.none
+    Option.some(head[0] == blank)
+}
+
+fn separate() -> Option<bool> {
+    let bytes = List.filled(1920, blank)
+    const size = corpus(&var bytes)
+    let ledger = budget.create(size * 4)
+    let train = List.filled(size, blank)
+    let hold = List.filled(size, blank)
+    const kept = grid.fill(&bytes[..size], false, &var train, &var ledger)?
+    const held = grid.fill(&bytes[..size], true, &var hold, &var ledger)?
+    early kept != 1665 || held != 135 || kept + held + 119 != size => Option.none
+    early grid.hash(&train[..kept]) != 0x468ad227fd2c872b => Option.none
+    early grid.hash(&hold[..held]) != 0x9228c32b3526375b => Option.none
+    early !audit(&train[..kept], &hold[..held])? || !malformed()? => Option.none
+    early grid.next(&bytes, 0) != 15 || grid.next(&bytes[..14], 0) != 14 => Option.none
+    let head = List.filled(64, blank)
+    let poor = budget.create(size * 2 - 1)
+    early !refused(grid.fill(&bytes[..size], false, &var head, &var poor)) || !poor.exhausted => Option.none
+    early !refused(grid.fill(&bytes[..15], false, &var head, &var poor)) || head[0] != blank => Option.none
+    let fresh = budget.create(size * 2)
+    let empty = List.filled(0, blank)
+    early !refused(grid.fill(&bytes[..size], false, &var empty, &var fresh)) => Option.none
+    early grid.fill(&bytes[..size], false, &var head, &var fresh)? != 64 || &head[..64] != &train[..64] => Option.none
+    Option.some(true)
+}
+
+fn tiny(screen: bool) -> fit.Plan {
+    fit.Plan { point: grid.Point { tier: grid.Tier { width: 16, depth: 2 }, data: 64, screen }, rows: 8, steps: 8 }
+}
+
+fn library() -> List<u8> {
+    let bytes = List.filled(1048576, blank)
+    for document in 0..1024 {
+        const base = document * 1024
+        for place in 0..1024 {
+            const letter = (97 + (document * 7 + place * 13 + place / 26 * document) % 26).as<u8>()
+            bytes[base + place] = pick(place == 1023, 30, pick(place % 9 == 8, 32, letter))
+        }
+    }
+    bytes
+}
+
+struct Local {
+    audit: head.Audit
+}
+
+Local : head.Probe {
+    fn take(self: &var Local) -> head.Audit {
+        const result = self.audit
+        self.audit.clear()
+        result
+    }
+    fn check(self: &var Local, plane: matrix.Grid, product: matrix.Product) -> bool {
+        const size = plane.rows * plane.columns
+        let remote = List.filled(size, zero)
+        early !matrix.multiply(plane, matrix.Product { left: product.left, right: product.right, output: &var remote }, &var self.audit.ledger) => false
+        self.audit.accept(plane, product.output, &remote)
+    }
+}
+
+fn compare() -> bool {
+    let audit = head.start()
+    const plane = matrix.Grid { batches: 1, rows: 1, inner: 2, columns: 1 }
+    let local: [f32; 1] = [1.0]
+    early !audit.accept(plane, &var local, &[zero + 1.0]) => false
+    early audit.accept(plane, &var local, &[zero + 1.000001]) => false
+    early local[0] != 1.0 || audit.changed != 1 || audit.peak <= zero => false
+    early audit.accept(plane, &var local, &[zero + 1.001]) => false
+    early audit.accept(plane, &var local, &[zero / zero]) => false
+    audit.steps == 1 && audit.cost == 2
+}
+
+fn drill(bytes: &[u8], screen: bool) -> Option<fit.Outcome> {
+    const data = fit.source(bytes, 65, false)?
+    const valid = fit.source(bytes, fit.sample + 1, true)?
+    const plan = tiny(screen)
+    let local = Local { audit: head.start() }
+    const outcome = plan.run(&data, &valid, &var local)?
+    early local.audit.steps != plan.steps || local.audit.cost != plan.steps * plan.rows * plan.point.tier.width * grid.classes => Option.none
+    early local.audit.changed != 0 || local.audit.peak != zero => Option.none
+    Option.some(outcome)
+}
+
+fn same(left: &[f32], right: &[f32]) -> bool {
+    early left.len() != right.len() => false
+    let equal = true
+    for index in 0..left.len() {
+        equal = equal && left[index].bits<u32>() == right[index].bits<u32>()
+    }
+    equal
+}
+
+fn charge(left: meter.Meter, right: meter.Meter, size: usize) -> bool {
+    early left.dense != 987136 || right.dense != 995328 || left.scale != 8448 => false
+    early right.scale != 8960 || left.slot != 9792 || right.slot != 10304 => false
+    early left.drift != 23552 || right.drift != 25088 || left.extra.update != (size * 2 + 1) * 8 => false
+    early right.extra.update != left.extra.update || left.extra.screen != 0 || left.extra.trial != 0 => false
+    early right.extra.screen != 131200 + 136 * 32 + 8210 * 31 || (&left).total() != 1109128 => false
+    early (&right).total() != 1119880 + right.extra.screen || left.ledger.used != (&left).total() + left.extra.other => false
+    right.ledger.used == (&right).total() + right.extra.other
+}
+
+fn reject(left: &fit.Outcome, right: &fit.Outcome) -> bool {
+    const one = &left.row
+    const two = &right.row
+    early one.point.screen || !two.point.screen || two.tally.kept != 0 => false
+    early one.loss.bits<u32>() != two.loss.bits<u32>() || one.train.bits<u32>() != two.train.bits<u32>() => false
+    early !same(&left.net.weights, &right.net.weights) || !same(&left.net.table, &right.net.table) => false
+    charge(one.meter, two.meter, left.net.weights.len())
+}
+
+fn absent(value: Option<fit.Outcome>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(outcome) => outcome.row.loss.bits<u32>() != outcome.row.loss.bits<u32>()
+    }
+}
+
+fn tamper(bytes: &var [u8], valid: &[u8]) -> bool {
+    const size = bytes.len()
+    const marks: [usize; 5] = [0, 9, 300, size / 2, size - 1]
+    const masks: [u8; 5] = [1, 2, 4, 64, 128]
+    let sound = true
+    for index in 0..5 {
+        const place = marks[index]
+        bytes[place] = bytes[place] ^ masks[index]
+        sound = sound && absent(state.read(&bytes[..size], valid))
+        bytes[place] = bytes[place] ^ masks[index]
+    }
+    sound && !absent(state.read(&bytes[..size], valid))
+}
+
+fn store(corpus: &[u8], left: &fit.Outcome, right: &fit.Outcome) -> Option<bool> {
+    const valid = fit.source(corpus, fit.sample + 1, true)?
+    const size = state.size(left.net.weights.len(), left.row.point.tier.width)
+    let bytes = List.filled(size * 2 + 1, blank)
+    early state.write(left, &var bytes)? != size || state.write(right, &var bytes[size..])? != size => Option.none
+    early state.span(&bytes)? != size || state.span(&bytes[size..])? != size => Option.none
+    early !absent(state.read(&bytes[..(size + 1)], &valid)) || !absent(state.read(&bytes[..(size - 1)], &valid)) => Option.none
+    const back = state.read(&bytes[size..(size * 2)], &valid)?
+    early !same(&back.net.weights, &right.net.weights) || back.row.meter.total() != right.row.meter.total() => Option.none
+    early !tamper(&var bytes[..size], &valid) => Option.none
+    let page = List.filled(4096, blank)
+    let sheet = List.filled(4096, blank)
+    const used = state.replay(&bytes[..(size * 2)], corpus, &var page)?
+    let expect = report.Page { data: &var sheet, cursor: 0, failed: false }
+    early !table.header(&var expect, false) || !left.row.render(&var expect) || !right.row.render(&var expect) => Option.none
+    const length = expect.cursor
+    Option.some(used == length && &page[..used] == &sheet[..used])
+}
+
+fn trial() -> Option<bool> {
+    const whole = library()
+    const corpus = &whole[..1048575]
+    const left = drill(corpus, false)?
+    const right = drill(corpus, true)?
+    const again = drill(corpus, true)?
+    early !reject(&left, &right) || again.row.loss.bits<u32>() != right.row.loss.bits<u32>() => Option.none
+    early !same(&again.net.weights, &right.net.weights) || again.row.meter.total() != right.row.meter.total() => Option.none
+    store(corpus, &left, &right)
+}
+
+fn probe(bytes: &[u8], net: &model.Model, slopes: &var [f32]) -> Option<f32> {
+    const rows = net.shape.rows
+    const size = rows * net.shape.columns
+    let inputs = List.filled(size, zero)
+    let outputs = List.filled(size, zero)
+    let seeds = List.filled(size, zero)
+    let cache = List.filled(net.shape.depth * (size * 4 + rows), zero)
+    let gauge = meter.open(fit.limit)
+    early !net.encode(&bytes[..rows], &var inputs) => Option.none
+    early !trunk.forward(net, trunk.Pass { inputs: &inputs, outputs: &var outputs, cache: &var cache, meter: &var gauge }) => Option.none
+    const value = head.loss(head.Head { outputs: &outputs, labels: &bytes[1..(rows + 1)], seeds: &var seeds, slopes: &var slopes[net.head()..], meter: &var gauge }, net)?
+    early !trunk.backward(net, trunk.Trace { seeds: &var seeds, slopes, cache: &cache, meter: &var gauge }) => Option.none
+    Option.some(value)
+}
+
+fn balance() -> Option<bool> {
+    let bytes = List.filled(1920, blank)
+    const size = corpus(&var bytes)
+    let net = model.create(tiny(false).point, 8)?
+    net.prior(&bytes[..size])
+    const total = net.weights.len()
+    let slopes = List.filled(total, zero)
+    let scratch = List.filled(total, zero)
+    const value = probe(&bytes[..size], &net, &var slopes)?
+    const marks: [usize; 12] = [1, 18, 19, 53, 307, 321, 340, 373, 389, 627, net.head() + 5, net.bias() + 101]
+    const delta: f32 = 0.01
+    let sound = table.bounded(value)
+    for index in 0..12 {
+        const place = marks[index]
+        const origin = net.weights[place]
+        net.weights[place] = origin + delta
+        const upper = probe(&bytes[..size], &net, &var scratch)?
+        net.weights[place] = origin - delta
+        const lower = probe(&bytes[..size], &net, &var scratch)?
+        net.weights[place] = origin
+        const estimate = (upper - lower) / (delta * 2.0)
+        const exact = slopes[place]
+        const fine = exact != zero && (estimate - exact).abs() <= exact.abs() * 0.05 + 0.0005
+        sound = sound && fine
+    }
+    Option.some(sound)
+}
+
+pub fn main() -> i64 {
+    early !compare() || !proof.verify() => 6
+    early !proof.pass(lattice()) => 2
+    early !proof.pass(separate()) => 3
+    early !proof.pass(balance()) => 5
+    early !proof.pass(trial()) => 4
+    0
+}

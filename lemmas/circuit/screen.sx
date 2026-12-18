@@ -76,6 +76,7 @@ fn anchor(train: &wide.Batch, mass: &[f32], ledger: &var budget.Budget) -> Optio
 struct Fit {
     cell: unit.Unit
     gain: f64
+    cost: usize
 }
 
 Fit : Copy {}
@@ -83,6 +84,7 @@ Fit : Copy {}
 struct Queue {
     items: [Fit; 3]
     tested: usize
+    cost: usize
 }
 
 Queue : Self {
@@ -169,7 +171,9 @@ Search : Self {
         }
         let curve = Curve { values: [0.0; 1024], change: [0.0; 128] }
         const norm = self.curve(&cell, &var curve, ledger)?
-        early norm == 0.0 => Option.some(Fit { cell, gain: 0.0 })
+        let cost = rows * width + 8
+        early norm == 0.0 => Option.some(Fit { cell, gain: 0.0, cost })
+        cost += width * 256 + rows * (256 * 2 + 2) + 2
         for lane in 0..width {
             cell.output[lane] = (0.0 - curve.change[lane]) / norm
         }
@@ -186,14 +190,15 @@ Search : Self {
         for lane in 0..width {
             cell.output[lane] = cell.output[lane] * scale
         }
-        Option.some(Fit { cell, gain })
+        Option.some(Fit { cell, gain, cost })
     }
-    fn tune(self: &Self, cell: &var unit.Unit, ledger: &var budget.Budget) -> Option<bool> {
-        const sample = self.sample
+    fn tune(self: &Self, cell: &var unit.Unit, ledger: &var budget.Budget) -> Option<usize> {
         let input: [f64; 128] = [0.0; 128]
         let seed: [f64; 128] = [0.0; 128]
+        const sample = self.sample
         const width = sample.width
         const rate = 0.01 / sample.rows.as<f64>()
+        let cost = sample.rows * (width + cell.edges() + 1 + cell.graph.width)
         for row in 0..sample.rows {
             self.input(row, &var input)
             for lane in 0..width {
@@ -207,10 +212,11 @@ Search : Self {
             }
             for lane in 0..width {
                 early cell.output[lane] == 0.0 => continue
+                cost += 1
                 cell.output[lane] = cell.output[lane] - rate * change.output[lane]
             }
         }
-        Option.some(true)
+        Option.some(cost)
     }
     fn best(self: &Self, queue: &var Queue, full: &var budget.Budget, ledger: &var budget.Budget) -> Option<usize> {
         const sample = self.sample
@@ -223,12 +229,13 @@ Search : Self {
             early !full.charge(self.size * cost + ledger.used - start) => Option.none
             early !seen.fresh(&graph) || graph.key == 0 => continue
             const fit = self.fit(graph, index, ledger)?
+            queue.cost += fit.cost
             queue.push(fit)
         }
         for slot in 0..3 {
             let item = queue.items[slot]
             early !(item.gain < 0.0) => break
-            early !self.tune(&var item.cell, ledger)? => Option.none
+            queue.cost += self.tune(&var item.cell, ledger)?
             queue.items[slot] = item
             queue.tested += 1
         }
@@ -264,6 +271,10 @@ Trial : Self {
         Option.some(ledger.used - start)
     }
     pub fn run(self: &Self, model: &var wide.Model, ledger: &var budget.Budget) -> Option<Report> {
+        let cost: usize = 0
+        self.measure(model, ledger, &var cost)
+    }
+    pub fn measure(self: &Self, model: &var wide.Model, ledger: &var budget.Budget, cost: &var usize) -> Option<Report> {
         const valid = self.valid
         const train = self.train
         const width = train.width
@@ -271,8 +282,8 @@ Trial : Self {
         const base = valid.score(&model.mass, ledger)?
         const start = ledger.used
         let full = budget.create(ledger.remaining())
-        const empty = Fit { cell: unit.create(code.graph(15, ledger)?, 15), gain: 0.0 }
-        let queue = Queue { items: [empty; 3], tested: 0 }
+        const empty = Fit { cell: unit.create(code.graph(15, ledger)?, 15), gain: 0.0, cost: 0 }
+        let queue = Queue { items: [empty; 3], tested: 0, cost: 0 }
         const sample = anchor(self.train, &model.mass, ledger)?
         let search = Search { sample: &sample, train: self.train, mass: &model.mass, size: valid.rows }
         const hits = search.best(&var queue, &var full, ledger)?
@@ -297,6 +308,7 @@ Trial : Self {
         model.store(15, &winner)
         const speed = full.used.as<f64>() / (ledger.used - start).as<f64>()
         early !scalar.bounded(speed) || speed < 5.0 || hits < 12 => Option.none
+        *cost = sample.rows * width * (512 + 1) + queue.cost + valid.rows * width * 256 + tested * (valid.rows * width * 257 + 2)
         Option.some(Report { hits, tested, kept, speed, loss, base })
     }
 }

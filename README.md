@@ -68,9 +68,9 @@ simplex run emlearn 'E(E(E(1,E(E(1,E(y,y)),1)),E(E(y,x),1)),1)'
 - `evolve.frame`：4×4 分块变量投影（Cholesky VarPro）与耦合逆伴随梯度（`Batch.coupled`）。
 - `evolve.pool` / `evolve.evolve`：正性管裕度（`>= tube`）守卫的受保护 EML 池、双命中影子晋升护盾、单调能量下降与迟滞冻结闭环（`Stage`）。
 
-### 第二层：张量并行、多模态流式摄取、深层微分、有界胃部记忆、固化存盘与同预算基准（`lemmas/tensor`、`lemmas/stack`、`lemmas/digest`、`lemmas/stream`、`lemmas/archive`、`lemmas/circuit`、`lemmas/device`、`lemmas/bench`）
+### 第二层：张量并行、多模态流式摄取、深层微分、有界胃部记忆、固化存盘与同预算基准（`lemmas/tensor`、`lemmas/stack`、`lemmas/digest`、`lemmas/stream`、`lemmas/archive`、`lemmas/circuit`、`lemmas/device`、`lemmas/bench`、`lemmas/scale`）
 
-第二层遵循“低精度连续主干 + 稀疏软双精度 EML 活跃口袋”与零第三方算子/媒体库约束（`tensor`、`stream`、`stack`、`digest`、`archive`、`bench` 均零权能声明；`device` 仅使用 Simplex 原生 `gpu` 与 `thread` 权能；外层文件读写 `fs` 仅位于 `apps/emlearn/file.sx`）：
+第二层遵循“低精度连续主干 + 稀疏软双精度 EML 活跃口袋”与零第三方算子/媒体库约束（`tensor`、`stream`、`stack`、`digest`、`archive`、`bench`、`scale` 均零权能声明；`device` 仅使用 Simplex 原生 `gpu` 与 `thread` 权能；外层文件读写 `fs` 仅位于 `apps/emlearn/file.sx`）：
 
 - `tensor.pair`：`Carry { high, low }` 软双精度（Knuth TwoSum、Veltkamp-Dekker 12 位尾数切分 TwoProd、微小残差防吞没累加）、对数尺度分离（`separate`）与正锥一阶光滑拼接受保护 EML 基元（`operator`）及数学锤子放缩（`hammer`）。
 - `tensor.pocket`：按拓扑深度齐次编码（每项 6 词）消除 Warp 发散的稀疏 EML 活跃口袋前向/伴随融合求值（`Frame.run`）、`Carry` 确定性梯度归并（`Frame.scatter`）与局部树异常值可视化摘要（`Frame.inspect`）。
@@ -83,6 +83,7 @@ simplex run emlearn 'E(E(E(1,E(E(1,E(y,y)),1)),E(E(y,x),1)),1)'
 - `archive.format` / `archive.infer` / `archive.report` / `archive.map`：跨平台位精确小端二进制固化协议（`EMLC v1`，含 64 位 FNV-1a + SplitMix64 完整性封印与闭锁篡改拒绝）、完全剥离 `tape.Arena` 且毕业口袋走快速旁路的零磁带纯推理核（`infer.run`，固化前后 `0` ULP 零位漂移），以及免加载反向图直出 `Layer × Modality` 局部树尺寸、重整化回落、跨模态突变边界对齐度与 `CRYSTAL` 结晶摘要的异常值 X 光显影报告（`report.render` / `map.Lens`）。
 - `device.worker` / `device.engine` / `device.runner` / `device.infer` / `device.patch`：主线程 SIMD 与工作线程无锁分片并发回退（`worker`）、自动识别独立显存 PTX、统一内存 Metal 与 Linux VM 多线程 CPU 的三端同语义调度引擎（`Engine`）、深层训练基准运行器（`Runner`）、零磁带设备加速纯推理与多批次规模化训练固化会话（`infer.forward` / `infer.fit`），以及 100% 冻结稠密主干（`backbone_drift=0`）的 `<= 5.00%` 稀疏口袋在线零遗忘热修补（`patch.run`）。
 - `bench.linear` / `bench.gate` / `bench.focus` / `bench.trial` / `bench.recall`：纯 `.sx` 同参数量多层 `LinearSSM`、`GRU`、`Micro-Transformer` 统一 `f32` 对照基线，以及覆盖训练集、留出盲测集、独立跨模态缺失遮蔽集与物理极值冲击的四模型五维同预算对决套件（`trial.compare` / `trial.classify` / `trial.audit` / `trial.render`）。
+- `scale` 管理双轴网格、整篇切分、训练乘加账本、两臂对照和冻结状态。命令、数据复现与表字段见 [C10-A 同算力规模对照](#c10-a-同算力规模对照)。
 
 ### 多模态流式训练、百万参数规模化存盘、纯推理、异常值 X 光显影与四模型盲测
 
@@ -207,3 +208,48 @@ emlearn absorb learned.emlc blind.utf8 qa_prompts.utf8 qa_answers.utf8
 `qa_acc` 为整行精确命中百分比，`qa_gain` 为相对基础模型增加的百分点。盲卷以 64 字节窗口报告 BPB。稠密对照逐轮更新共享输出层，包含毒化轮。两个静态注意力对照共用初始化、字节读出和后缀统计，只有 `focus_full_kv` 保留全部文档的键值。状态以 `f32` 槽计，`state_ratio` 用文档 KV 的 `2 × 层数 × 文档总字节数 × 每层键宽` 除以消化模型的常驻状态，排除共享参数及临时计算空间。
 
 复验时把第一次命令的输出改为另一文件，末参换为 `qa_answers_rotated.utf8`。两次档案应逐字节相同，纯推理的 `answers_digest` 与 `seal` 也应相同。换标签只影响评分。跨机复验请复制同一档案和三份评测文件，运行六参命令并核对整行输出。
+
+### C10-A 同算力规模对照
+
+`grid` 训练字节预测模型，`scale` 仍运行原有多模态基准。命令中的 `emlearn` 指当前工作区构建的程序。准备输入的方法见下节。
+
+```sh
+simplex build apps/emlearn/main.sx -o emlearn
+./emlearn grid docs.utf8 small.tsv time.tsv small.ems small
+./emlearn grid docs.utf8 small.ems replay.tsv check
+./emlearn grid docs.utf8 grid.tsv clock.tsv grid.ems full
+```
+
+`small` 取前两个宽度和前两档 D 的两臂，共 8 点。完整表按 N、D 递增，同格先 `dense` 后 `eml`。末参也可换成十进制序号 `0` 至 `31`，每点使用独立输出路径。合并时按序号拼接两种 TSV，各只保留第一个表头，状态文件原样逐字节拼接。每点从同一个固定种子重新初始化，点之间没有训练依赖。`check` 依次核验状态封印、训练与留出前缀摘要，并用冻结权重和字节表重算留出损失，重建的表应与对应训练表逐字节一致。状态供只读评分使用，未保存续训所需的优化器状态。
+
+| 宽度 w | 深度 L | 可训练参数 N |
+| ---: | ---: | ---: |
+| 16 | 2 | 5012 |
+| 32 | 4 | 13092 |
+| 64 | 6 | 42820 |
+| 128 | 8 | 168324 |
+
+每层有 w 个归一化尺度、2w 个扫描参数、w² 个混合权重和 w 个 softsign 增益。另有 256(w+1) 个读出权重与偏置、w+4 个中点槽参数。固定字节嵌入不计入 N。最大与最小 N 之比为 33.58。每档 N 固定用 16384、65536、262144、1048576 个预测目标训练，每步 64 个，窗口之间重置扫描状态。初始化种子为 `0x51a7c3d9e1b2f043`，读出偏置来自本档完整训练前缀平滑后的字节频率，初始学习率为 0.015 × √(16/w)。训练列是最后八分之一优化步的平均 BPB，留出列独立评分 32768 个目标。两者都用全部 256 类。
+
+两臂在中点按相同规则选择三条输入通道。稠密臂添加可学习的秩一仿射残差。EML 臂仅额外执行一次 `circuit.screen`，用已见训练前缀的 128 个目标筛选，再用接续的 256 个目标审计。两段共享边界上下文字节，均在训练侧。规范图去重后先比较带成本惩罚的增益，最多微调并审计 3 个候选。审计通过时用入选图替换线性槽，保留可训练的输出、门和三个输入尺度。图未使用的输入从零尺度开始线性相加。拒选时两臂使用完全相同的线性槽，检查权重与损失位型一致。结果只检验这一固定筛选策略。拒选格没有实际图干预。
+
+#### 核算与复验
+
+- `grid.tsv` 每行包含臂、宽深、N、D、C、分项、训练与留出 BPB、留出 f32 位型 `bits`、筛选统计和两侧前缀摘要。正文保留六位小数，数值分析读取十六进制位型。`clock.tsv` 同键记录训练及留出评分的经过毫秒数。计时含真机对拍，不含最后的文件写入。墙钟不参与逐字节比对。
+- 训练 C 从模型初始化与先验完成后计至最后一次更新。按算法的一次乘积贡献累加记 1 MAC，含减法、点积首项与显式单位系数。纯加、纯乘、比较、非线性标量、图原子和数值补偿内部步骤不展开。每个算子先核对原始 `Budget` 扣量，再向同一账本扣实际 MAC。逐行满足 `c = dense + scale + drift + slot + screen + update` 和 `used = c + other`。`other` 为原始资源单位，含筛选原扣量 `trial`，不可再次累加。
+- `dense` 按矩阵形状计，单批 R×K 乘 K×P 的前向和双反向分别为 RKP、2RKP。`scale` 的归一化前后向共 4Rw。`drift` 的扫描与逆推计 5Rw，非首行正间隔每格再计 6，阻尼为正再计 1。`slot` 包含残差、增益梯度、选列和尾槽。`update` 包含非零梯度范数、二阶矩与步长调度。`screen` 计基线、投影、去重后实际执行的各候选、微调和审计。准备筛选样本的主干成本仍进相应分项。即使拒选，执行过的筛选也计费。按同格稠密臂为分母检查 C 差不超过 5%。
+- 每个优化步的读出矩阵在 Windows CUDA PTX、macOS Metal 或 Linux 多线程 SIMD 上执行，用独立预算核对本地积，逐元素 f32 位型相等后才取设备结果。标准输出报告后端、步数、复算 MAC 及差异。复算、留出和重放不计入训练 C。其余主干、梯度与更新由本地实现。Linux 的主线程执行 SIMD 融合乘加。子线程先精确计算两个 f32 的 f64 乘积，再用补偿求和取舍入残差，若必要则将中间值向精确值方向调至最低位为奇数，最后转回 f32，避免中点二次舍入。请核对实际后端、逐点 `changed=0 peak_bits=0`、训练与重放表、同机复跑及跨机子表。
+
+#### C10 输入复现与适用范围
+
+C10 使用 C9 的原始训练文档。原包 `train.utf8` 的 SHA-256 为 `4fc5360554142c7b6e07d2604004bbce7a932ea836b47b34400b67b3b9068857`。它用额外的换行符分隔文档，文内空行无法标识边界。请从下面三个来源重建带篇界的输入 `docs.utf8`，不要把原包直接当作分篇输入。
+
+| 来源 | 版本与使用说明 | 取样范围 |
+| --- | --- | --- |
+| [PerishLab/simplex](https://github.com/PerishLab/simplex/tree/75f4aba4186c8a21ec54250d7df798ea13c3d579/lemmas) | [MIT](https://github.com/PerishLab/simplex/blob/75f4aba4186c8a21ec54250d7df798ea13c3d579/LICENSE)，© 2026 PerishLab | 依次取 `ir ssa lower syntax model check flow object` 各目录下按相对路径逐级排序的前 22 个 `.sx` 文件，不足时取全部，共 163 篇 |
+| [Project Gutenberg 14474](https://www.gutenberg.org/cache/epub/14474/pg14474.txt) | 原文在美国属公有领域，原包 SHA-256 为 `ee17c709443e87dd8d36e2f8d7065e54344bc5182e0dc856c08f058fbd9b013f` | Faraday 的蜡烛讲义，第 I 至 IV 讲，每讲从相应 `LECTURE I.` 等标题最后一次出现到下讲标题前 |
+| [Project Gutenberg 25328](https://www.gutenberg.org/cache/epub/25328/pg25328.txt) | 同样按原包所附 Project Gutenberg 使用说明处理，SHA-256 为 `dd964c3a12d6a75f5996fe35696abc4cfd59b22474ad2c10698cb36f2341844d` | 《豆棚閒話》第一至第七則，以行首则次标题分篇，每篇保留不超过 12000 字节的最长完整行前缀 |
+
+先把 UTF-8 文本换行统一为 LF。书籍去掉 BOM 和 Gutenberg 起止标记及其外部文字，去每行尾空白，连续空行并为一个。每个文件或章节去首尾空白后补一个 LF，再对中文按上述字节限截取。按源码、英文、中文的顺序轮流各取一篇，耗尽的来源跳过。文档之间插入一个 `0x1e` 字节，首尾不加分隔符。共 174 篇、1745012 字节，SHA-256 为 `5efa379f449e85c18daa546367fe6df1d4e61c74a34c90be501379f134f23b7e`。语料及模型档案不随仓库分发。
+
+`grid` 剥离分隔符，连同每篇原有的末尾 LF 计算整篇 `grid.hash`。余数 `hash % 16 == 0` 的 9 篇留出（106398 字节），其余 165 篇训练（1638441 字节）。两侧各按原顺序直接拼接，同侧不同档位用嵌套前缀。每档训练取 D+1 字节，首字节提供上下文，计 D 个预测目标。跨侧完整文档的 SHA-256 和来源 ID 交集均为空，文内的短公共片段仍可能重复。留出侧恰好全是源码，BPB 只反映本次代码留出集表现。

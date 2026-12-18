@@ -1,0 +1,164 @@
+import kernel.budget
+import stack.step
+
+pub const count: usize = 32
+pub const tiers: usize = 4
+pub const slices: usize = 4
+pub const classes: usize = 256
+pub const base: usize = 16384
+pub const quarter: usize = 8
+
+pub struct Tier {
+    pub width: usize
+    pub depth: usize
+}
+
+Tier : Copy {}
+
+pub struct Point {
+    pub tier: Tier
+    pub data: usize
+    pub screen: bool
+}
+
+Point : Copy {}
+
+pub fn tier(index: usize) -> Option<Tier> {
+    const widths: [usize; 4] = [16, 32, 64, 128]
+    const depths: [usize; 4] = [2, 4, 6, 8]
+    early index >= tiers => Option.none
+    Option.some(Tier { width: widths[index], depth: depths[index] })
+}
+
+pub fn data(index: usize) -> Option<usize> {
+    early index >= slices => Option.none
+    Option.some(base << (index * 2))
+}
+
+pub fn point(index: usize) -> Option<Point> {
+    early index >= count => Option.none
+    const level = tier(index / (slices * 2))?
+    const size = data(index / 2 % slices)?
+    Option.some(Point { tier: level, data: size, screen: index % 2 == 1 })
+}
+
+pub fn small(index: usize) -> Option<Point> {
+    early index >= quarter => Option.none
+    point(index / 4 * slices * 2 + index % 4)
+}
+
+pub fn locate(index: usize, full: bool) -> Option<Point> {
+    early full => point(index)
+    small(index)
+}
+
+pub fn range(text: &[u8]) -> Option<[usize; 2]> {
+    early text == "full" => Option.some([0, count])
+    early text == "small" => Option.some([0, quarter])
+    early text.len() == 0 || text.len() > 2 => Option.none
+    const digit: u8 = 48
+    const radix: usize = 10
+    let index: usize = 0
+    for slot in 0..text.len() {
+        early text[slot] < digit || text[slot] > digit + 9 => Option.none
+        index = index * radix + (text[slot] - digit).as<usize>()
+    }
+    early index >= count => Option.none
+    Option.some([index, index + 1])
+}
+
+Tier : Self {
+    pub fn trunk(self: &Self) -> usize {
+        step.count(self.depth, self.width)
+    }
+    pub fn head(self: &Self) -> usize {
+        (self.width + 1) * classes
+    }
+    pub fn slot(self: &Self) -> usize {
+        self.width + 4
+    }
+    pub fn weights(self: &Self) -> usize {
+        self.trunk() + self.head() + self.slot()
+    }
+}
+
+pub fn hash(bytes: &[u8]) -> u64 {
+    let state: u64 = 0xcbf29ce484222325
+    const prime: u64 = 0x100000001b3
+    for index in 0..bytes.len() {
+        state = (state ^ bytes[index].as<u64>()) * prime
+    }
+    let mixed = (state ^ (state >> 30)) * 0xbf58476d1ce4e5b9
+    mixed = (mixed ^ (mixed >> 27)) * 0x94d049bb133111eb
+    mixed ^ (mixed >> 31)
+}
+
+pub fn reserved(document: &[u8]) -> bool {
+    const modulus: u64 = 16
+    hash(document) % modulus == 0
+}
+
+pub fn next(corpus: &[u8], start: usize) -> usize {
+    const separator: u8 = 0x1e
+    for index in start..corpus.len() {
+        early corpus[index] == separator => index
+    }
+    corpus.len()
+}
+
+fn valid(corpus: &[u8], ledger: &var budget.Budget) -> bool {
+    early corpus.len() == 0 || !ledger.charge(corpus.len()) => false
+    const separator: u8 = 0x1e
+    let empty = true
+    for index in 0..corpus.len() {
+        const boundary = corpus[index] == separator
+        early empty && boundary => false
+        empty = boundary
+    }
+    !empty
+}
+
+pub fn fill(corpus: &[u8], side: bool, target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+    early target.len() == 0 || !valid(corpus, ledger) || !ledger.charge(corpus.len()) => Option.none
+    let cursor: usize = 0
+    let start: usize = 0
+    loop {
+        early start >= corpus.len() || cursor >= target.len() => break
+        const stop = next(corpus, start)
+        const document = &corpus[start..stop]
+        start = stop + 1
+        early reserved(document) != side => continue
+        const take = pick(document.len() < target.len() - cursor, document.len(), target.len() - cursor)
+        target[cursor..(cursor + take)].copy(&document[..take])
+        cursor = cursor + take
+    }
+    Option.some(cursor)
+}
+
+fn clash(corpus: &[u8], document: &[u8], ledger: &var budget.Budget) -> Option<usize> {
+    early !ledger.charge(corpus.len()) => Option.none
+    let total: usize = 0
+    let start: usize = 0
+    loop {
+        early start >= corpus.len() => break
+        const stop = next(corpus, start)
+        const other = &corpus[start..stop]
+        start = stop + 1
+        total += pick(other == document, 1, 0)
+    }
+    Option.some(total)
+}
+
+pub fn overlap(train: &[u8], hold: &[u8], ledger: &var budget.Budget) -> Option<usize> {
+    early !valid(train, ledger) || !valid(hold, ledger) => Option.none
+    early !ledger.charge(hold.len()) => Option.none
+    let total: usize = 0
+    let start: usize = 0
+    loop {
+        early start >= hold.len() => break
+        const stop = next(hold, start)
+        total = total + clash(train, &hold[start..stop], ledger)?
+        start = stop + 1
+    }
+    Option.some(total)
+}

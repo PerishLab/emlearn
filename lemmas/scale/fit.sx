@@ -1,0 +1,236 @@
+import archive.format
+import circuit.{code, screen, tape, unit, wide}
+import kernel.budget
+import scale.{grid, head, meter, model, table, trunk}
+import stack.{loss, train}
+import tensor.{pair, pocket}
+
+pub const sample: usize = 32768
+pub const limit: usize = 1152921504606846976
+const zero: f32 = 0.0
+const blank: u8 = 0
+const binary: f64 = 0.6931471805599453
+
+pub struct Plan {
+    pub point: grid.Point
+    pub rows: usize
+    pub steps: usize
+}
+
+Plan : Copy {}
+
+pub struct Outcome {
+    pub row: table.Row
+    pub net: model.Model
+}
+
+view Stage {
+    net: &var model.Model
+    bytes: &[u8]
+    carry: &var [pair.Carry]
+    meter: &var meter.Meter
+}
+
+pub fn source(corpus: &[u8], length: usize, side: bool) -> Option<List<u8>> {
+    let ledger = budget.create(corpus.len() * 4)
+    let data = List.filled(length, blank)
+    early grid.fill(corpus, side, &var data, &var ledger)? != length => Option.none
+    Option.some(data)
+}
+
+pub fn measure(corpus: &[u8], point: grid.Point, probe: &var head.Probe) -> Option<Outcome> {
+    early point.data < model.rows || point.data % model.rows != 0 => Option.none
+    const data = source(corpus, point.data + 1, false)?
+    const valid = source(corpus, sample + 1, true)?
+    const course = Plan { point, rows: model.rows, steps: point.data / model.rows }
+    course.run(&data, &valid, probe)
+}
+
+fn hidden(bytes: &[u8], net: &model.Model, gauge: &var meter.Meter) -> Option<wide.Batch> {
+    const length = net.shape.rows
+    const width = net.shape.columns
+    const size = length * width
+    early bytes.len() <= length => Option.none
+    const windows = (bytes.len() - 1) / length
+    let batch = wide.Batch { width, rows: windows * length, values: List.filled(windows * size, zero), labels: List.filled(windows * length, blank) }
+    let inputs = List.filled(size, zero)
+    let cache = List.filled(net.shape.depth * (size * 4 + length), zero)
+    for window in 0..windows {
+        const start = window * length
+        early !net.encode(&bytes[start..(start + length)], &var inputs) => Option.none
+        early !trunk.forward(net, trunk.Pass { inputs: &inputs, outputs: &var batch.values[(window * size)..((window + 1) * size)], cache: &var cache, meter: gauge }) => Option.none
+        batch.labels[start..(start + length)].copy(&bytes[(start + 1)..(start + length + 1)])
+    }
+    Option.some(batch)
+}
+
+fn select(values: &var [f64], width: usize) -> usize {
+    let best: usize = 0
+    for lane in 1..width {
+        early values[lane] <= values[best] => continue
+        best = lane
+    }
+    values[best] = -1.0
+    best
+}
+
+fn lanes(batch: &wide.Batch, net: &model.Model, gauge: &var meter.Meter) -> Option<[usize; 3]> {
+    const length = net.shape.rows
+    const width = net.shape.columns
+    const size = length * width
+    let seeds = List.filled(size, zero)
+    let slopes = List.filled((width + 1) * grid.classes, zero)
+    let power: [f64; 128] = [0.0; 128]
+    early !gauge.point(meter.Kind.linear, batch.rows * width) => Option.none
+    for window in 0..(batch.rows / length) {
+        const start = window * length
+        const value = head.loss(head.Head { outputs: &batch.values[(start * width)..((start + length) * width)], labels: &batch.labels[start..(start + length)], seeds: &var seeds, slopes: &var slopes, meter: gauge }, net)?
+        early !table.bounded(value) => Option.none
+        for index in 0..size {
+            const seed = seeds[index].as<f64>()
+            power[index % width] = power[index % width] + seed * seed
+        }
+    }
+    let chosen: [usize; 3] = [0; 3]
+    for slot in 0..3 {
+        chosen[slot] = select(&var power[..width], width)
+    }
+    early chosen[0] == chosen[1] || chosen[0] == chosen[2] || chosen[1] == chosen[2] => Option.none
+    Option.some(chosen)
+}
+
+fn mass(width: usize, prefix: &[f32]) -> List<f32> {
+    const count = tape.limit(width)
+    const end = tape.Slot { width, index: count }
+    const size = (width + 1) * grid.classes
+    let values = List.filled(end.offset() + count * 24, zero)
+    values[..size].copy(&prefix[..size])
+    values
+}
+
+fn census(report: screen.Report, cell: &unit.Unit, gauge: &var meter.Meter) -> Option<table.Tally> {
+    const start = gauge.ledger.used
+    let seen = code.create(128)
+    let index = screen.count
+    for slot in 0..screen.count {
+        const graph = code.graph(slot, &var gauge.ledger)?
+        const first = seen.fresh(&graph) && index == screen.count
+        index = pick(first && graph.same(&cell.graph), slot, index)
+    }
+    gauge.extra.other = gauge.extra.other + (gauge.ledger.used - start)
+    early seen.hits != report.hits || report.kept > 1 => Option.none
+    early report.kept == 1 && index == screen.count => Option.none
+    Option.some(table.Tally { table: [seen.hits, seen.collisions, seen.bypassed], tested: report.tested, kept: report.kept, index: pick(report.kept == 1, index, screen.count), passed: report.kept == 1 })
+}
+
+fn load(held: &wide.Model, gauge: &var meter.Meter) -> Option<unit.Unit> {
+    const start = gauge.ledger.used
+    let loaded = held.load(15, &var gauge.ledger)?
+    early loaded.graph.width > 3 => Option.none
+    for slot in loaded.graph.width..3 {
+        loaded.scale[slot] = 0.0
+    }
+    gauge.extra.other = gauge.extra.other + (gauge.ledger.used - start)
+    Option.some(loaded)
+}
+
+fn keep(stage: Stage, cell: unit.Unit, tally: table.Tally) -> Option<table.Tally> {
+    early (cell.graph.key != 0) != tally.passed => Option.none
+    stage.net.keep(cell)
+    stage.net.lift(stage.carry)
+    Option.some(tally)
+}
+
+fn settle(stage: Stage, due: bool, tally: table.Tally) -> Option<table.Tally> {
+    early !due => Option.some(tally)
+    const net = stage.net
+    const length = net.shape.rows
+    const windows = (stage.bytes.len() - 1) / length
+    const share = pick(windows >= 6, 2, windows / 3)
+    const anchor = hidden(&stage.bytes[..(pick(share > 0, share, 1) * length + 1)], net, stage.meter)?
+    let cell = unit.create(code.blank(), 0)
+    cell.lanes = lanes(&anchor, net, stage.meter)?
+    early !net.point.screen => keep(stage, cell, tally)
+    early share == 0 => Option.none
+    const audit = hidden(&stage.bytes[(share * length)..(share * length * 3 + 1)], net, stage.meter)?
+    let held = wide.Model { shape: wide.shape(net.shape.columns), weights: List.filled(1, zero), mass: mass(net.shape.columns, &net.weights[net.head()..net.tail()]), entries: Pool.new<pocket.Entry>(), records: Pool.new<format.Record>() }
+    const report = stage.meter.screen(screen.Trial { train: &anchor, valid: &audit }, &var held)?
+    early report.kept == 0 => keep(stage, cell, census(report, &cell, stage.meter)?)
+    const loaded = load(&held, stage.meter)?
+    keep(stage, loaded, census(report, &loaded, stage.meter)?)
+}
+
+pub fn evaluate(net: &model.Model, valid: &[u8]) -> Option<f32> {
+    const length = net.shape.rows
+    const size = length * net.shape.columns
+    early valid.len() <= length => Option.none
+    const windows = (valid.len() - 1) / length
+    let inputs = List.filled(size, zero)
+    let outputs = List.filled(size, zero)
+    let plain = List.filled(size, zero)
+    let cache = List.filled(net.shape.depth * (size * 4 + length), zero)
+    let gauge = meter.open(limit)
+    let sum: f64 = 0.0
+    for window in 0..windows {
+        const start = window * length
+        early !net.encode(&valid[start..(start + length)], &var inputs) => Option.none
+        early !trunk.forward(net, trunk.Pass { inputs: &inputs, outputs: &var outputs, cache: &var cache, meter: &var gauge }) => Option.none
+        early !head.lift(&var outputs, &var plain, net, &var gauge)? => Option.none
+        sum = sum + head.score(&outputs, &valid[(start + 1)..(start + length + 1)], net, &var gauge)?
+    }
+    const bits = (sum / ((windows * length).as<f64>() * binary)).as<f32>()
+    early !table.bounded(bits) => Option.none
+    Option.some(bits)
+}
+
+Plan : Self {
+    pub fn run(self: &Self, data: &[u8], valid: &[u8], probe: &var head.Probe) -> Option<Outcome> {
+        const length = self.rows
+        early length == 0 || self.steps == 0 || self.point.data % length != 0 => Option.none
+        early self.steps != self.point.data / length || data.len() <= self.point.data => Option.none
+        let net = model.create(self.point, length)?
+        const size = length * net.shape.columns
+        const total = net.weights.len()
+        const span = &data[..(self.steps * length + 1)]
+        net.prior(span)
+        let inputs = List.filled(size, zero)
+        let outputs = List.filled(size, zero)
+        let plain = List.filled(size, zero)
+        let seeds = List.filled(size, zero)
+        let slopes = List.filled(total, zero)
+        let scales = List.filled(total, zero)
+        let cache = List.filled(net.shape.depth * (size * 4 + length), zero)
+        let pool = Pool.new<pair.Carry>()
+        for index in 0..total {
+            const slot: Id<pair.Carry> = pool <- pair.lift(net.weights[index])
+            early slot.index() != index => Option.none
+        }
+        let carry = &var pool[pool.all()]
+        let gauge = meter.open(limit)
+        const pace: f32 = (zero + 0.06) / net.shape.columns.as<f32>().sqrt()
+        const course = train.Plan { rate: pace, clip: 0.5, steps: self.steps, active: false }
+        const late = pick(self.steps >= 8, self.steps / 8, 1)
+        let tally = table.Tally { table: [0; 3], tested: 0, kept: 0, index: screen.count, passed: false }
+        let sum: f64 = 0.0
+        for turn in 0..self.steps {
+            const start = turn * length
+            const stage = Stage { net: &var net, bytes: &data[..(start + 1)], carry, meter: &var gauge }
+            tally = settle(stage, turn == self.steps / 2, tally)?
+            early !net.encode(&data[start..(start + length)], &var inputs) => Option.none
+            early !trunk.forward(&net, trunk.Pass { inputs: &inputs, outputs: &var outputs, cache: &var cache, meter: &var gauge }) => Option.none
+            early !head.lift(&var outputs, &var plain, &net, &var gauge)? => Option.none
+            const last = head.train(head.Head { outputs: &outputs, labels: &data[(start + 1)..(start + length + 1)], seeds: &var seeds, slopes: &var slopes[net.head()..], meter: &var gauge }, &net, probe)?
+            early !head.drop(head.Slot { plain: &var plain, seeds: &var seeds, slopes: &var slopes[net.tail()..], meter: &var gauge }, &net)? => Option.none
+            early !trunk.backward(&net, trunk.Trace { seeds: &var seeds, slopes: &var slopes, cache: &cache, meter: &var gauge }) => Option.none
+            early gauge.bound(&var slopes, 1.0) < zero => Option.none
+            early !gauge.tune(turn, course, loss.State { carry: &var carry[..total], weights: &var net.weights, scales: &var scales, slopes: &slopes }) => Option.none
+            sum = sum + pick(turn + late >= self.steps, last.as<f64>(), 0.0)
+        }
+        const recent = (sum / (late.as<f64>() * binary)).as<f32>()
+        const bits = evaluate(&net, valid)?
+        early gauge.ledger.used != gauge.total() + gauge.extra.other => Option.none
+        const identity = [grid.hash(span), grid.hash(valid)]
+        const row = table.Row { point: self.point, meter: gauge, loss: bits, train: recent, tally, identity }
+        Option.some(Outcome { row, net })
+    }
+}
