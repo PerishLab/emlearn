@@ -1,6 +1,6 @@
 import archive.{format, map, report}
 import bench.book
-import digest.{audit, history}
+import digest.{audit, history, latch}
 import kernel.budget
 import stack.layer
 
@@ -213,4 +213,93 @@ pub fn render(trial: &audit.Trial, trace: map.Trace, bytes: &[u8], target: &var 
     page.put(" drift=0\n")
     early page.failed => Option.none
     Option.some(page.cursor)
+}
+
+pub struct Trial {
+    pub rows: [latch.Round; 5]
+    pub scores: [book.Result; 5]
+    pub chat: usize
+}
+
+pub fn create() -> Trial {
+    const row = latch.Round { bytes: 0, hits: 0, kept: 0, drop: 0, alpha: zero }
+    const score = book.Result { rate: zero, blind: zero, hash: 0, state: 0 }
+    Trial { rows: [row; 5], scores: [score; 5], chat: 0 }
+}
+
+Trial : Self {
+    pub fn record(self: &var Self, index: usize, row: latch.Round) {
+        self.rows[index] = row
+    }
+    fn header(self: &Self, page: &var report.Page) {
+        let count: usize = 0
+        for index in 0..5 {
+            count += pick(self.rows[index].drop == 0, 1, 0)
+        }
+        page.label("ABSORB v1 rounds=5 clean_rounds=", count)
+        page.label(" poison_rounds=", 5 - count)
+        page.put(" kv_cache=0 rag=0\n")
+        for index in 0..5 {
+            const row = self.rows[index]
+            page.label("DIGEST_ROUND index=", index + 1)
+            page.label(" bytes=", row.bytes)
+            page.label(" latched=", row.hits)
+            page.label(" crystal=", row.kept)
+            page.label(" apoptosis=", row.drop)
+            fixed(page, " alpha=", row.alpha)
+            page.put("\n")
+        }
+    }
+    fn compare(self: &Self, page: &var report.Page) {
+        const names: [Text; 5] = ["emlearn_base", "emlearn_digested", "dense_ft", "focus_zero_kv", "focus_full_kv"]
+        const base = self.scores[0]
+        for index in 0..5 {
+            const score = self.scores[index]
+            page.put("QA model=")
+            page.put(names[index])
+            page.label(" kv_state=", score.state)
+            fixed(page, " qa_acc=", score.rate)
+            for step in 0..pick(index == 1, 1, 0) {
+                fixed(page, " qa_gain=", score.rate - base.rate)
+            }
+            for step in 0..pick(index < 4, 1, 0) {
+                fixed(page, " blind_bpb=", score.blind)
+            }
+            for step in 0..pick(index == 1 || index == 2, 1, 0) {
+                fixed(page, " bpb_delta=", score.blind - base.blind)
+            }
+            for step in 0..pick(index == 4, 1, 0) {
+                fixed(page, " state_ratio=", score.state.as<f32>() / self.scores[1].state.as<f32>())
+                page.put("x")
+            }
+            page.put("\n")
+        }
+    }
+    pub fn show(self: &Self, raw: &[u8], target: &var [u8], train: bool) -> Option<usize> {
+        let page = report.Page { data: target, cursor: 0, failed: false }
+        for index in 0..pick(train, 1, 0) {
+            self.header(&var page)
+            self.compare(&var page)
+            page.label("ARCHIVE bytes=", raw.len())
+            stamp(&var page, raw)
+            page.label(" chat=", self.chat)
+            page.put(" drift=0\n")
+        }
+        for index in 0..pick(train, 0, 1) {
+            const score = self.scores[1]
+            const digits: [Text; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+            page.label("INFER_ABSORB bytes=", raw.len())
+            fixed(&var page, " qa_acc=", score.rate)
+            fixed(&var page, " blind_bpb=", score.blind)
+            page.put(" answers_digest=")
+            for digit in 0..8 {
+                const shift = ((7 - digit) * 4).as<u32>()
+                page.put(digits[((score.hash >> shift) & 15).as<usize>()])
+            }
+            stamp(&var page, raw)
+            page.put("\n")
+        }
+        early page.failed => Option.none
+        Option.some(page.cursor)
+    }
 }

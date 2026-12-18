@@ -51,6 +51,7 @@ Page : Self {
 }
 
 fn help() -> i64 {
+    early !mode.put("emlearn absorb BASE_ARCHIVE OUT_ARCHIVE R1 R2 R3_POISON R4 R5 VAL_UTF8 BLIND_UTF8 QA_PROMPTS QA_ANSWERS\nemlearn absorb ARCHIVE BLIND_UTF8 QA_PROMPTS QA_ANSWERS\n") => 1
     early !mode.put("emlearn ruminate BASE_ARCHIVE OUT_ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8\n") => 1
     early !mode.put("emlearn read ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8 LONG_UTF8 [full|micro]\nemlearn read ARCHIVE BLIND_UTF8 LONG_UTF8\n") => 1
     early !mode.put("emlearn EXPR\nEXPR = 1 | a..z | E(EXPR,EXPR)\nE(a,b) = exp(a) - ln(b). Real expressions only. All requirements apply.\nMaximum depth 64, 4095 input bytes, 512 nodes. Try E(1,x).\nemlearn inspect ARCHIVE\nemlearn infer ARCHIVE AUDIO IMAGE SYMBOL\nemlearn train ARCHIVE AUDIO IMAGE SYMBOL\n") => 1
@@ -85,6 +86,7 @@ fn command() -> Option<i64> {
     const main = file.argument(2, &var first)?
     const action = &verb[..head]
     const archive = &first[..main]
+    early (count == 13 || count == 6) && action == "absorb" => Option.some(mode.ready(read.absorb(archive, count == 13)))
     early count == 7 && action == "ruminate" => Option.some(mode.ready(read.cycle(archive)))
     early action == "read" => read.run(archive, count)
     early count == 3 && action == "inspect" => Option.some(mode.inspect(archive))

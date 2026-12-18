@@ -16,22 +16,11 @@ const standard: i64 = 1
 pub const limit: usize = 16777216
 
 pub fn tree(count: usize) -> Pool<pocket.Entry> {
-    let pool = Pool.new<pocket.Entry>()
-    for index in 0..count {
-        const item: Id<pocket.Entry> = pool <- pocket.Entry { left: 0, right: 0, extra: 0, depth: 1, grade: 0, weight: zero }
-        early item.index() != index => break
-    }
-    pool
+    pure.tree(count)
 }
 
 pub fn table(count: usize) -> Pool<format.Record> {
-    const one: f32 = 1.0
-    let pool = Pool.new<format.Record>()
-    for index in 0..count {
-        const item: Id<format.Record> = pool <- format.Record { scale: one, ratio: one, peak: 1, turns: 0, frozen: false, channel: 0 }
-        early item.index() != index => break
-    }
-    pool
+    pure.table(count)
 }
 
 pub fn marks(count: usize) -> Pool<hammer.Site> {
@@ -144,12 +133,15 @@ fn scan(path: &[u8]) -> Option<bool> {
     early loaded.depth != shape.depth => Option.none
     let output = List.filled(262144, blank)
     const model = format.Model { shape, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], records: &records[records.all()] }
+    let copy = List.filled(used, blank)
+    const bytes = model.pack(&var copy, &var ledger)?
+    early bytes != used || &raw[..used] != &copy[..bytes] => Option.none
     const length = report.render(model, &var output)?
     const truth: [bool; 1] = [false]
     let source = format.Model { shape, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], records: &records[records.all()] }
     const lens = map.Lens { model: source, truth: &truth }
     const trace = lens.trace()?
-    Option.some(write(&output[..length]) && label("chat=", trace.chat) && put("\n"))
+    Option.some(write(&output[..length]) && label("chat=", trace.chat) && put(" drift=0\n"))
 }
 
 pub fn evaluate(paths: corpus.Paths) -> i64 {

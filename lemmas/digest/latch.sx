@@ -1,0 +1,256 @@
+import digest.{audit, cycle, gate}
+import kernel.budget
+import stack.hammer
+import tensor.{pair, pocket}
+
+const zero: f32 = 0.0
+const blank: usize = 0
+const lanes: usize = 32
+const bins: usize = 8192
+const span: usize = lanes * (bins + 1)
+pub const size: usize = span + 10
+
+pub struct Round {
+    pub bytes: usize
+    pub hits: usize
+    pub kept: usize
+    pub drop: usize
+    pub alpha: f32
+}
+
+Round : Copy {}
+
+pub fn end(data: &[u8], start: usize) -> usize {
+    for index in start..data.len() {
+        early data[index] == 10 => index
+    }
+    data.len()
+}
+
+fn letter(byte: u8) -> usize {
+    const value = byte.as<usize>()
+    early value >= 65 && value <= 90 => value + 32
+    early value >= 97 && value <= 122 => value
+    pick(value >= 128, value, 0)
+}
+
+fn feature(line: &[u8]) -> usize {
+    const left = letter(line[0])
+    const middle = letter(line[1])
+    const right = letter(line[2])
+    early left == 0 || middle == 0 || right == 0 => 0
+    ((left * 257 + middle) * 257 + right) * 2654435761 >> 16
+}
+
+pub fn predict(line: &[u8], weights: &[f32], ledger: &var budget.Budget) -> Option<usize> {
+    early line.len() < 3 || weights.len() == 0 => Option.some(0)
+    early weights.len() < size || !ledger.charge(line.len() * lanes) => Option.none
+    let scores: [f32; 32] = [zero; 32]
+    for index in 0..(line.len() - 2) {
+        const key = feature(&line[index..])
+        early key == 0 => continue
+        const base = (1 + key % bins) * lanes
+        for lane in 0..lanes {
+            scores[lane] = scores[lane] + weights[base + lane]
+        }
+    }
+    let best: f32 = 1.0
+    let answer: usize = 0
+    for lane in 0..lanes {
+        early !pair.bounded(scores[lane]) => Option.none
+        early !(best < scores[lane]) => continue
+        best = scores[lane]
+        answer = weights[lane].as<usize>()
+        early answer == 0 || answer > 65535 => Option.none
+    }
+    Option.some(answer)
+}
+
+fn symbol(byte: u8) -> bool {
+    early byte >= 48 && byte <= 57 => true
+    byte >= 65 && byte <= 90
+}
+
+fn token(data: &[u8], start: usize) -> usize {
+    early start >= data.len() || !symbol(data[start]) => 0
+    let value = data[start].as<usize>()
+    early start + 1 == data.len() => value
+    const next = data[start + 1]
+    early next <= 32 || next == 33 || next == 46 => value
+    early !symbol(next) => 0
+    value = value * 256 + next.as<usize>()
+    early start + 2 == data.len() || data[start + 2] <= 32 => value
+    0
+}
+
+fn split(line: &[u8]) -> usize {
+    early line.len() < 4 => line.len()
+    for index in 1..(line.len() - 2) {
+        early line[index] == 58 && line[index + 1] == 32 => index
+    }
+    line.len()
+}
+
+struct Mark {
+    slot: usize
+    gain: f32
+}
+
+Mark : Self {
+    fn add(self: &Self, weights: &var [f32], line: &[u8]) {
+        early line.len() < 3
+        for index in 0..(line.len() - 2) {
+            const key = feature(&line[index..])
+            early key == 0 => continue
+            const at = (1 + key % bins) * lanes + self.slot
+            weights[at] = weights[at] + self.gain
+        }
+    }
+}
+
+fn lane(weights: &[f32], value: usize) -> usize {
+    for index in 0..lanes {
+        early weights[index] == zero || weights[index] == value.as<f32>() => index
+    }
+    lanes
+}
+
+fn spikes(data: &[u8]) -> usize {
+    let hits: usize = 0
+    for index in 2..data.len() {
+        early data[index] <= 32 || data[index] != data[index - 1] => continue
+        hits += pick(data[index] == data[index - 2], 1, 0)
+    }
+    hits
+}
+
+view Head {
+    weights: &var [f32]
+    counts: &[usize]
+    mass: &[usize]
+    data: &[u8]
+    total: usize
+}
+
+view Sample {
+    data: &[u8]
+    slot: usize
+    value: usize
+}
+
+Sample : Self {
+    fn check(self: &Self, weights: &var [f32]) -> usize {
+        let count: usize = 0
+        let start: usize = 0
+        loop {
+            early start >= self.data.len() => break
+            const stop = end(self.data, start)
+            const line = &self.data[start..stop]
+            start = stop + 1
+            early split(line) != line.len() => continue
+            for index in 1..line.len() {
+                early line[index - 1] != 32 || token(line, index) != self.value => continue
+                const mark = Mark { slot: self.slot, gain: zero + 0.25 }
+                mark.add(weights, &line[(index - pick(index < 60, index, 60))..index])
+                count += 1
+            }
+        }
+        count
+    }
+}
+
+Head : Self {
+    fn learn(self: &var Self, line: &[u8], ledger: &var budget.Budget) -> Option<f32> {
+        const cut = split(line)
+        early cut == line.len() => Option.some(zero)
+        const value = token(line, cut + 2)
+        early value == 0 => Option.some(zero)
+        const cost = pair.log((self.total + 65536).as<f32>() / (1 + self.counts[value]).as<f32>())
+        const edge = gate.ceiling(zero + 1.0, self.data.len())
+        const key = line[cut + 1].as<usize>() * 256 + line[cut + 2].as<usize>()
+        const released = self.mass[key]
+        const local = pair.log((self.data.len() + 1).as<f32>() / (released + 1).as<f32>())
+        const signal = (cost + local) * 0.5
+        early released == 0 || signal < edge => Option.some(zero)
+        const slot = lane(self.weights, value)
+        early slot == lanes || !ledger.charge(self.data.len() * 80) => Option.none
+        self.weights[slot] = value.as<f32>()
+        const mark = Mark { slot, gain: zero + 1.0 }
+        mark.add(self.weights, &line[..cut])
+        const sample = Sample { data: self.data, slot, value }
+        const hits = sample.check(self.weights)
+        const gain = (cost - pair.log(lanes.as<f32>())) / pair.log(zero + 2.0)
+        Option.some(zero + 1.0 + hits.as<f32>() * gain)
+    }
+}
+
+pub view Input {
+    pub data: &[u8]
+    pub valid: &[u8]
+}
+
+pub view Store {
+    pub weights: &var [f32]
+    pub entries: &var [pocket.Entry]
+    pub sites: &var [hammer.Site]
+}
+
+pub fn restore(weights: &[f32], entries: &var [pocket.Entry], width: usize) -> bool {
+    early weights.len() < size || entries.len() < 5 => false
+    for slot in 0..5 {
+        const base = entries[slot]
+        const extra = weights[span + slot * 2].as<usize>()
+        early extra >= width || base.left != base.extra => false
+        early base.depth == 1 && base.grade != 0 => false
+        early base.depth != 1 && (base.depth != 3 || base.grade != 4) => false
+        entries[slot] = pocket.Entry { extra, weight: weights[span + slot * 2 + 1], grade: 0, depth: 1, ..base }
+    }
+    true
+}
+
+pub fn ingest(input: Input, store: Store, slot: usize, ledger: &var budget.Budget) -> Option<Round> {
+    early slot >= 5 || slot >= store.entries.len() || slot >= store.sites.len() => Option.none
+    const data = input.data
+    const valid = input.valid
+    early store.weights.len() < size || valid.len() == 0 || data.len() < 2 => Option.none
+    early !ledger.charge(size * 2 + 65536 + valid.len() * 3 + data.len() * 4) => Option.none
+    let bank = cycle.create()
+    const pulse = bank.ingest(data, ledger)?
+    let counts = List.filled(65536, blank)
+    for index in 1..valid.len() {
+        early valid[index - 1] != 32 => continue
+        const value = token(valid, index)
+        counts[value] = counts[value] + 1
+    }
+    let copy = List.filled(size, zero)
+    copy[..size].copy(&store.weights[..size])
+    let head = Head { weights: &var copy, counts: &counts, mass: &bank.mass, data, total: valid.len() }
+    let start: usize = 0
+    let saved = zero
+    let hits: usize = 0
+    loop {
+        early start >= data.len() => break
+        const stop = end(data, start)
+        const gain = head.learn(&data[start..stop], ledger)?
+        start = stop + 1
+        early gain == zero => continue
+        hits += 1
+        saved = saved + gain - 1.0
+    }
+    early hits == 0 || pulse.hard + pulse.soft == 0 => Option.none
+    const cost = spikes(data).as<f32>() * 8.0
+    const bits = audit.net((cost - saved) / data.len().as<f32>(), 3, data.len(), hits)
+    const base = store.entries[slot]
+    early base.depth != 1 || base.grade != 0 => Option.none
+    let entry = pocket.Entry { extra: base.left, depth: 3, weight: 4.0, ..base }
+    let site = store.sites[slot]
+    const keep = audit.settle(&var entry, &var site, bits, ledger)?
+    for index in 0..pick(keep, 1, 0) {
+        store.weights[..size].copy(&copy[..size])
+    }
+    store.weights[span + slot * 2] = base.extra.as<f32>()
+    store.weights[span + slot * 2 + 1] = base.weight
+    store.entries[slot] = entry
+    store.sites[slot] = site
+    Option.some(Round { bytes: data.len(), hits, kept: pick(keep, hits, 0), drop: site.turns, alpha: pulse.peak })
+}

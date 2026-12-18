@@ -1,4 +1,4 @@
-import digest.{audit, cycle, echo, gate, history, model, score, train}
+import digest.{audit, cycle, echo, gate, history, latch, model, score, train}
 import kernel.budget
 import stack.{chain, hammer, layer, loss}
 import tensor.pocket
@@ -190,6 +190,10 @@ fn memory() -> bool {
     let weights = List.filled(257 * 256, zero)
     const inputs: [f32; 1] = [1.0]
     early !state.predict(97, score.Head { tree: &copy, weights: &weights, inputs: &inputs, scores: &var scores }, &var ledger) => false
+    const initial = scores[97].bits<u32>()
+    state.clear()
+    early !state.predict(97, score.Head { tree: &copy, weights: &weights, inputs: &inputs, scores: &var scores }, &var ledger) => false
+    early scores[97].bits<u32>() != initial => false
     const half: f32 = 0.5
     half < scores[97] && scores[97] < 1.0
 }
@@ -273,7 +277,33 @@ fn collision() -> Option<bool> {
     Option.some(true)
 }
 
+fn absorb() -> Option<bool> {
+    let ledger = budget.create(10000000)
+    let state = model.create(4, 8)
+    state.bank[0] = zero + 1.0
+    state.tally[1] = zero + 1.0
+    state.position[0] = zero + 2.0
+    state.speed[0] = zero + 3.0
+    state.reset()
+    early state.bank[0] != zero || state.tally[1] != zero => Option.none
+    early state.position[0] != zero || state.speed[0] != zero => Option.none
+    let weights = List.filled(latch.size, zero)
+    const data: [u8; 13] = [97, 98, 99, 100, 58, 32, 55, 10, 97, 32, 55, 10, 10]
+    const bad: [u8; 12] = [97, 98, 99, 100, 58, 32, 90, 33, 33, 33, 33, 10]
+    const entry = pocket.Entry { left: 0, right: 1, extra: 2, depth: 1, grade: 0, weight: zero }
+    const site = hammer.site(zero)
+    let entries: [pocket.Entry; 2] = [entry; 2]
+    let sites: [hammer.Site; 2] = [site; 2]
+    const first = latch.ingest(latch.Input { data: &data, valid: &bad }, latch.Store { weights: &var weights, entries: &var entries, sites: &var sites }, 0, &var ledger)?
+    const next = latch.ingest(latch.Input { data: &bad, valid: &data }, latch.Store { weights: &var weights, entries: &var entries, sites: &var sites }, 1, &var ledger)?
+    early entries[0].grade != 4 || entries[1].depth != 1 || sites[1].turns != 1 => Option.none
+    early first.kept != 1 || next.drop != 1 => Option.none
+    early latch.predict(&data[..4], &weights, &var ledger)? != 55 => Option.none
+    Option.some(true)
+}
+
 pub fn main() -> i64 {
+    early empty(absorb()) => 1
     early empty(collision()) => 1
     early !schedule() || empty(settle()) => 1
     early !repeat() => 1
