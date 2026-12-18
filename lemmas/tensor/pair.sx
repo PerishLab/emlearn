@@ -40,6 +40,19 @@ pub fn sum(left: f32, right: f32) -> Carry {
     Carry { high, low: clean(low) }
 }
 
+pub fn fused(operands: Operands, prior: f32) -> f32 {
+    const term = operands.left.as<f64>() * operands.right.as<f64>()
+    const base = prior.as<f64>()
+    const high = term + base
+    const bits = high.bits<u64>()
+    early (bits & 1) != 0 => high.as<f32>()
+    const pivot = high - term
+    const low = (term - (high - pivot)) + (base - pivot)
+    early low == 0.0 => high.as<f32>()
+    early (low < 0.0) == (high < 0.0) => (bits + 1).bits<f64>().as<f32>()
+    (bits - 1).bits<f64>().as<f32>()
+}
+
 fn clean(value: f32) -> f32 {
     early !bounded(value) => 0.0
     value

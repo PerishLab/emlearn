@@ -98,6 +98,15 @@ fn dot(left: &[f64], right: &[f64]) -> f64 {
 }
 
 Unit : Self {
+    pub fn edges(self: &Self) -> usize {
+        let count: usize = 0
+        for index in 0..self.graph.count {
+            const tag = code.rank(self.graph.nodes[index].kind)
+            early tag < 2 => continue
+            count += pick(tag == 2 || tag >= 5, 2, 1)
+        }
+        count
+    }
     pub fn support(self: &Self) -> Option<f64> {
         let total: f64 = 0.0
         let square: f64 = 0.0

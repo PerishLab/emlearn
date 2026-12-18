@@ -1,0 +1,173 @@
+import circuit.{screen, unit, wide}
+import kernel.budget
+import stack.{layer, loss, step, train}
+import tensor.{matrix, pair}
+
+const span: usize = 32768
+
+pub enum Kind {
+    plain
+    soft
+    spread
+    add
+    entropy
+    bias
+    linear
+}
+
+Kind : Copy {}
+
+pub struct Meter {
+    pub ledger: budget.Budget
+    pub dense: usize
+    pub scale: usize
+    pub drift: usize
+    pub slot: usize
+    pub extra: Extra
+}
+
+pub struct Extra {
+    pub screen: usize
+    pub trial: usize
+    pub update: usize
+    pub other: usize
+}
+
+Extra : Copy {}
+
+Meter : Copy {}
+
+pub fn open(limit: usize) -> Meter {
+    Meter { ledger: budget.create(limit), dense: 0, scale: 0, drift: 0, slot: 0, extra: Extra { screen: 0, trial: 0, update: 0, other: 0 } }
+}
+
+fn fits(rows: usize, width: usize) -> bool {
+    early rows == 0 || rows > span => false
+    width > 0 && width <= span
+}
+
+Meter : Self {
+    pub fn total(self: &Self) -> usize {
+        self.dense + self.scale + self.drift + self.slot + self.extra.screen + self.extra.update
+    }
+    fn record(self: &var Self, start: usize, units: usize, cost: usize) -> bool {
+        early self.ledger.used < start || self.ledger.used - start != units => false
+        early !self.ledger.charge(cost) || self.ledger.used - start != units + cost => false
+        self.extra.other += units
+        true
+    }
+    fn reserve(self: &var Self, units: usize, cost: usize) -> bool {
+        const start = self.ledger.used
+        early units == 0 || units > span * span || !self.ledger.charge(units) => false
+        self.record(start, units, cost)
+    }
+    pub fn product(self: &var Self, grid: matrix.Grid, product: matrix.Product) -> bool {
+        const start = self.ledger.used
+        early !fits(grid.batches, grid.rows) || !fits(grid.inner, grid.columns) => false
+        const units = grid.batches * grid.rows * grid.columns
+        const cost = units * grid.inner
+        early !matrix.multiply(grid, product, &var self.ledger) || !self.record(start, units, cost) => false
+        self.dense += cost
+        true
+    }
+    pub fn back(self: &var Self, grid: matrix.Grid, span: step.Span) -> bool {
+        early grid.batches != 1 || !fits(grid.rows, grid.inner) || !fits(grid.inner, grid.columns) => false
+        const start = self.ledger.used
+        const units = grid.rows * grid.inner + grid.inner * grid.columns
+        const cost = grid.rows * grid.inner * grid.columns * 2
+        early !step.back(grid, span, &var self.ledger) || !self.record(start, units, cost) => false
+        self.dense += cost
+        true
+    }
+    pub fn reduce(self: &var Self, extent: matrix.Extent, norm: matrix.Norm) -> bool {
+        const start = self.ledger.used
+        early !fits(extent.rows, extent.columns) => false
+        const size = extent.rows * extent.columns
+        early !matrix.reduce(extent, norm, &var self.ledger) || !self.record(start, size, size) => false
+        self.scale += size
+        true
+    }
+    pub fn norm(self: &var Self, extent: matrix.Extent, norm: layer.Norm) -> bool {
+        early !fits(extent.rows, extent.columns) => false
+        const size = extent.rows * extent.columns
+        early !self.reserve(size, size * 3) || !layer.reduce(extent, norm) => false
+        self.scale += size * 3
+        true
+    }
+    pub fn wave(self: &var Self, shape: [usize; 2], wave: step.Wave) -> bool {
+        const start = self.ledger.used
+        early !fits(shape[0], shape[1]) => false
+        const size = shape[0] * shape[1]
+        early !step.scan(shape, wave, &var self.ledger) || !self.record(start, size, size * 3) => false
+        self.drift += size * 3
+        true
+    }
+    pub fn rewind(self: &var Self, shape: [usize; 2], echo: step.Echo, drift: step.Drift) -> bool {
+        const width = shape[1]
+        early !fits(shape[0], shape[1]) => false
+        const size = shape[0] * width
+        early echo.deltas.len() < size || echo.rates.len() < width * 2 => false
+        let cost = size * 2
+        for index in width..size {
+            early echo.deltas[index] <= 0.0 => continue
+            cost += pick(echo.rates[index % width * 2] > 0.0, 7, 6)
+        }
+        early !self.reserve(size, cost) || !step.rewind(shape, echo, drift) => false
+        self.drift += cost
+        true
+    }
+    pub fn point(self: &var Self, kind: Kind, count: usize) -> bool {
+        const active = kind == Kind.spread || kind == Kind.add || kind == Kind.linear
+        const cost = pick(active, count, 0)
+        early !self.reserve(count, cost) => false
+        self.slot += cost
+        true
+    }
+    pub fn bound(self: &var Self, slopes: &var [f32], limit: f32) -> f32 {
+        const size = slopes.len()
+        const start = self.ledger.used
+        early !pair.bounded(limit) || limit <= 0.0 => -1.0
+        early !self.ledger.charge(size) || !step.bounded(slopes, size) => -1.0
+        const value = train.bound(slopes, limit)
+        const cost = pick(value > 0.0, size, 0)
+        early !pair.bounded(value) || !self.record(start, size, cost) => -1.0
+        self.extra.update += cost
+        value
+    }
+    pub fn tune(self: &var Self, turn: usize, plan: train.Plan, state: loss.State) -> bool {
+        const size = state.weights.len()
+        const cost = size + pick(plan.steps > 1, 1, 0)
+        early !self.reserve(size, cost) || !step.tune(turn, plan, state) => false
+        self.extra.update += cost
+        true
+    }
+    pub fn screen(self: &var Self, trial: screen.Trial, model: &var wide.Model) -> Option<screen.Report> {
+        const start = self.ledger.used
+        let cost: usize = 0
+        const sample = trial.train
+        const valid = trial.valid
+        early !fits(sample.rows, sample.width) || !fits(valid.rows, valid.width) || sample.width > 128 => Option.none
+        const local = trial
+        const report = local.measure(model, &var self.ledger, &var cost)?
+        const units = self.ledger.used - start
+        early units == 0 || !self.record(start, units, cost) => Option.none
+        self.extra.trial += units
+        self.extra.screen += cost
+        Option.some(report)
+    }
+    pub fn unit(self: &var Self, cell: &unit.Unit, input: &[f64]) -> Option<unit.Run> {
+        const start = self.ledger.used
+        const run = cell.forward(input, &var self.ledger)?
+        early !self.record(start, cell.graph.count + 1, 0) => Option.none
+        Option.some(run)
+    }
+    pub fn cell(self: &var Self, cell: &unit.Unit, row: unit.Row, run: &unit.Run) -> Option<unit.Change> {
+        const start = self.ledger.used
+        const width = row.seed.len()
+        const change = cell.back(row, run, &var self.ledger)?
+        const cost = width + cell.edges()
+        early !self.record(start, width + cell.graph.count, cost) => Option.none
+        self.slot += cost
+        Option.some(change)
+    }
+}

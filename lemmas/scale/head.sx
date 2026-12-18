@@ -1,0 +1,296 @@
+import circuit.unit
+import kernel.{budget, scalar}
+import scale.{grid, meter, model}
+import stack.step
+import tensor.{matrix, pair}
+
+const zero: f32 = 0.0
+
+pub interface Probe {
+    fn check(self: &var Self, plane: matrix.Grid, product: matrix.Product) -> bool
+    fn take(self: &var Self) -> Audit
+}
+
+pub struct Audit {
+    pub steps: usize
+    pub cost: usize
+    pub changed: usize
+    pub peak: f32
+    pub ledger: budget.Budget
+}
+
+Audit : Copy {}
+
+pub fn start() -> Audit {
+    const targets = grid.base << ((grid.slices - 1) * 2)
+    Audit { steps: 0, cost: 0, changed: 0, peak: zero, ledger: budget.create(targets * grid.classes * 2) }
+}
+
+Audit : Self {
+    pub fn clear(self: &var Self) {
+        self.steps = 0
+        self.cost = 0
+        self.changed = 0
+        self.peak = zero
+        self.ledger.used = 0
+    }
+    pub fn accept(self: &var Self, plane: matrix.Grid, local: &var [f32], remote: &[f32]) -> bool {
+        const size = plane.rows * plane.columns
+        early plane.batches != 1 || size == 0 || plane.inner == 0 => false
+        early local.len() != size || remote.len() != size || !self.ledger.charge(size) => false
+        for index in 0..size {
+            const error = (remote[index] - local[index]).abs()
+            early !pair.bounded(error) => false
+            self.peak = pick(self.peak < error, error, self.peak)
+            const same = remote[index].bits<u32>() == local[index].bits<u32>()
+            self.changed = self.changed + pick(same, 0, 1)
+            early !same => false
+            local[index] = remote[index]
+        }
+        self.steps = self.steps + 1
+        self.cost = self.cost + size * plane.inner
+        true
+    }
+}
+
+pub view Slot {
+    pub plain: &var [f32]
+    pub seeds: &var [f32]
+    pub slopes: &var [f32]
+    pub meter: &var meter.Meter
+}
+
+fn linear(cell: &unit.Unit, input: &[f64]) -> f64 {
+    let value = pick(cell.graph.key == 0, cell.gate, 0.0)
+    for slot in cell.graph.width..3 {
+        value = value + cell.scale[slot] * input[cell.lanes[slot]]
+    }
+    value
+}
+
+fn cost(width: usize, cell: &unit.Unit, back: bool) -> Option<usize> {
+    early width > 128 || cell.graph.width > 3 || !scalar.bounded(cell.gate) => Option.none
+    for slot in 0..3 {
+        early cell.lanes[slot] >= width || !scalar.bounded(cell.scale[slot]) => Option.none
+    }
+    early cell.graph.key == 0 && cell.graph.width != 0 => Option.none
+    early cell.graph.key == 0 => Option.some(pick(back, width + 3, 3))
+    const count = 3 - cell.graph.width
+    early count == 0 => Option.some(0)
+    Option.some(pick(back, width * 2 + count * 3, count))
+}
+
+fn signal(cell: &unit.Unit, input: &[f64], gauge: &var meter.Meter) -> Option<f64> {
+    early cell.graph.key == 0 => Option.some(linear(cell, input))
+    Option.some(gauge.unit(cell, input)?.value + linear(cell, input))
+}
+
+fn plain(row: unit.Row, cell: &unit.Unit) -> Option<unit.Change> {
+    const value = linear(cell, row.input)
+    let gain: f64 = 0.0
+    let delta = unit.Change { gate: 0.0, scale: [0.0; 3], input: [0.0; 3], output: [0.0; 128] }
+    for lane in 0..row.seed.len() {
+        gain = gain + row.seed[lane] * cell.output[lane]
+        delta.output[lane] = row.seed[lane] * value
+    }
+    delta.gate = gain
+    for slot in 0..3 {
+        delta.scale[slot] = gain * row.input[cell.lanes[slot]]
+        delta.input[slot] = gain * cell.scale[slot]
+    }
+    Option.some(delta)
+}
+
+fn change(cell: &unit.Unit, row: unit.Row, gauge: &var meter.Meter) -> Option<unit.Change> {
+    early cell.graph.key == 0 => plain(row, cell)
+    const run = gauge.unit(cell, row.input)?
+    let delta = gauge.cell(cell, row, &run)?
+    early cell.graph.width == 3 => Option.some(delta)
+    const value = linear(cell, row.input)
+    let gain: f64 = 0.0
+    for lane in 0..row.seed.len() {
+        gain = gain + row.seed[lane] * cell.output[lane]
+        delta.output[lane] = delta.output[lane] + row.seed[lane] * value
+    }
+    for slot in cell.graph.width..3 {
+        delta.scale[slot] = delta.scale[slot] + gain * row.input[cell.lanes[slot]]
+        delta.input[slot] = delta.input[slot] + gain * cell.scale[slot]
+    }
+    Option.some(delta)
+}
+
+fn widen(values: &[f32], target: &var [f64]) {
+    for lane in 0..values.len() {
+        target[lane] = values[lane].as<f64>()
+    }
+}
+
+pub fn lift(outputs: &var [f32], plain: &var [f32], net: &model.Model, gauge: &var meter.Meter) -> Option<bool> {
+    const width = net.shape.columns
+    const rows = net.shape.rows
+    const size = rows * width
+    early !net.live => Option.some(true)
+    early outputs.len() < size || plain.len() < size => Option.none
+    plain[..size].copy(&outputs[..size])
+    const cell = net.gains()
+    const count = cost(width, &cell, false)?
+    early count > 0 && !gauge.point(meter.Kind.linear, rows * count) => Option.none
+    early !gauge.point(meter.Kind.add, size) => Option.none
+    let input: [f64; 128] = [0.0; 128]
+    for row in 0..rows {
+        const base = row * width
+        widen(&plain[base..(base + width)], &var input)
+        const value = signal(&cell, &input[..width], gauge)?
+        for lane in 0..width {
+            outputs[base + lane] = outputs[base + lane] + (cell.output[lane] * value).as<f32>()
+        }
+    }
+    early !step.bounded(outputs, size) => Option.none
+    Option.some(true)
+}
+
+pub fn drop(slot: Slot, net: &model.Model) -> Option<bool> {
+    const width = net.shape.columns
+    const rows = net.shape.rows
+    const size = rows * width
+    early slot.slopes.len() < width + 4 || !step.clear(slot.slopes, width + 4) => Option.none
+    early !net.live => Option.some(true)
+    early slot.plain.len() < size || slot.seeds.len() < size => Option.none
+    const cell = net.gains()
+    const count = cost(width, &cell, true)?
+    early count > 0 && !slot.meter.point(meter.Kind.linear, rows * count) => Option.none
+    early !slot.meter.point(meter.Kind.plain, rows * (width + 7)) => Option.none
+    let input: [f64; 128] = [0.0; 128]
+    let seed: [f64; 128] = [0.0; 128]
+    for row in 0..rows {
+        const base = row * width
+        widen(&slot.plain[base..(base + width)], &var input)
+        widen(&slot.seeds[base..(base + width)], &var seed)
+        const delta = change(&cell, unit.Row { input: &input[..width], seed: &seed[..width] }, slot.meter)?
+        for lane in 0..width {
+            slot.slopes[lane] = slot.slopes[lane] + delta.output[lane].as<f32>()
+        }
+        for index in 0..3 {
+            const lane = base + cell.lanes[index]
+            slot.slopes[width + index] = slot.slopes[width + index] + delta.scale[index].as<f32>()
+            slot.seeds[lane] = slot.seeds[lane] + delta.input[index].as<f32>()
+        }
+        slot.slopes[width + 3] = slot.slopes[width + 3] + delta.gate.as<f32>()
+    }
+    early !step.bounded(slot.slopes, width + 4) || !step.bounded(slot.seeds, size) => Option.none
+    Option.some(true)
+}
+
+pub view Head {
+    pub outputs: &[f32]
+    pub labels: &[u8]
+    pub seeds: &var [f32]
+    pub slopes: &var [f32]
+    pub meter: &var meter.Meter
+}
+
+fn entropy(scores: &var [f32], labels: &[u8], rows: usize) -> Option<f64> {
+    const classes = grid.classes
+    early labels.len() < rows || scores.len() < rows * classes => Option.none
+    let sum: f64 = 0.0
+    for row in 0..rows {
+        const base = row * classes
+        let peak = scores[base]
+        for column in 1..classes {
+            peak = pick(peak < scores[base + column], scores[base + column], peak)
+        }
+        let total = pair.lift(zero)
+        for column in 0..classes {
+            const value = pair.power(scores[base + column] - peak)
+            scores[base + column] = value
+            total = total.add(pair.lift(value))
+        }
+        const mass = total.collapse()
+        early !pair.bounded(mass) || !(zero < mass) => Option.none
+        const label = labels[row].as<usize>()
+        sum = sum + (pair.log(mass) - pair.log(scores[base + label])).as<f64>()
+        for column in 0..classes {
+            scores[base + column] = scores[base + column] / mass
+        }
+    }
+    early !(sum < 1000000000.0) => Option.none
+    Option.some(sum)
+}
+
+fn predict(scores: &var [f32], outputs: &[f32], mass: &[f32], gauge: &var meter.Meter) -> bool {
+    const classes = grid.classes
+    const width = mass.len() / classes - 1
+    const rows = scores.len() / classes
+    const plane = matrix.Grid { batches: 1, rows, inner: width, columns: classes }
+    early outputs.len() < rows * width || scores.len() < rows * classes => false
+    early !gauge.product(plane, matrix.Product { left: outputs, right: &mass[..(width * classes)], output: scores }) => false
+    bias(scores, mass, gauge)
+}
+
+fn bias(scores: &var [f32], mass: &[f32], gauge: &var meter.Meter) -> bool {
+    const classes = grid.classes
+    const width = mass.len() / classes - 1
+    const rows = scores.len() / classes
+    early !gauge.point(meter.Kind.bias, rows * classes) => false
+    for index in 0..(rows * classes) {
+        scores[index] = scores[index] + mass[width * classes + index % classes]
+    }
+    step.bounded(scores, rows * classes)
+}
+
+pub fn score(outputs: &[f32], labels: &[u8], net: &model.Model, gauge: &var meter.Meter) -> Option<f64> {
+    let scores = List.filled(net.shape.rows * grid.classes, zero)
+    early !predict(&var scores, outputs, &net.weights[net.head()..net.tail()], gauge) => Option.none
+    early !gauge.point(meter.Kind.entropy, scores.len()) => Option.none
+    entropy(&var scores, labels, net.shape.rows)
+}
+
+pub fn train(head: Head, net: &model.Model, probe: &var Probe) -> Option<f32> {
+    const width = net.shape.columns
+    const rows = net.shape.rows
+    const plane = matrix.Grid { batches: 1, rows, inner: width, columns: grid.classes }
+    let scores = List.filled(rows * grid.classes, zero)
+    const mass = &net.weights[net.head()..net.tail()]
+    const right = &mass[..(width * grid.classes)]
+    early !head.meter.product(plane, matrix.Product { left: head.outputs, right, output: &var scores }) => Option.none
+    early !probe.check(plane, matrix.Product { left: head.outputs, right, output: &var scores }) => Option.none
+    early !bias(&var scores, mass, head.meter) => Option.none
+    back(head, Trace { scores: &var scores, kernel: &net.weights[net.head()..net.bias()] })
+}
+
+pub fn loss(head: Head, net: &model.Model) -> Option<f32> {
+    let scores = List.filled(net.shape.rows * grid.classes, zero)
+    early !predict(&var scores, head.outputs, &net.weights[net.head()..net.tail()], head.meter) => Option.none
+    back(head, Trace { scores: &var scores, kernel: &net.weights[net.head()..net.bias()] })
+}
+
+view Trace {
+    scores: &var [f32]
+    kernel: &[f32]
+}
+
+fn back(head: Head, trace: Trace) -> Option<f32> {
+    const classes = grid.classes
+    const width = trace.kernel.len() / classes
+    const rows = trace.scores.len() / classes
+    const size = rows * classes
+    early head.slopes.len() < width * classes + classes || head.seeds.len() < rows * width => Option.none
+    early !head.meter.point(meter.Kind.entropy, size) => Option.none
+    const spread = entropy(trace.scores, head.labels, rows)?
+    const share = (zero + 1.0) / rows.as<f32>()
+    for row in 0..rows {
+        const index = row * classes + head.labels[row].as<usize>()
+        trace.scores[index] = trace.scores[index] - 1.0
+    }
+    for index in 0..size {
+        trace.scores[index] = trace.scores[index] * share
+    }
+    early !step.clear(&var head.slopes[(width * classes)..], classes) || !head.meter.point(meter.Kind.bias, size) => Option.none
+    for index in 0..size {
+        const column = width * classes + index % classes
+        head.slopes[column] = head.slopes[column] + trace.scores[index]
+    }
+    const plane = matrix.Grid { batches: 1, rows, inner: width, columns: classes }
+    early !head.meter.back(plane, step.Span { left: head.outputs, right: trace.kernel, seeds: trace.scores, down: head.seeds, kernel: &var head.slopes[..(width * classes)] }) => Option.none
+    Option.some((spread / rows.as<f64>()).as<f32>())
+}

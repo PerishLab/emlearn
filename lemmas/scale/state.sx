@@ -1,0 +1,229 @@
+import archive.report
+import circuit.{code, screen, unit}
+import kernel.budget
+import scale.{fit, grid, meter, model, table}
+
+pub const magic: u64 = 0x45544154534c4d45
+pub const version: u64 = 1
+pub const fields: usize = 32
+const octet: usize = 8
+const mask: u64 = 255
+const wide: u64 = 4294967295
+
+pub fn size(weights: usize, width: usize) -> usize {
+    (fields + weights + grid.classes * width + 1) * octet
+}
+
+view Sink {
+    data: &var [u8]
+    cursor: usize
+}
+
+view Source {
+    bytes: &[u8]
+    cursor: usize
+}
+
+Sink : Self {
+    fn word(self: &var Self, value: u64) {
+        for index in 0..octet {
+            self.data[self.cursor + index] = ((value >> (index * octet).as<u64>()) & mask).as<u8>()
+        }
+        self.cursor = self.cursor + octet
+    }
+    fn many(self: &var Self, values: &[usize]) {
+        for index in 0..values.len() {
+            self.word(values[index].as<u64>())
+        }
+    }
+    fn floats(self: &var Self, values: &[f32]) {
+        for index in 0..values.len() {
+            self.word(values[index].bits<u32>().as<u64>())
+        }
+    }
+    fn row(self: &var Self, row: &table.Row, rows: usize) {
+        const point = row.point
+        const gauge = row.meter
+        const tally = row.tally
+        self.many(&[point.tier.width, point.tier.depth, point.data, pick(point.screen, 1, 0), rows])
+        self.many(&[gauge.ledger.limit, gauge.ledger.used, gauge.dense, gauge.scale, gauge.drift])
+        self.many(&[gauge.slot, gauge.extra.screen, gauge.extra.trial, gauge.extra.update, gauge.extra.other])
+        self.many(&[tally.table[0], tally.table[1], tally.table[2], tally.tested, tally.kept])
+        self.many(&[tally.index, pick(tally.passed, 1, 0)])
+        self.floats(&[row.loss, row.train])
+        self.word(row.identity[0])
+        self.word(row.identity[1])
+    }
+}
+
+Source : Self {
+    fn word(self: &var Self) -> u64 {
+        let value: u64 = 0
+        for index in 0..octet {
+            value = value | (self.bytes[self.cursor + index].as<u64>() << (index * octet).as<u64>())
+        }
+        self.cursor = self.cursor + octet
+        value
+    }
+    fn size(self: &var Self) -> usize {
+        self.word().as<usize>()
+    }
+    fn flag(self: &var Self) -> Option<bool> {
+        const value = self.word()
+        early value > 1 => Option.none
+        Option.some(value == 1)
+    }
+    fn float(self: &var Self) -> Option<f32> {
+        const word = self.word()
+        early word > wide => Option.none
+        const value = word.as<u32>().bits<f32>()
+        early !table.bounded(value) => Option.none
+        Option.some(value)
+    }
+    fn fill(self: &var Self, target: &var [f32]) -> Option<bool> {
+        for index in 0..target.len() {
+            target[index] = self.float()?
+        }
+        Option.some(true)
+    }
+    fn point(self: &var Self) -> Option<grid.Point> {
+        const width = self.size()
+        const depth = self.size()
+        const data = self.size()
+        const fused = self.flag()?
+        early !known(width, depth)? || data == 0 || data > grid.data(grid.slices - 1)? => Option.none
+        Option.some(grid.Point { tier: grid.Tier { width, depth }, data, screen: fused })
+    }
+    fn gauge(self: &var Self) -> Option<meter.Meter> {
+        let ledger = budget.create(self.size())
+        ledger.used = self.size()
+        const dense = self.size()
+        const scale = self.size()
+        const drift = self.size()
+        const slot = self.size()
+        const probe = self.size()
+        const trial = self.size()
+        const update = self.size()
+        const extra = meter.Extra { screen: probe, trial, update, other: self.size() }
+        early ledger.limit != fit.limit || ledger.used > ledger.limit || trial > extra.other => Option.none
+        early dense > fit.limit || scale > fit.limit || drift > fit.limit => Option.none
+        early slot > fit.limit || probe > fit.limit || update > fit.limit => Option.none
+        early extra.other > fit.limit => Option.none
+        const gauge = meter.Meter { ledger, dense, scale, drift, slot, extra }
+        early gauge.ledger.used != gauge.total() + gauge.extra.other => Option.none
+        Option.some(gauge)
+    }
+    fn tally(self: &var Self) -> Option<table.Tally> {
+        const hits = self.size()
+        const collisions = self.size()
+        const bypassed = self.size()
+        const tested = self.size()
+        const kept = self.size()
+        const index = self.size()
+        const passed = self.flag()?
+        early kept > 1 || index > screen.count || passed != (kept == 1) => Option.none
+        early tested > 3 || kept > tested || passed != (index < screen.count) => Option.none
+        early hits > screen.count || collisions > screen.count || bypassed > screen.count => Option.none
+        Option.some(table.Tally { table: [hits, collisions, bypassed], tested, kept, index, passed })
+    }
+}
+
+pub fn write(outcome: &fit.Outcome, target: &var [u8]) -> Option<usize> {
+    const net = &outcome.net
+    const point = outcome.row.point
+    const length = size(point.tier.weights(), point.tier.width)
+    early target.len() < length || net.weights.len() != point.tier.weights() || net.table.len() != grid.classes * point.tier.width => Option.none
+    early !net.live => Option.none
+    const cell = net.gains()
+    let sink = Sink { data: target, cursor: 0 }
+    sink.word(magic)
+    sink.word(version)
+    sink.row(&outcome.row, net.shape.rows)
+    sink.many(&[cell.lanes[0], cell.lanes[1], cell.lanes[2], cell.index])
+    sink.floats(&net.weights)
+    sink.floats(&net.table)
+    const seal = grid.hash(&sink.data[..(length - octet)])
+    sink.word(seal)
+    Option.some(length)
+}
+
+fn known(width: usize, depth: usize) -> Option<bool> {
+    let found = false
+    for index in 0..grid.tiers {
+        const item = grid.tier(index)?
+        found = found || (item.width == width && item.depth == depth)
+    }
+    Option.some(found)
+}
+
+fn graph(index: usize) -> Option<code.Graph> {
+    early index == screen.count => Option.some(code.blank())
+    let ledger = budget.create(fit.limit)
+    code.graph(index, &var ledger)
+}
+
+pub fn read(bytes: &[u8], valid: &[u8]) -> Option<fit.Outcome> {
+    early bytes.len() < (fields + 1) * octet => Option.none
+    let source = Source { bytes, cursor: 0 }
+    early source.word() != magic || source.word() != version => Option.none
+    const place = source.point()?
+    const length = size(place.tier.weights(), place.tier.width)
+    const width = place.tier.width
+    early bytes.len() != length => Option.none
+    let end = Source { bytes, cursor: length - octet }
+    early end.word() != grid.hash(&bytes[..(length - octet)]) => Option.none
+    const rows = source.size()
+    early rows == 0 || rows > model.rows || place.data % rows != 0 => Option.none
+    const gauge = source.gauge()?
+    const tally = source.tally()?
+    const loss = source.float()?
+    const train = source.float()?
+    const identity = [source.word(), source.word()]
+    const lanes = [source.size(), source.size(), source.size()]
+    const index = source.size()
+    early lanes[0] >= width || lanes[1] >= width || lanes[2] >= width => Option.none
+    early lanes[0] == lanes[1] || lanes[0] == lanes[2] || lanes[1] == lanes[2] => Option.none
+    early place.screen != (gauge.extra.screen > 0) || place.screen != (gauge.extra.trial > 0) => Option.none
+    early !place.screen && (tally.passed || tally.tested > 0) => Option.none
+    early valid.len() != fit.sample + 1 || identity[1] != grid.hash(valid) => Option.none
+    let net = model.create(place, rows)?
+    early !source.fill(&var net.weights)? || !source.fill(&var net.table)? => Option.none
+    early source.cursor != length - octet => Option.none
+    const gains = net.gains()
+    let cell = unit.create(graph(tally.index)?, index)
+    cell.lanes = lanes
+    cell.scale = gains.scale
+    cell.output = gains.output
+    cell.gate = gains.gate
+    net.keep(cell)
+    const bits = fit.evaluate(&net, valid)?
+    early bits.bits<u32>() != loss.bits<u32>() => Option.none
+    Option.some(fit.Outcome { row: table.Row { point: place, meter: gauge, loss, train, tally, identity }, net })
+}
+
+pub fn span(bytes: &[u8]) -> Option<usize> {
+    early bytes.len() < (fields + 1) * octet => Option.none
+    let source = Source { bytes, cursor: 0 }
+    early source.word() != magic || source.word() != version => Option.none
+    const place = source.point()?
+    const length = size(place.tier.weights(), place.tier.width)
+    early bytes.len() < length => Option.none
+    Option.some(length)
+}
+
+pub fn replay(states: &[u8], corpus: &[u8], target: &var [u8]) -> Option<usize> {
+    const valid = fit.source(corpus, fit.sample + 1, true)?
+    let page = report.Page { data: target, cursor: 0, failed: false }
+    early states.len() == 0 || !table.header(&var page, false) => Option.none
+    let cursor: usize = 0
+    loop {
+        early cursor >= states.len() => break
+        const width = span(&states[cursor..])?
+        const outcome = read(&states[cursor..(cursor + width)], &valid)?
+        const data = fit.source(corpus, outcome.row.point.data + 1, false)?
+        early outcome.row.identity[0] != grid.hash(&data) => Option.none
+        early !outcome.row.render(&var page) => Option.none
+        cursor = cursor + width
+    }
+    Option.some(page.cursor)
+}

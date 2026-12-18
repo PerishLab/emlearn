@@ -1,5 +1,5 @@
 import kernel.budget
-import tensor.{matrix, pocket}
+import tensor.{matrix, pair, pocket}
 import thread
 
 const blank: u64 = 0
@@ -142,7 +142,7 @@ fn band(job: &Tile, output: &var [f32]) {
             const scale = job.left[line * job.grid.inner + inner]
             const offset = (line / job.grid.rows * job.grid.inner + inner) * job.grid.columns
             for column in 0..(job.grid.columns / 8 * 8) {
-                output[(line - job.range.start) * job.grid.columns + column] = (scale.as<f64>() * job.right[offset + column].as<f64>() + output[(line - job.range.start) * job.grid.columns + column].as<f64>()).as<f32>()
+                output[(line - job.range.start) * job.grid.columns + column] = pair.fused(pair.Operands { left: scale, right: job.right[offset + column] }, output[(line - job.range.start) * job.grid.columns + column])
             }
             for column in (job.grid.columns / 8 * 8)..job.grid.columns {
                 output[(line - job.range.start) * job.grid.columns + column] = output[(line - job.range.start) * job.grid.columns + column] + scale * job.right[offset + column]

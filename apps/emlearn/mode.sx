@@ -4,16 +4,87 @@ import corpus
 import device.{engine, infer}
 import digest.audit
 import file
+import gpu
 import kernel.budget
 import pure
+import scale.{grid, head, model}
 import stack.{grade, hammer, layer, train}
 import stream.batch
-import tensor.pocket
+import tensor.{matrix, pocket}
 
 const blank: u8 = 0
 const zero: f32 = 0.0
 const standard: i64 = 1
 pub const limit: usize = 16777216
+
+struct Space {
+    left: gpu.Buffer
+    right: gpu.Buffer
+    result: gpu.Buffer
+}
+
+pub view Session {
+    pub host: &engine.Engine
+    pub selector: &[u8]
+}
+
+view Device {
+    host: &engine.Engine
+    space: &var Space
+    remote: &var [f32]
+    proof: head.Audit
+}
+
+Space : Self {
+    fn run(self: &var Self, host: &engine.Engine, plane: matrix.Grid, product: matrix.Product) -> bool {
+        early !host.store(&var self.left, product.left) || !host.store(&var self.right, product.right) => false
+        const slots = engine.Tensors { slots: [self.left.raw(), self.right.raw(), self.result.raw(), 0, 0, 0] }
+        host.product(plane, slots) && host.fetch(&self.result, product.output)
+    }
+}
+
+Device : head.Probe {
+    fn take(self: &var Device) -> head.Audit {
+        const result = self.proof
+        self.proof.clear()
+        result
+    }
+    fn check(self: &var Device, plane: matrix.Grid, product: matrix.Product) -> bool {
+        const size = plane.rows * plane.columns
+        early size != self.remote.len() || !self.proof.ledger.charge(size) => false
+        early !self.space.run(self.host, plane, matrix.Product { left: product.left, right: product.right, output: self.remote }) => false
+        self.proof.accept(plane, product.output, self.remote)
+    }
+}
+
+fn reserve(session: &Session) -> Option<Space> {
+    const host = session.host
+    const width = grid.tier(grid.tiers - 1)?.width
+    let plan = engine.Batch { failed: false }
+    const left = host.acquire(model.rows * width, &var plan)
+    const right = host.acquire(width * grid.classes, &var plan)
+    switch host.acquire(model.rows * grid.classes, &var plan) {
+        Option.none => {
+            const lost = host.discard(left) + host.discard(right)
+            early lost > 0 => Option.none
+            Option.none
+        }
+        Option.some(result) => Option.some(Space { left: left?, right: right?, result })
+    }
+}
+
+pub fn sweep(session: &Session, paths: corpus.Paths, remote: &var [f32]) -> Option<i64> {
+    let space = reserve(session)?
+    const host = session.host
+    const name = pick(host.unified, "metal", "ptx")
+    let card = Device { host, space: &var space, remote, proof: head.start() }
+    const status = ready(corpus.survey(session.selector, paths, name, &var card))
+    const left = host.release(space.left)
+    const right = host.release(space.right)
+    const result = host.release(space.result)
+    early !left || !right || !result => Option.none
+    Option.some(status)
+}
 
 pub fn tree(count: usize) -> Pool<pocket.Entry> {
     pure.tree(count)

@@ -1,6 +1,9 @@
+import archive.report
+import clock
 import file
 import kernel.{budget, scalar}
-import stream.{audio, band, batch, image, lens, symbol}
+import scale.{fit, grid, head, model, state, table}
+import stream.{audio, band, batch, image, lens, prose, symbol}
 
 const zero: f32 = 0.0
 const blank: u8 = 0
@@ -241,4 +244,89 @@ pub fn order(total: usize, seed: u64) -> List<usize> {
         list[swap] = held
     }
     list
+}
+
+fn steady() -> Option<u64> {
+    switch clock.steady() {
+        Result.ok(value) => Option.some(value)
+        Result.err(kind) => {
+            early kind == Fault.fault => Option.none
+            Option.none
+        }
+    }
+}
+
+fn emit(line: &[u8], target: &var [u8], cursor: usize, show: bool) -> Option<usize> {
+    early cursor + line.len() > target.len() => Option.none
+    target[cursor..(cursor + line.len())].copy(line)
+    early show && Host.write(1, line) != line.len().as<i64>() => Option.none
+    Option.some(cursor + line.len())
+}
+
+fn script(path: &[u8], bytes: &var [u8]) -> Option<usize> {
+    let ledger = budget.create(67108864)
+    const size = file.load(path, bytes)?
+    prose.validate(&bytes[..size], &var ledger)
+}
+
+fn proof(point: grid.Point, audit: head.Audit, name: Text, page: &var report.Page) -> bool {
+    const steps = point.data / model.rows
+    const size = steps * model.rows * grid.classes
+    early steps == 0 || audit.steps != steps || audit.cost != size * point.tier.width => false
+    early audit.ledger.exhausted || audit.ledger.used != size * 2 => false
+    early audit.changed != 0 || audit.peak != zero => false
+    page.cursor = 0
+    page.put("grid backend=")
+    page.put(name)
+    page.label(" steps=", audit.steps)
+    page.label(" check_mac=", audit.cost)
+    page.label(" changed=", audit.changed)
+    page.label(" peak_bits=", audit.peak.bits<u32>().as<usize>())
+    page.put("\n")
+    !page.failed && Host.write(1, &page.data[..page.cursor]) == page.cursor.as<i64>()
+}
+
+pub fn survey(selector: &[u8], paths: Paths, name: Text, probe: &var head.Probe) -> Option<bool> {
+    const span = grid.range(selector)?
+    const full = selector != "small"
+    let bytes = List.filled(16777216, blank)
+    const length = script(paths.archive, &var bytes)?
+    let rows = List.filled(65536, blank)
+    let times = List.filled(65536, blank)
+    let states = List.filled(33554432, blank)
+    let line: [u8; 512] = [blank; 512]
+    let page = report.Page { data: &var line, cursor: 0, failed: false }
+    early !table.header(&var page, false) => Option.none
+    let used = emit(&page.data[..page.cursor], &var rows, 0, true)?
+    page.cursor = 0
+    early !table.header(&var page, true) => Option.none
+    let spent = emit(&page.data[..page.cursor], &var times, 0, false)?
+    let saved: usize = 0
+    for index in span[0]..span[1] {
+        const point = grid.locate(index, full)?
+        const start = steady()?
+        const outcome = fit.measure(&bytes[..length], point, probe)?
+        const elapsed = (steady()? - start) / 1000000
+        early !proof(point, probe.take(), name, &var page) => Option.none
+        page.cursor = 0
+        early !outcome.row.render(&var page) => Option.none
+        used = emit(&page.data[..page.cursor], &var rows, used, true)?
+        page.cursor = 0
+        early !table.clock(point, elapsed, &var page) => Option.none
+        spent = emit(&page.data[..page.cursor], &var times, spent, true)?
+        saved = saved + state.write(&outcome, &var states[saved..])?
+    }
+    Option.some(file.save(paths.sound, &rows[..used]) && file.save(paths.picture, &times[..spent]) && file.save(paths.text, &states[..saved]))
+}
+
+pub fn verify(paths: Paths) -> Option<bool> {
+    early paths.text != "check" => Option.none
+    let bytes = List.filled(16777216, blank)
+    const length = script(paths.archive, &var bytes)?
+    let states = List.filled(33554432, blank)
+    const size = file.load(paths.sound, &var states)?
+    let rows = List.filled(65536, blank)
+    const used = state.replay(&states[..size], &bytes[..length], &var rows)?
+    early emit(&rows[..used], &var bytes, 0, true)? != used => Option.none
+    Option.some(file.save(paths.picture, &rows[..used]))
 }
