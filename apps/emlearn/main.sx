@@ -1,9 +1,12 @@
 import bench
 import corpus
+import device.{engine, wide}
 import emlearn.form
 import file
+import kernel.budget
 import mode
 import patch
+import pure
 import read
 import recall
 import write
@@ -51,6 +54,7 @@ Page : Self {
 }
 
 fn help() -> i64 {
+    early !mode.put("emlearn circuit OUT_ARCHIVE RUNG_TRAIN RUNG_VAL RUNG_BLIND\nemlearn circuit ARCHIVE RUNG_BLIND\n") => 1
     early !mode.put("emlearn absorb BASE_ARCHIVE OUT_ARCHIVE R1 R2 R3_POISON R4 R5 VAL_UTF8 BLIND_UTF8 QA_PROMPTS QA_ANSWERS\nemlearn absorb ARCHIVE BLIND_UTF8 QA_PROMPTS QA_ANSWERS\n") => 1
     early !mode.put("emlearn ruminate BASE_ARCHIVE OUT_ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8\n") => 1
     early !mode.put("emlearn read ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8 LONG_UTF8 [full|micro]\nemlearn read ARCHIVE BLIND_UTF8 LONG_UTF8\n") => 1
@@ -86,6 +90,8 @@ fn command() -> Option<i64> {
     const main = file.argument(2, &var first)?
     const action = &verb[..head]
     const archive = &first[..main]
+    early (count == 4 || count == 6) && action == "circuit" => Option.some(mode.ready(circuit(archive, count)))
+    early count == 4 => Option.none
     early (count == 13 || count == 6) && action == "absorb" => Option.some(mode.ready(read.absorb(archive, count == 13)))
     early count == 7 && action == "ruminate" => Option.some(mode.ready(read.cycle(archive)))
     early action == "read" => read.run(archive, count)
@@ -182,6 +188,54 @@ fn shift(count: i64) -> Option<bool> {
     Option.none
 }
 
+fn circuit(path: &[u8], count: i64) -> Option<bool> {
+    let ledger = budget.create(10000000000000)
+    let blind = List.filled(mode.limit, blank)
+    const size = read.load(count - 1, &var blind, &var ledger)?
+    early count == 4 => pure.replay(path, &blind[..size], &var ledger)
+    let train = List.filled(mode.limit, blank)
+    let valid = List.filled(mode.limit, blank)
+    const sample = read.load(3, &var train, &var ledger)?
+    const test = read.load(4, &var valid, &var ledger)?
+    const host = engine.open(4)
+    const course = wide.Course { host: &host, train: &train[..sample], valid: &valid[..test], blind: &blind[..size] }
+    const result = ladder(&course, path, &var ledger)
+    early !engine.close(host) => Option.none
+    result
+}
+
+fn ladder(course: &wide.Course, path: &[u8], ledger: &var budget.Budget) -> Option<bool> {
+    early !mode.label("CIRCUIT v1 accelerated=", pick(course.host.accelerated(), 1, 0)) => Option.none
+    early !mode.put(" widths=32,64,128 magic_quota=0 surface_qa_table=0\n") => Option.none
+    let valid: f64 = 1000.0
+    let blind: f32 = 1000.0
+    let error: f64 = 0.0
+    const widths: [usize; 3] = [32, 64, 128]
+    for index in 0..3 {
+        const width = widths[index]
+        let model = pure.fresh(width)?
+        let audit: [f32; 1] = [0.0; 1]
+        const result = course.run(&var model, &var audit, ledger)?
+        error = pick(error < result.error, result.error, error)
+        const line = pure.Line { width, report: result.report, blind: result.blind, peak: result.drift }
+        early !line.show(error) => Option.none
+        early !(line.report.loss < valid && result.blind < blind) => Option.none
+        valid = line.report.loss
+        blind = result.blind
+        early width != 128 => continue
+        let raw = List.filled(1048576, blank)
+        const size = model.pack(&var raw, ledger)?
+        let restored = pure.fresh(width)?
+        early !restored.restore(&raw[..size], ledger)? => Option.none
+        let peak: [f32; 1] = [0.0; 1]
+        const after = course.verify(&restored, &var peak, ledger)?
+        early after.score.bits<u32>() != blind.bits<u32>() || after.device.bits<u32>() != result.device.bits<u32>() => Option.none
+        early !file.save(path, &raw[..size]) => Option.none
+        early !pure.stamp(&raw[..size], after.score, true) => Option.none
+    }
+    Option.some(true)
+}
+
 fn dispatch() -> i64 {
     switch command() {
         Option.some(code) => code
@@ -191,6 +245,7 @@ fn dispatch() -> i64 {
 
 pub fn main() -> i64 {
     const count = Host.count()
+    early count == 4 => dispatch()
     early count == 5 || count == 8 => dispatch()
     early count == 3 || count == 6 => dispatch()
     early count == 7 || count == 9 => dispatch()

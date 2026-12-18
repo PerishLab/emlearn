@@ -68,7 +68,7 @@ simplex run emlearn 'E(E(E(1,E(E(1,E(y,y)),1)),E(E(y,x),1)),1)'
 - `evolve.frame`：4×4 分块变量投影（Cholesky VarPro）与耦合逆伴随梯度（`Batch.coupled`）。
 - `evolve.pool` / `evolve.evolve`：正性管裕度（`>= tube`）守卫的受保护 EML 池、双命中影子晋升护盾、单调能量下降与迟滞冻结闭环（`Stage`）。
 
-### 第二层：张量并行、多模态流式摄取、深层微分、有界胃部记忆、固化存盘与同预算基准（`lemmas/tensor`、`lemmas/stack`、`lemmas/digest`、`lemmas/stream`、`lemmas/archive`、`lemmas/device`、`lemmas/bench`）
+### 第二层：张量并行、多模态流式摄取、深层微分、有界胃部记忆、固化存盘与同预算基准（`lemmas/tensor`、`lemmas/stack`、`lemmas/digest`、`lemmas/stream`、`lemmas/archive`、`lemmas/circuit`、`lemmas/device`、`lemmas/bench`）
 
 第二层遵循“低精度连续主干 + 稀疏软双精度 EML 活跃口袋”与零第三方算子/媒体库约束（`tensor`、`stream`、`stack`、`digest`、`archive`、`bench` 均零权能声明；`device` 仅使用 Simplex 原生 `gpu` 与 `thread` 权能；外层文件读写 `fs` 仅位于 `apps/emlearn/file.sx`）：
 
@@ -107,6 +107,20 @@ simplex run emlearn patch full.emlc patched.emlc shift_train.wav shift_train.pgm
 ```
 
 其中 `patch` 默认采用 `shift` 模式（对 `shift_train` 与 `shift_test` 施加固定确定性传感器漂移：列 `4..13` 零均值偏移与 `C18`/`C19` 轨压冲击），传入 `raw` 则直接按原始输入评测（用于已预畸变分卷）；两种模式均**不读取** `TEST` 或 `BLIND` 标签/成绩来控制训练输入。二次结晶严格限定在 `<= 5.00%` 掩码站点内，其余 `>= 95%` 口袋 `Entry` 与 `100%` 稠密主干保持逐比特 `0 ULP` 不变，回执同时报告总 `crystal` 与本次新增 `added`。
+
+### 保留定义域的宽算子网络
+
+```sh
+simplex run emlearn circuit model.emlc rung_train.utf8 rung_val.utf8 rung_blind.utf8
+simplex run emlearn inspect model.emlc
+simplex run emlearn circuit model.emlc rung_blind.utf8
+```
+
+三个文件都需要合法的 UTF-8。训练流至少 12289 字节，均匀取 12288 个因果位置，分 24 批学习带 L2 正则的读出。训练时按列中心化并以正则化二阶矩预处理梯度，存盘前把中心偏移并入偏置。验证与盲测逐字节计分，首字节只作输入。四层网络依次使用 32、64、128 维嵌套的字节位投影、Walsh 奇偶投影和多时距衰减状态。每层在 RMS 归一化、阻尼波与矩阵投影后设四个分布式写回单元，末层留一个位置给通过筛选的算子。逐行共享的线性波形与投影可在单位基上预合成。设备路径直接运行各层，并与本地路径比较。
+
+`circuit.code` 在 512 个原始节点内解析表达式，拒绝空域、超过 24 个化简节点或超过三个变量的图。值根与保留的正性条件共同决定编码，只有无条件的 1 使用零码。双通道混合后的 64 位码用于候选去重，有限位宽无法保证任意输入永不碰撞。单元按 ASCII 次序绑定变量，在对数及除数处应用光滑正性管。指数自变量按 `6u / sqrt(1 + u²/36)` 映射，极限为 ±36。
+
+筛选先去重，再用训练锚点沿梯度能量最大的八个写回通道构成的方向计算带岭项的一维 Fisher 二次增益。取估计描述长度下降最多的至多三个候选，微调门、缩放与写回向量后对完整验证流复算。只有节省的位数超过图、通道绑定和活跃参数成本，才将净收益最大的候选写入末层预留单元。盲测只检查结果。输出的 `speedup` 是全候选逐一验证与筛选流程的确定性 Budget 工作量之比。宽度 128 的权重、偏置、通道、门及分成四段的编码保存在 EMLC v1 中。独立重放只使用纯计算路径。
 
 ### 原始字节语言模型
 

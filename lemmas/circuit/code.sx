@@ -1,0 +1,281 @@
+import emlearn.form
+import kernel.{budget, scalar}
+
+pub const base: f64 = 0.6931471805599453
+
+pub struct Graph {
+    pub nodes: [form.Node; 24]
+    pub count: usize
+    pub root: usize
+    pub symbols: [usize; 3]
+    pub width: usize
+    pub key: u64
+}
+
+Graph : Copy {}
+
+pub fn blank() -> Graph {
+    Graph { nodes: [form.blank(); 24], count: 0, root: 0, symbols: [0; 3], width: 0, key: 0 }
+}
+
+pub fn rank(kind: form.Kind) -> usize {
+    switch kind {
+        form.Kind.zero => 0
+        form.Kind.one => 1
+        form.Kind.symbol => 2
+        form.Kind.power => 3
+        form.Kind.log => 4
+        form.Kind.sum => 5
+        form.Kind.subtract => 6
+        form.Kind.product => 7
+        form.Kind.ratio => 8
+        form.Kind.branch => 9
+    }
+}
+
+view Source {
+    raw: &[form.Node]
+}
+
+Source : Self {
+    fn weight(self: &Self, index: usize) -> usize {
+        const item = self.raw[index]
+        const tag = rank(item.kind)
+        early tag < 3 => 1
+        const head = 1 + self.weight(item.left)
+        early tag < 5 => head
+        head + self.weight(item.right)
+    }
+    fn before(self: &Self, left: usize, right: usize) -> bool {
+        const first = self.weight(left)
+        const last = self.weight(right)
+        early first != last => first < last
+        const head = self.raw[left]
+        const tail = self.raw[right]
+        early head.kind != tail.kind => rank(head.kind) < rank(tail.kind)
+        early rank(head.kind) < 3 => head.left < tail.left
+        early head.left != tail.left => self.before(head.left, tail.left)
+        rank(head.kind) >= 5 && self.before(head.right, tail.right)
+    }
+}
+
+fn length(number: usize) -> usize {
+    let bits: usize = 0
+    let rest = number
+    loop {
+        early rest == 0 => break
+        bits += 1
+        rest = rest / 2
+    }
+    bits
+}
+
+pub fn bits(nodes: &[form.Node], count: usize) -> usize {
+    let total = count * 5
+    for index in 0..count {
+        const tag = rank(nodes[index].kind)
+        total += pick(nodes[index].positive, length(count), 0)
+        total += pick(tag == 2, 5, 0)
+        total += pick(tag >= 5, 2, pick(tag >= 3, 1, 0)) * length(index)
+    }
+    total
+}
+
+Graph : Self {
+    pub fn tax(self: &Self, columns: usize, rows: usize, active: usize) -> f64 {
+        early self.key == 0 => 0.0
+        const binding = self.width.as<f64>() * scalar.log(columns.as<f64>())
+        bits(&self.nodes, self.count).as<f64>() + (binding + active.as<f64>() * scalar.log(rows.as<f64>()) * 0.5) / base
+    }
+    fn bind(self: &var Self, symbol: usize) -> bool {
+        early self.width == 3 => false
+        let slot = self.width
+        loop {
+            early slot == 0 => break
+            early self.symbols[slot - 1] < symbol => break
+            self.symbols[slot] = self.symbols[slot - 1]
+            slot -= 1
+        }
+        self.symbols[slot] = symbol
+        self.width += 1
+        true
+    }
+}
+
+struct Order {
+    post: [usize; 512]
+    walk: [usize; 32]
+    count: usize
+    roots: [usize; 32]
+    size: usize
+}
+
+Order : Self {
+    fn insert(self: &var Self, source: &Source, index: usize) -> bool {
+        early self.size == 32 => false
+        let slot = self.size
+        loop {
+            early slot == 0 => break
+            early !source.before(index, self.roots[slot - 1]) => break
+            self.roots[slot] = self.roots[slot - 1]
+            slot -= 1
+        }
+        self.roots[slot] = index
+        self.size += 1
+        true
+    }
+    fn visit(self: &var Self, source: &Source, index: usize, graph: &var Graph) -> Option<usize> {
+        early self.post[index] != 0 => Option.some(self.post[index] - 1)
+        let item = source.raw[index]
+        const tag = rank(item.kind)
+        early tag == 9 || self.count == 24 => Option.none
+        early tag == 2 && !graph.bind(item.left) => Option.none
+        const start = self.count
+        self.count += 1
+        for step in 0..pick(tag >= 3, 1, 0) {
+            item.left = self.visit(source, item.left, graph)?
+        }
+        for step in 0..pick(tag >= 5, 1, 0) {
+            item.right = self.visit(source, item.right, graph)?
+        }
+        const slot = graph.count
+        graph.nodes[slot] = item
+        graph.count += 1
+        self.walk[start] = slot
+        self.post[index] = graph.count
+        Option.some(slot)
+    }
+    fn seal(self: &Self, graph: &Graph) -> u64 {
+        early self.size == 0 && graph.nodes[graph.root].kind == form.Kind.one => 0
+        let slots: [usize; 32] = [0; 32]
+        for index in 0..self.count {
+            slots[self.walk[index]] = index
+        }
+        let low = (self.count * 64 + self.size).as<u64>()
+        let high: u64 = 0x9e3779b97f4a7c15
+        for index in 0..(self.count + self.size) {
+            let word: usize = 0
+            for step in 0..pick(index < self.count, 1, 0) {
+                const item = graph.nodes[self.walk[index]]
+                const tag = rank(item.kind)
+                const left = pick(tag < 3, item.left, slots[item.left % 32])
+                const right = pick(tag < 5, 0, slots[item.right])
+                word = (tag * 128 + left) * 32 + right
+            }
+            for step in 0..pick(index >= self.count, 1, 0) {
+                word = slots[self.post[self.roots[index - self.count]] - 1]
+            }
+            low = (low ^ word.as<u64>()) * 0x100000001b3
+            high = (high + word.as<u64>()) * 0xbf58476d1ce4e5b9
+        }
+        const key = scalar.advance(&var low) ^ scalar.advance(&var high)
+        pick(key == 0, 1, key)
+    }
+}
+
+pub fn compile(input: &[u8], ledger: &var budget.Budget) -> Option<Graph> {
+    early input.len() > 4095 || !ledger.charge(1 + input.len()) => Option.none
+    let raw: [form.Node; 512] = [form.blank(); 512]
+    const result = form.parse(input, &var raw)?
+    early result.empty => Option.none
+    const tree = Source { raw: &raw }
+    let order = Order { post: [0; 512], walk: [0; 32], count: 0, roots: [0; 32], size: 0 }
+    for index in 0..result.used {
+        early raw[index].positive && !order.insert(&tree, index) => Option.none
+    }
+    let graph = blank()
+    const root = order.visit(&tree, result.value, &var graph)?
+    graph.root = root
+    for index in 0..order.size {
+        const source = order.roots[index]
+        const slot = order.visit(&tree, source, &var graph)?
+        early slot >= graph.count => Option.none
+    }
+    graph.key = order.seal(&graph)
+    Option.some(graph)
+}
+
+pub fn parse(text: Text, ledger: &var budget.Budget) -> Option<Graph> {
+    let raw: [u8; 4096] = [0; 4096]
+    const size = text.write(&var raw, 0)
+    early size >= raw.len() => Option.none
+    compile(&raw[..size], ledger)
+}
+
+pub struct Table {
+    keys: List<u64>
+    filled: List<u8>
+    pub hits: usize
+}
+
+pub fn create(slots: usize) -> Table {
+    const empty: u64 = 0
+    const clear: u8 = 0
+    Table { keys: List.filled(slots, empty), filled: List.filled(slots, clear), hits: 0 }
+}
+
+Table : Self {
+    pub fn fresh(self: &var Self, key: u64) -> Option<bool> {
+        const slots = self.keys.len()
+        for step in 0..slots {
+            const slot = (key.as<usize>() % slots + step) % slots
+            early self.filled[slot] == 0 => self.keep(slot, key)
+            early self.keys[slot] == key => self.hit()
+        }
+        Option.none
+    }
+    fn hit(self: &var Self) -> Option<bool> {
+        self.hits += 1
+        Option.some(false)
+    }
+    fn keep(self: &var Self, slot: usize, key: u64) -> Option<bool> {
+        self.filled[slot] = 1
+        self.keys[slot] = key
+        Option.some(true)
+    }
+}
+
+fn mask(lane: usize) -> usize {
+    const classes: [usize; 8] = [192, 224, 240, 248, 252, 254, 255, 96]
+    const pairs: [usize; 16] = [3, 5, 9, 17, 33, 65, 129, 6, 10, 18, 34, 66, 130, 12, 20, 36]
+    early lane < 8 => 1 << lane
+    early lane < 16 => classes[lane - 8]
+    early lane < 32 => 1 << (lane % 8)
+    const slot = lane % 16
+    early lane < 64 => pairs[slot]
+    67 + lane - 64 + pick(lane >= 93, 1, 0) + pick(lane >= 124, 4, 0)
+}
+
+pub fn transition(lane: usize, prior: usize, byte: usize) -> f32 {
+    const previous = sign(prior, lane % 8)
+    early lane < 72 => previous * 0.5
+    const mode = (lane % 8 + (lane - 72) / 8) % 8
+    previous * sign(byte, mode) * 0.5
+}
+
+pub fn sign(byte: usize, lane: usize) -> f32 {
+    let value = byte & mask(lane)
+    value = value ^ (value >> 4)
+    value = value ^ (value >> 2)
+    value = value ^ (value >> 1)
+    pick(value % 2 == 0, 1.0, -1.0)
+}
+
+pub fn text(index: usize) -> Text {
+    const trees: [Text; 17] = ["a", "E(a,1)", "E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),a),1))", "E(1,E(E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(1,E(a,1))),1)),E(E(1,E(E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(1,E(b,1))),1)),1),1)),1)),1))", "E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),a),1)),E(b,1))", "E(E(a,E(E(E(1,E(E(1,E(a,a)),1)),b),1)),1)", "E(E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),a),1))),1)),E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),b),1)),1)),1)", "E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(a,1)),1))", "E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),a),1)),1)", "E(E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),a),1)),E(E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),a),1)),1),1)),1)", "E(a,b)", "E(E(1,E(E(1,1),1)),E(a,1))", "E(E(a,E(E(E(1,E(E(1,E(a,a)),1)),a),1)),1)", "E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),a),1)),E(E(E(1,E(E(1,1),1)),E(a,1)),1))", "E(E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),b),1)),E(a,1))", "1", "E(a,E(E(a,1),1))"]
+    trees[index % 17]
+}
+
+pub fn graph(index: usize, ledger: &var budget.Budget) -> Option<Graph> {
+    early index >= 51 => Option.none
+    let bytes: [u8; 512] = [0; 512]
+    const source = text(index)
+    const size = source.write(&var bytes, 0)
+    for slot in 0..size {
+        const byte = bytes[slot]
+        early byte != 97 && byte != 98 => continue
+        const reverse = pick(index / 17 == 1, 195 - byte, byte)
+        bytes[slot] = pick(index / 17 == 2 && byte == 98, 99, reverse)
+    }
+    compile(&bytes[..size], ledger)
+}

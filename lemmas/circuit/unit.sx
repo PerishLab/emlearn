@@ -1,0 +1,281 @@
+import circuit.code
+import kernel.{budget, scalar}
+import tensor.pair
+
+pub struct Unit {
+    pub graph: code.Graph
+    pub lanes: [usize; 3]
+    pub scale: [f64; 3]
+    pub gate: f64
+    pub output: [f64; 128]
+    pub index: usize
+}
+
+Unit : Copy {}
+
+pub fn create(graph: code.Graph, index: usize) -> Unit {
+    Unit { graph, lanes: [0, 1, 2], scale: [0.125; 3], gate: 0.0, output: [0.0; 128], index }
+}
+
+struct Step {
+    value: f64
+    left: f64
+    right: f64
+}
+
+Step : Copy {}
+
+fn leaf(value: f64) -> Step {
+    Step { value, left: 0.0, right: 0.0 }
+}
+
+fn tube(value: f64) -> Step {
+    const shift = value - 0.02
+    const root = scalar.root(shift * shift + 0.0004)
+    const lift = pick(shift < 0.0, 0.0002 / (root - shift), 0.5 * (shift + root))
+    Step { value: 0.02 + lift, left: lift / root, right: 0.0 }
+}
+
+pub fn power(value: f64) -> f64 {
+    early value < -700.0 => 0.0
+    early value > 700.0 => scalar.infinity()
+    const count = (value / code.base).as<i64>()
+    const rest = value - count.as<f64>() * code.base
+    const scale = ((count + 1023).as<u64>() << 52).bits<f64>()
+    let total: f64 = 1.0
+    for step in 0..16 {
+        total = 1.0 + total * rest / (16 - step).as<f64>()
+    }
+    scale * total
+}
+
+fn unary(tag: usize, value: f64) -> Step {
+    const safe = tube(value)
+    early tag == 4 => Step { value: scalar.log(safe.value), left: safe.left / safe.value, right: 0.0 }
+    const root = scalar.root(1.0 + value * value / 36.0)
+    const result = power(6.0 * value / root)
+    Step { value: result, left: result * 6.0 / (root * root * root), right: 0.0 }
+}
+
+fn binary(tag: usize, left: f64, right: f64) -> Step {
+    early tag == 5 => Step { value: left + right, left: 1.0, right: 1.0 }
+    early tag == 6 => Step { value: left - right, left: 1.0, right: -1.0 }
+    early tag == 7 => Step { value: left * right, left: right, right: left }
+    const safe = tube(right)
+    const value = left / safe.value
+    Step { value, left: 1.0 / safe.value, right: (0.0 - value) * safe.left / safe.value }
+}
+
+pub struct Run {
+    steps: [Step; 32]
+    pub gate: f64
+    pub value: f64
+}
+
+pub struct Change {
+    pub gate: f64
+    pub scale: [f64; 3]
+    pub input: [f64; 3]
+    pub output: [f64; 128]
+}
+
+pub view Row {
+    pub input: &[f64]
+    pub seed: &[f64]
+}
+
+fn split(value: f64) -> pair.Carry {
+    const high = value.as<f32>()
+    pair.Carry { high, low: (value - high.as<f64>()).as<f32>() }
+}
+
+fn dot(left: &[f64], right: &[f64]) -> f64 {
+    let total = pair.lift(0.0)
+    for index in 0..left.len() {
+        total = total.add(pair.multiply(split(left[index]), split(right[index])))
+    }
+    total.high.as<f64>() + total.low.as<f64>()
+}
+
+Unit : Self {
+    fn target(self: &Self, lane: usize) -> usize {
+        for slot in 0..3 {
+            early self.lanes[slot] == lane => slot
+        }
+        3
+    }
+    fn slot(self: &Self, symbol: usize) -> usize {
+        for lane in 0..self.graph.width {
+            early self.graph.symbols[lane] == symbol => lane
+        }
+        self.graph.width
+    }
+    fn node(self: &Self, index: usize, steps: &[Step], input: &[f64]) -> Step {
+        const item = self.graph.nodes[index]
+        const tag = code.rank(item.kind)
+        early tag < 2 => leaf(tag.as<f64>())
+        const slot = self.slot(item.left)
+        early tag == 2 => leaf(self.scale[slot] * input[self.lanes[slot]])
+        early tag < 5 => unary(tag, steps[item.left].value)
+        binary(tag, steps[item.left].value, steps[item.right].value)
+    }
+    pub fn forward(self: &Self, input: &[f64], ledger: &var budget.Budget) -> Option<Run> {
+        early input.len() > 128 || !ledger.charge(self.graph.count + 1) => Option.none
+        for index in 0..self.graph.width {
+            early self.lanes[index] >= input.len() => Option.none
+        }
+        const gate = pick(self.graph.key == 0, 0.0, 1.0 / (1.0 + power(0.0 - self.gate)))
+        early !scalar.bounded(self.gate) => Option.none
+        let steps: [Step; 32] = [leaf(0.0); 32]
+        for index in 0..self.graph.count {
+            const step = self.node(index, &steps, input)
+            early !scalar.bounded(step.value) || !scalar.bounded(step.left) || !scalar.bounded(step.right) => Option.none
+            steps[index] = step
+        }
+        Option.some(Run { steps, gate, value: gate * steps[self.graph.root].value })
+    }
+    pub fn back(self: &Self, row: Row, run: &Run, ledger: &var budget.Budget) -> Option<Change> {
+        const width = row.seed.len()
+        early row.input.len() != width || width > 128 => Option.none
+        early !ledger.charge(width + self.graph.count) => Option.none
+        const gain = dot(row.seed, &self.output)
+        const gate = gain * run.value * (1.0 - run.gate)
+        early !scalar.bounded(gate) => Option.none
+        let change = Change { gate, scale: [0.0; 3], input: [0.0; 3], output: [0.0; 128] }
+        for lane in 0..width {
+            change.output[lane] = row.seed[lane] * run.value
+            early !scalar.bounded(change.output[lane]) => Option.none
+        }
+        let seeds: [f64; 32] = [0.0; 32]
+        seeds[self.graph.root] = gain * run.gate
+        for step in 0..self.graph.count {
+            const index = self.graph.count - 1 - step
+            const node = self.graph.nodes[index]
+            const tag = code.rank(node.kind)
+            const seed = seeds[index]
+            early !scalar.bounded(seed) => Option.none
+            early tag < 2 => continue
+            for item in 0..pick(tag == 2, 1, 0) {
+                const slot = self.slot(node.left)
+                const lane = self.lanes[slot]
+                early lane >= width => Option.none
+                change.scale[slot] = change.scale[slot] + seed * row.input[lane]
+                const target = self.target(lane)
+                change.input[target] = change.input[target] + seed * self.scale[slot]
+                early !scalar.bounded(change.input[target]) || !scalar.bounded(change.scale[slot]) => Option.none
+            }
+            early tag == 2 => continue
+            seeds[node.left] = seeds[node.left] + seed * run.steps[index].left
+            early tag < 5 => continue
+            seeds[node.right] = seeds[node.right] + seed * run.steps[index].right
+        }
+        Option.some(change)
+    }
+}
+
+struct Trial {
+    cell: Unit
+    input: [f64; 128]
+    seed: [f64; 128]
+    width: usize
+}
+
+Trial : Self {
+    fn loss(self: &Self, index: usize, delta: f64, ledger: &var budget.Budget) -> Option<f64> {
+        let cell = self.cell
+        let input = self.input
+        cell.gate = cell.gate + pick(index == 0, delta, 0.0)
+        for slot in 0..3 {
+            cell.scale[slot] = cell.scale[slot] + pick(index == slot + 1, delta, 0.0)
+        }
+        for lane in 0..self.width {
+            input[lane] = input[lane] + pick(index == 4 + lane, delta, 0.0)
+            cell.output[lane] = cell.output[lane] + pick(index == 4 + self.width + lane, delta, 0.0)
+        }
+        const run = cell.forward(&input[..self.width], ledger)?
+        Option.some(run.value * dot(&self.seed[..self.width], &cell.output))
+    }
+    fn error(self: &Self, ledger: &var budget.Budget) -> Option<f64> {
+        const run = self.cell.forward(&self.input[..self.width], ledger)?
+        const change = self.cell.back(Row { input: &self.input[..self.width], seed: &self.seed[..self.width] }, &run, ledger)?
+        let peak: f64 = 0.0
+        for index in 0..(4 + self.width * 2) {
+            const high = self.loss(index, 0.0005, ledger)?
+            const low = self.loss(index, -0.0005, ledger)?
+            const numeric = (high - low) / 0.001
+            const exact = component(&change, index, self.width)
+            const error = scalar.absolute(numeric - exact) / scalar.maximum(0.00000001, scalar.absolute(exact) + scalar.absolute(numeric))
+            early !scalar.bounded(error) => Option.none
+            peak = scalar.maximum(error, peak)
+        }
+        Option.some(peak)
+    }
+}
+
+fn component(change: &Change, index: usize, width: usize) -> f64 {
+    early index == 0 => change.gate
+    early index < 4 => change.scale[index - 1]
+    early index < 7 => change.input[index - 4]
+    early index < width + 4 => 0.0
+    change.output[index - width - 4]
+}
+
+pub fn check(width: usize, ledger: &var budget.Budget) -> Option<f64> {
+    early width != 32 && width != 64 && width != 128 => Option.none
+    let peak: f64 = 0.0
+    for index in 1..7 {
+        const graph = code.parse(code.text(index), ledger)?
+        let cell = create(graph, index)
+        cell.scale[0] = 0.25
+        cell.scale[1] = 0.5
+        for lane in 0..width {
+            cell.output[lane] = 0.03125
+        }
+        cell.gate = 0.25
+        let trial = Trial { cell, input: [0.625; 128], seed: [0.0625; 128], width }
+        trial.input[0] = -0.75
+        const error = trial.error(ledger)?
+        peak = scalar.maximum(peak, error)
+    }
+    Option.some(peak)
+}
+
+pub fn tax(cell: &Unit, width: usize, rows: usize) -> f64 {
+    let active = cell.graph.width + 1
+    for lane in 0..width {
+        active += pick(cell.output[lane] == 0.0, 0, 1)
+    }
+    cell.graph.tax(width, rows, active)
+}
+
+pub fn apply(cell: &Unit, width: usize, values: &var [f32], ledger: &var budget.Budget) -> Option<bool> {
+    early width == 0 || width > 128 || values.len() % width != 0 => Option.none
+    early cell.graph.key == 0 => Option.some(true)
+    early !ledger.charge(values.len()) => Option.none
+    let input: [f64; 128] = [0.0; 128]
+    for row in 0..(values.len() / width) {
+        const base = row * width
+        for slot in 0..cell.graph.width {
+            const lane = cell.lanes[slot]
+            early lane >= width => Option.none
+            input[lane] = values[base + lane].as<f64>()
+        }
+        const signal = cell.forward(&input[..width], ledger)?.value
+        for lane in 0..width {
+            const value = values[base + lane] + (cell.output[lane] * signal).as<f32>()
+            early !pair.bounded(value) => Option.none
+            values[base + lane] = value
+        }
+    }
+    Option.some(true)
+}
+
+pub fn project(cell: &Unit, mass: &[f32], width: usize) -> [f64; 256] {
+    let values: [f64; 256] = [0.0; 256]
+    for slot in 0..256 {
+        for lane in 0..width {
+            values[slot] = values[slot] + cell.output[lane] * mass[lane * 256 + slot].as<f64>()
+        }
+    }
+    values
+}

@@ -1,0 +1,284 @@
+import circuit.{code, screen, unit, wide}
+import device.{engine, infer}
+import gpu
+import kernel.{budget, scalar}
+import stack.{layer, step}
+import tensor.{driver, matrix, pair}
+
+const zero: f32 = 0.0
+const rows: usize = 512
+
+pub view Course {
+    pub host: &engine.Engine
+    pub train: &[u8]
+    pub valid: &[u8]
+    pub blind: &[u8]
+}
+
+pub struct Proof {
+    pub score: f32
+    pub device: f32
+}
+
+pub struct Result {
+    pub device: f32
+    pub report: screen.Report
+    pub blind: f32
+    pub drift: f32
+    pub error: f64
+}
+
+struct Space {
+    left: gpu.Buffer
+    right: gpu.Buffer
+    result: gpu.Buffer
+}
+
+view Check {
+    host: &engine.Engine
+    peak: &var [f32]
+    ledger: &var budget.Budget
+}
+
+view Product {
+    grid: matrix.Grid
+    left: &[f32]
+    right: &[f32]
+    target: &var [f32]
+    scale: f32
+}
+
+fn gap(local: &[f32], remote: &[f32], peak: &var [f32]) -> bool {
+    for index in 0..local.len() {
+        const error = (local[index] - remote[index]).abs()
+        early !pair.bounded(error) => false
+        peak[0] = pick(error > peak[0], error, peak[0])
+    }
+    peak[0] <= zero + 0.00001
+}
+
+interface Pipe {
+    fn run(self: &var Self, host: &engine.Engine, task: &Product, output: &var [f32]) -> bool
+}
+
+struct Local {
+    width: usize
+}
+
+Local : Pipe {
+    fn run(self: &var Local, host: &engine.Engine, task: &Product, output: &var [f32]) -> bool {
+        early host.accelerated() || task.grid.columns != 256 => false
+        early task.grid.rows != self.width && task.grid.inner != self.width => false
+        output.len() == task.grid.rows * task.grid.columns
+    }
+}
+
+Space : Pipe {
+    fn run(self: &var Space, host: &engine.Engine, task: &Product, output: &var [f32]) -> bool {
+        early !host.store(&var self.left, task.left) || !host.store(&var self.right, task.right) => false
+        const slots = engine.Tensors { slots: [self.left.raw(), self.right.raw(), self.result.raw(), 0, 0, 0] }
+        early !host.product(task.grid, slots) => false
+        early task.scale == zero => host.fetch(&self.result, output)
+        early !host.store(&var self.right, task.target) => false
+        const update = driver.Blend { count: output.len(), scale: task.scale, live: false, source: 0, offset: 0, target: 0 }
+        const blend = engine.Tensors { slots: [self.right.raw(), self.result.raw(), self.result.raw(), self.right.raw(), 0, 0] }
+        host.blend(update, blend) && host.fetch(&self.right, output)
+    }
+}
+
+Check : Self {
+    fn open(self: &Self, grid: matrix.Grid) -> Option<Space> {
+        let batch = engine.Batch { failed: false }
+        const left = self.host.acquire(grid.rows * grid.inner, &var batch)
+        const right = self.host.acquire(grid.rows * grid.columns, &var batch)
+        switch self.host.acquire(grid.rows * grid.columns, &var batch) {
+            Option.none => {
+                const lost = self.host.discard(left) + self.host.discard(right)
+                early lost > 0 => Option.none
+                Option.none
+            }
+            Option.some(result) => Option.some(Space { left: left?, right: right?, result })
+        }
+    }
+    fn close(self: &Self, space: Space) -> bool {
+        const left = self.host.release(space.left)
+        const right = self.host.release(space.right)
+        const result = self.host.release(space.result)
+        left && right && result
+    }
+    fn product(self: &var Self, task: Product, pipe: &var Pipe) -> Option<bool> {
+        const grid = task.grid
+        const size = grid.rows * grid.columns
+        early !self.ledger.charge(size * grid.inner) => Option.none
+        let local = List.filled(size, zero)
+        early !matrix.multiply(grid, matrix.Product { left: task.left, right: task.right, output: &var local }, self.ledger) => Option.none
+        let remote = List.filled(size, zero)
+        const active = self.host.accelerated()
+        early !pipe.run(self.host, &task, &var remote) => Option.none
+        for index in 0..size {
+            const sum = pair.lift(task.target[index]).add(pair.product(task.scale, local[index]))
+            task.target[index] = pick(task.scale == zero, local[index], sum.collapse())
+            early !pair.bounded(task.target[index]) => Option.none
+        }
+        early active && !gap(task.target, &remote, self.peak) => Option.none
+        Option.some(true)
+    }
+    fn learn(self: &var Self, batch: &wide.Batch, mass: &var [f32]) -> Option<bool> {
+        let local = Local { width: batch.width }
+        early !self.host.accelerated() => self.cycle(batch, mass, &var local)
+        let space = self.open(matrix.Grid { batches: 1, rows, inner: batch.width, columns: 256 })?
+        const result = self.cycle(batch, mass, &var space)
+        early !self.close(space) => Option.none
+        result
+    }
+    fn cycle(self: &var Self, batch: &wide.Batch, mass: &var [f32], pipe: &var Pipe) -> Option<bool> {
+        const width = batch.width
+        const size = width * 256
+        const front = matrix.Grid { batches: 1, rows, inner: width, columns: 256 }
+        const back = matrix.Grid { batches: 1, rows: width, inner: rows, columns: 256 }
+        let scores = List.filled(rows * 256, zero)
+        let reverse = List.filled(rows * width, zero)
+        let input = List.filled(rows * width, zero)
+        let mean: [f32; 128] = [0.0; 128]
+        let gain: [f32; 128] = [0.0; 128]
+        early !self.ledger.charge(batch.rows * width * 3) => Option.none
+        for lane in 0..width {
+            let total: f64 = 0.0
+            let square: f64 = 0.0
+            for row in 0..batch.rows {
+                const value = batch.values[row * width + lane].as<f64>()
+                total = total + value
+                square = square + value * value
+            }
+            const average = total / batch.rows.as<f64>()
+            mean[lane] = average.as<f32>()
+            const power: f64 = square / batch.rows.as<f64>() - average * average + 0.125
+            const factor: f64 = 1.0 / power
+            gain[lane] = factor.as<f32>()
+        }
+        for turn in 0..(batch.rows / rows) {
+            const start = rows * turn
+            for index in 0..(rows * width) {
+                const lane = index % width
+                const value = batch.values[start * width + index] - mean[lane]
+                input[index] = value
+                reverse[lane * rows + index / width] = value * gain[lane]
+            }
+            early !self.product(Product { grid: front, left: &input, right: &mass[..size], target: &var scores, scale: zero }, pipe)? => Option.none
+            for row in 0..rows {
+                const label = batch.labels[start + row].as<usize>()
+                const loss = wide.grade(&var scores[(row * 256)..], &mass[size..], label)?
+                early !scalar.bounded(loss) => Option.none
+                scores[row * 256 + label] = scores[row * 256 + label] - (zero + 1.0)
+            }
+            const rate = (zero + 1.5) / ((width.as<f32>() / 32.0).sqrt() * (zero + 1.0 + turn.as<f32>() / 24.0))
+            const scale = (zero - rate) / rows.as<f32>()
+            for index in 0..size {
+                mass[index] = mass[index] * (zero + 1.0 - rate * 0.001)
+            }
+            early !self.product(Product { grid: back, left: &reverse, right: &scores, target: &var mass[..size], scale }, pipe)? => Option.none
+        }
+        for slot in 0..256 {
+            let bias = pair.lift(mass[size + slot])
+            for lane in 0..width {
+                bias = bias.subtract(pair.product(mean[lane], mass[lane * 256 + slot]))
+            }
+            mass[size + slot] = bias.collapse()
+        }
+        Option.some(step.bounded(mass, size + 256))
+    }
+    fn trunk(self: &var Self, model: &wide.Model, batch: &var wide.Batch) -> Option<bool> {
+        const width = batch.width
+        const size = batch.values.len()
+        const flat = layer.Shape { depth: 1, rows: size / width, gain: 0.125, ..model.shape }
+        let weights = List.filled(flat.stride(), zero)
+        const tree = &model.entries
+        const entries = &tree[tree.all()]
+        let output = List.filled(size, zero)
+        const deltas = List.filled(size, zero + 0.25)
+        for level in 0..4 {
+            const start = level * width
+            const base = level * model.shape.stride()
+            const stop = base + width + 2 * wide.span
+            weights[..width].copy(&model.weights[base..(base + width)])
+            for row in 0..flat.rows {
+                weights[width + row * 2] = model.weights[base + width]
+                weights[width + row * 2 + 1] = model.weights[base + width + 1]
+            }
+            weights[(width + flat.rows * 2)..].copy(&model.weights[stop..(stop + width * width)])
+            const pass = layer.Pass { inputs: &batch.values, outputs: &var output, weights: &weights, entries: &entries[start..(start + width)], deltas: &deltas }
+            early !infer.forward(self.host, flat, pass, self.ledger) => Option.none
+            batch.values[..size].copy(&output)
+            early !model.bank(level, batch, self.ledger)? => Option.none
+        }
+        Option.some(true)
+    }
+    fn hidden(self: &var Self, model: &wide.Model, bytes: &[u8], count: usize) -> Option<wide.Batch> {
+        let local = wide.encode(bytes, model.shape.columns, count, self.ledger)?
+        early !model.trunk(&var local, self.ledger)? => Option.none
+        let remote = wide.encode(bytes, model.shape.columns, count, self.ledger)?
+        early !self.trunk(model, &var remote)? => Option.none
+        early !gap(&local.values, &remote.values, self.peak) => Option.none
+        Option.some(local)
+    }
+}
+
+fn bias(train: &[u8], mass: &var [f32]) {
+    let counts: [usize; 256] = [1; 256]
+    for index in 1..train.len() {
+        counts[train[index].as<usize>()] += 1
+    }
+    for lane in 0..256 {
+        mass[lane] = scalar.log(counts[lane].as<f64>() / (train.len() + 255).as<f64>()).as<f32>()
+    }
+}
+
+Course : Self {
+    pub fn run(self: &Self, model: &var wide.Model, peak: &var [f32], ledger: &var budget.Budget) -> Option<Result> {
+        const width = model.shape.columns
+        const error = unit.check(width, ledger)?
+        early !(error * 100000.0 < 1.0) => Option.none
+        peak[0] = zero
+        early !model.seed(ledger)? => Option.none
+        early self.train.len() <= 12288 || self.valid.len() < 2 || self.blind.len() < 2 => Option.none
+        bias(self.train, &var model.mass[(width * 256)..])
+        let check = Check { host: self.host, peak, ledger }
+        const train = check.hidden(model, self.train, 12288)?
+        early !check.learn(&train, &var model.mass)? => Option.none
+        let valid = wide.encode(self.valid, width, self.valid.len() - 1, ledger)?
+        early !model.trunk(&var valid, ledger)? => Option.none
+        const trial = screen.Trial { train: &train, valid: &valid }
+        const report = trial.run(model, ledger)?
+        const proof = self.verify(model, peak, ledger)?
+        const blind = proof.score
+        for index in 0..report.kept {
+            const cell = model.load(15, ledger)?
+            const empty = unit.create(code.graph(15, ledger)?, 15)
+            model.store(15, &empty)
+            const base = model.evaluate(self.blind, ledger)?
+            model.store(15, &cell)
+            early blind > base || report.loss >= report.base => Option.none
+        }
+        Option.some(Result { report, blind, device: proof.device, drift: peak[0], error })
+    }
+    pub fn verify(self: &Self, model: &wide.Model, peak: &var [f32], ledger: &var budget.Budget) -> Option<Proof> {
+        const rows = self.blind.len() - 1
+        const width = model.shape.columns
+        let local = wide.encode(self.blind, width, rows, ledger)?
+        early !model.trunk(&var local, ledger)? => Option.none
+        let remote = wide.encode(self.blind, width, rows, ledger)?
+        let check = Check { host: self.host, peak, ledger }
+        early !check.trunk(model, &var remote)? => Option.none
+        early !gap(&local.values, &remote.values, peak) => Option.none
+        const grid = matrix.Grid { batches: 1, rows, inner: width, columns: 256 }
+        let left = List.filled(rows * 256, zero)
+        let right = List.filled(rows * 256, zero)
+        early !ledger.charge(rows * width * 512) => Option.none
+        early !matrix.multiply(grid, matrix.Product { left: &local.values, right: &model.mass, output: &var left }, ledger) => Option.none
+        early !self.host.multiply(grid, matrix.Product { left: &remote.values, right: &model.mass[..(width * 256)], output: &var right }, ledger) => Option.none
+        early !gap(&left, &right, peak) => Option.none
+        const score = local.loss(&var left, &model.mass)?
+        const device = remote.loss(&var right, &model.mass)?
+        Option.some(Proof { score: score.as<f32>(), device: device.as<f32>() })
+    }
+}

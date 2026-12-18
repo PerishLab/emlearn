@@ -1,0 +1,284 @@
+import circuit.{code, unit, wide}
+import emlearn.form
+import kernel.{budget, scalar}
+import tensor.{matrix, pair}
+
+pub const count: usize = 51
+
+pub struct Report {
+    pub hits: usize
+    pub tested: usize
+    pub kept: usize
+    pub speed: f64
+    pub loss: f64
+    pub base: f64
+}
+
+Report : Copy {}
+
+struct Anchor {
+    rows: usize
+    width: usize
+    scores: List<f32>
+    seeds: List<f32>
+    lanes: [usize; 3]
+}
+
+pub view Trial {
+    pub train: &wide.Batch
+    pub valid: &wide.Batch
+}
+
+fn select(values: &var [f64], width: usize) -> usize {
+    let best: usize = 0
+    for lane in 1..width {
+        best = pick(values[lane] > values[best], lane, best)
+    }
+    values[best] = -1.0
+    best
+}
+
+fn anchor(train: &wide.Batch, mass: &[f32], ledger: &var budget.Budget) -> Option<Anchor> {
+    const width = train.width
+    const rows = pick(train.rows < 1024, train.rows, 1024)
+    early rows == 0 || !ledger.charge(rows * width * 512) => Option.none
+    let inputs = List.filled(width * rows, wide.zero)
+    for row in 0..rows {
+        const base = row * train.rows / rows * width
+        inputs[(row * width)..((row + 1) * width)].copy(&train.values[base..(base + width)])
+    }
+    let scores = List.filled(256 * rows, wide.zero)
+    let seeds = List.filled(rows * width, wide.zero)
+    const grid = matrix.Grid { batches: 1, rows, inner: width, columns: 256 }
+    early !matrix.multiply(grid, matrix.Product { left: &inputs, right: mass, output: &var scores }, ledger) => Option.none
+    let power: [f64; 128] = [0.0; 128]
+    for row in 0..rows {
+        const label = train.labels[row * train.rows / rows].as<usize>()
+        const loss = wide.grade(&var scores[(row * 256)..], &mass[(width * 256)..], label)?
+        early !scalar.bounded(loss) => Option.none
+        for lane in 0..width {
+            let seed = wide.zero - mass[lane * 256 + label]
+            for slot in 0..256 {
+                seed = seed + mass[lane * 256 + slot] * scores[row * 256 + slot]
+            }
+            seeds[row * width + lane] = seed
+            power[lane] = power[lane] + scalar.square(seed.as<f64>())
+        }
+    }
+    let lanes: [usize; 3] = [0; 3]
+    for slot in 0..3 {
+        lanes[slot] = select(&var power, width)
+    }
+    Option.some(Anchor { rows, width, scores, seeds, lanes })
+}
+
+struct Fit {
+    cell: unit.Unit
+    gain: f64
+}
+
+Fit : Copy {}
+
+struct Queue {
+    items: [Fit; 3]
+    tested: usize
+}
+
+Queue : Self {
+    fn push(self: &var Self, fit: Fit) {
+        let next = fit
+        for slot in 0..3 {
+            const prior = self.items[slot]
+            const less = next.gain < prior.gain
+            self.items[slot] = pick(less, next, prior)
+            next = pick(less, prior, next)
+        }
+    }
+}
+
+struct Curve {
+    values: [f64; 1024]
+    change: [f64; 128]
+}
+
+view Search {
+    sample: &Anchor
+    train: &wide.Batch
+    mass: &[f32]
+    size: usize
+}
+
+fn spread(values: &[f64], scores: &[f32]) -> f64 {
+    let mean: f64 = 0.0
+    let square: f64 = 0.0
+    for slot in 0..256 {
+        const term = scores[slot].as<f64>() * values[slot]
+        mean = mean + term
+        square = square + term * values[slot]
+    }
+    scalar.maximum(0.0, square - mean * mean)
+}
+
+Search : Self {
+    fn input(self: &Self, row: usize, values: &var [f64]) {
+        const train = self.train
+        const sample = self.sample
+        for lane in 0..sample.width {
+            values[lane] = train.values[row * train.rows / sample.rows * sample.width + lane].as<f64>()
+        }
+    }
+    fn curve(self: &Self, cell: &unit.Unit, curve: &var Curve, ledger: &var budget.Budget) -> Option<f64> {
+        const sample = self.sample
+        const width = sample.width
+        let input: [f64; 128] = [0.0; 128]
+        let norm: f64 = 0.0
+        for row in 0..sample.rows {
+            self.input(row, &var input)
+            const run = cell.forward(&input[..width], ledger)?
+            curve.values[row] = run.value
+            for lane in 0..width {
+                const seed = sample.seeds[row * width + lane].as<f64>()
+                curve.change[lane] = curve.change[lane] + run.value * seed
+            }
+        }
+        let power: [f64; 128] = [0.0; 128]
+        for lane in 0..width {
+            power[lane] = scalar.square(curve.change[lane])
+        }
+        for slot in 0..8 {
+            const lane = select(&var power, width)
+            norm = norm + scalar.square(curve.change[lane])
+        }
+        for lane in 0..width {
+            early power[lane] < 0.0 => continue
+            curve.change[lane] = 0.0
+        }
+        Option.some(scalar.root(norm))
+    }
+    fn fit(self: &Self, graph: code.Graph, index: usize, ledger: &var budget.Budget) -> Option<Fit> {
+        const sample = self.sample
+        const width = sample.width
+        const rows = sample.rows
+        early !ledger.charge(rows * (width + 256) + width * 256) => Option.none
+        let cell = unit.create(graph, index)
+        for slot in 0..3 {
+            cell.lanes[slot] = sample.lanes[(index + slot) % 3]
+            early graph.nodes[graph.root].kind != form.Kind.product => continue
+            cell.scale[slot] = 1.0
+        }
+        let curve = Curve { values: [0.0; 1024], change: [0.0; 128] }
+        const norm = self.curve(&cell, &var curve, ledger)?
+        early norm == 0.0 => Option.some(Fit { cell, gain: 0.0 })
+        for lane in 0..width {
+            cell.output[lane] = (0.0 - curve.change[lane]) / norm
+        }
+        const direction = unit.project(&cell, self.mass, width)
+        let bend: f64 = 0.25
+        for row in 0..rows {
+            const weight = spread(&direction, &sample.scores[(row * 256)..])
+            bend = bend + scalar.square(curve.values[row]) * weight
+        }
+        const scale = norm / bend
+        const tax = unit.tax(&cell, width, self.size)
+        const gain = tax - self.size.as<f64>() / rows.as<f64>() * (norm * scale) / (2.0 * code.base)
+        early !scalar.bounded(gain) => Option.none
+        for lane in 0..width {
+            cell.output[lane] = cell.output[lane] * scale
+        }
+        Option.some(Fit { cell, gain })
+    }
+    fn tune(self: &Self, cell: &var unit.Unit, ledger: &var budget.Budget) -> Option<bool> {
+        const sample = self.sample
+        let input: [f64; 128] = [0.0; 128]
+        let seed: [f64; 128] = [0.0; 128]
+        const width = sample.width
+        const rate = 0.01 / sample.rows.as<f64>()
+        for row in 0..sample.rows {
+            self.input(row, &var input)
+            for lane in 0..width {
+                seed[lane] = sample.seeds[row * width + lane].as<f64>()
+            }
+            const run = cell.forward(&input[..width], ledger)?
+            const change = cell.back(unit.Row { input: &input[..width], seed: &seed[..width] }, &run, ledger)?
+            cell.gate = cell.gate - rate * change.gate
+            for slot in 0..cell.graph.width {
+                cell.scale[slot] = cell.scale[slot] - rate * change.scale[slot]
+            }
+            for lane in 0..width {
+                early cell.output[lane] == 0.0 => continue
+                cell.output[lane] = cell.output[lane] - rate * change.output[lane]
+            }
+        }
+        Option.some(true)
+    }
+    fn best(self: &Self, queue: &var Queue, full: &var budget.Budget, ledger: &var budget.Budget) -> Option<usize> {
+        const sample = self.sample
+        let seen = code.create(128)
+        for index in 0..count {
+            const start = ledger.used
+            const graph = code.graph(index, ledger)?
+            const active = pick(graph.key == 0, 0, graph.count + 1 + sample.width)
+            const cost = active + 256 * (sample.width + 1)
+            early !full.charge(self.size * cost + ledger.used - start) => Option.none
+            early !seen.fresh(graph.key)? || graph.key == 0 => continue
+            const fit = self.fit(graph, index, ledger)?
+            queue.push(fit)
+        }
+        for slot in 0..3 {
+            let item = queue.items[slot]
+            early !(item.gain < 0.0) => break
+            early !self.tune(&var item.cell, ledger)? => Option.none
+            queue.items[slot] = item
+            queue.tested += 1
+        }
+        Option.some(seen.hits)
+    }
+}
+
+fn audit(model: &wide.Model, batch: &wide.Batch, ledger: &var budget.Budget) -> Option<f64> {
+    const cell = model.load(15, ledger)?
+    let copy = wide.Batch { rows: batch.rows, width: batch.width, labels: List.filled(batch.rows, batch.labels[0]), values: List.filled(batch.rows * batch.width, wide.zero) }
+    copy.labels[..batch.rows].copy(&batch.labels)
+    copy.values[..(batch.rows * batch.width)].copy(&batch.values[..(batch.rows * batch.width)])
+    early !unit.apply(&cell, batch.width, &var copy.values, ledger)? => Option.none
+    copy.score(&model.mass, ledger)
+}
+
+Trial : Self {
+    pub fn run(self: &Self, model: &var wide.Model, ledger: &var budget.Budget) -> Option<Report> {
+        const valid = self.valid
+        const train = self.train
+        const width = train.width
+        early valid.width != width || model.shape.columns != width => Option.none
+        const base = valid.score(&model.mass, ledger)?
+        const start = ledger.used
+        let full = budget.create(ledger.remaining())
+        const empty = Fit { cell: unit.create(code.graph(15, ledger)?, 15), gain: 0.0 }
+        let queue = Queue { items: [empty; 3], tested: 0 }
+        const sample = anchor(self.train, &model.mass, ledger)?
+        let search = Search { sample: &sample, train: self.train, mass: &model.mass, size: valid.rows }
+        const hits = search.best(&var queue, &var full, ledger)?
+        const tested = queue.tested
+        let best: f64 = 0.0
+        let winner = empty.cell
+        let loss = base
+        let kept: usize = 0
+        for step in 0..tested {
+            const fit = queue.items[step]
+            const cell = fit.cell
+            model.store(15, &cell)
+            const score = audit(model, self.valid, ledger)?
+            const tax = unit.tax(&cell, width, valid.rows)
+            const delta = (score - base) * valid.rows.as<f64>() + tax
+            const selected = delta < best
+            best = pick(selected, delta, best)
+            kept = pick(selected, 1, kept)
+            loss = pick(selected, score, loss)
+            winner = pick(selected, cell, winner)
+        }
+        model.store(15, &winner)
+        const speed = full.used.as<f64>() / (ledger.used - start).as<f64>()
+        early !scalar.bounded(speed) || speed < 5.0 || hits < 12 => Option.none
+        Option.some(Report { hits, tested, kept, speed, loss, base })
+    }
+}

@@ -1,0 +1,165 @@
+import circuit.{code, screen, unit, wide}
+import emlearn.form
+import kernel.budget
+
+fn rejected(value: Option<code.Graph>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(graph) => graph.count > 32
+    }
+}
+
+fn family(index: usize, symbol: u8, ledger: &var budget.Budget) -> Option<code.Graph> {
+    const forms: [Text; 6] = ["a", "E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(a,1)),1))", "E(a,1)", "E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(E(a,1),1)),1))", "E(1,a)", "E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(E(1,a),1)),1))"]
+    let bytes: [u8; 512] = [0; 512]
+    const source = forms[index]
+    const size = source.write(&var bytes, 0)
+    for slot in 0..size {
+        early bytes[slot] != 97 => continue
+        bytes[slot] = symbol
+    }
+    code.compile(&bytes[..size], ledger)
+}
+
+fn symbols(ledger: &var budget.Budget) -> Option<bool> {
+    let seen = code.create(256)
+    for letter in 97..123 {
+        for index in 0..3 {
+            const plain = family(index * 2, letter.as<u8>(), ledger)?
+            const wrap = family(index * 2 + 1, letter.as<u8>(), ledger)?
+            early plain.key != wrap.key || plain.key == 0 => Option.none
+            early !seen.fresh(plain.key)? || seen.fresh(wrap.key)? => Option.none
+        }
+    }
+    Option.some(seen.hits == 78)
+}
+
+fn domain(ledger: &var budget.Budget) -> Option<bool> {
+    const one = code.parse("1", ledger)?
+    early one.key != 0 || one.tax(32, 256, 8) != 0.0 => Option.none
+    const cancel = code.parse("E(E(a,E(E(a,1),1)),1)", ledger)?
+    early cancel.key != 0 => Option.none
+    const plain = code.graph(0, ledger)?
+    const demand = code.graph(8, ledger)?
+    const guarded = code.graph(9, ledger)?
+    early demand.key == plain.key || guarded.key == 0 => Option.none
+    early demand.nodes[demand.root].kind != form.Kind.symbol => Option.none
+    early guarded.nodes[guarded.root].kind != form.Kind.one => Option.none
+    const sum = code.graph(3, ledger)?
+    const reverse = code.graph(20, ledger)?
+    early sum.key != reverse.key => Option.none
+    const kinds: [usize; 6] = [3, 4, 5, 6, 7, 8]
+    for index in 0..6 {
+        const graph = code.graph(index + 1, ledger)?
+        early code.rank(graph.nodes[graph.root].kind) != kinds[index] => Option.none
+    }
+    early !rejected(code.parse("E(a,E(1,E(E(1,1),1)))", ledger)) => Option.none
+    early !rejected(code.parse("E(a,)", ledger)) => Option.none
+    let empty = budget.create(0)
+    early !rejected(code.parse("1", &var empty)) => Option.none
+    const text = code.text(7)
+    let bytes: [u8; 256] = [0; 256]
+    let raw: [form.Node; 512] = [form.blank(); 512]
+    const size = text.write(&var bytes, 0)
+    const result = form.parse(&bytes[..size], &var raw)?
+    const reduced = code.graph(7, ledger)?
+    const bits = code.bits(&reduced.nodes, reduced.count)
+    Option.some(bits == 10 && bits < code.bits(&raw, result.used))
+}
+
+fn damaged(result: Option<bool>) -> bool {
+    switch result {
+        Option.none => true
+        Option.some(value) => !value
+    }
+}
+
+fn round(width: usize, ledger: &var budget.Budget) -> Option<bool> {
+    const error = unit.check(width, ledger)?
+    early !(error * 100000.0 < 1.0) => Option.none
+    let model = wide.create(width)?
+    early !model.seed(ledger)? => Option.none
+    let cell = unit.create(code.graph(5, ledger)?, 5)
+    for lane in 0..width {
+        cell.output[lane] = 0.03125
+        model.mass[lane * 256 + 97] = wide.zero + 0.125
+    }
+    model.store(15, &cell)
+    const bytes: [u8; 8] = [97, 98, 97, 99, 98, 97, 100, 97]
+    const score = model.evaluate(&bytes, ledger)?
+    const blank: u8 = 0
+    let raw = List.filled(1048576, blank)
+    const size = model.pack(&var raw, ledger)?
+    let restored = wide.create(width)?
+    early !restored.restore(&raw[..size], ledger)? => Option.none
+    const after = restored.evaluate(&bytes, ledger)?
+    early after.bits<u32>() != score.bits<u32>() => Option.none
+    raw[size / 2] = raw[size / 2] ^ 1
+    early !damaged(restored.restore(&raw[..size], ledger)) => Option.none
+    const repeat = restored.evaluate(&bytes, ledger)?
+    Option.some(repeat.bits<u32>() == score.bits<u32>())
+}
+
+fn sweep(model: &wide.Model, batch: &wide.Batch, ledger: &var budget.Budget) -> Option<usize> {
+    const size = batch.rows * batch.width
+    let copy = wide.Batch { width: batch.width, rows: batch.rows, labels: List.filled(batch.rows, batch.labels[0]), values: List.filled(size, wide.zero) }
+    copy.labels[..batch.rows].copy(&batch.labels)
+    const start = ledger.used
+    for index in 0..screen.count {
+        const graph = code.graph(index, ledger)?
+        let cell = unit.create(graph, index)
+        cell.output[0] = 0.125
+        copy.values[..size].copy(&batch.values[..size])
+        early !unit.apply(&cell, batch.width, &var copy.values, ledger)? => Option.none
+        const score = copy.score(&model.mass, ledger)?
+        early score < 0.0 => Option.none
+    }
+    Option.some(ledger.used - start)
+}
+
+fn speed(ledger: &var budget.Budget) -> Option<bool> {
+    let model = wide.create(32)?
+    early !model.seed(ledger)? => Option.none
+    model.mass[97] = wide.zero + 0.5
+    model.mass[98] = wide.zero - 0.5
+    model.mass[32 * 256 + 97] = wide.zero + 4.0
+    model.mass[32 * 256 + 98] = wide.zero + 4.0
+    const letter: u8 = 97
+    let bytes = List.filled(4097, letter)
+    for index in 0..4097 {
+        bytes[index] = (97 + index % 2).as<u8>()
+    }
+    let train = wide.encode(&bytes[..130], 32, 129, ledger)?
+    let valid = wide.encode(&bytes[..513], 32, 512, ledger)?
+    early !model.trunk(&var train, ledger)? || !model.trunk(&var valid, ledger)? => Option.none
+    const full = sweep(&model, &valid, ledger)?
+    const start = ledger.used
+    const baseline = valid.score(&model.mass, ledger)?
+    const cost = ledger.used - start
+    const before = ledger.used
+    const trial = screen.Trial { train: &train, valid: &valid }
+    const report = trial.run(&var model, ledger)?
+    const funnel = ledger.used - before - cost
+    early baseline.bits<u64>() != report.base.bits<u64>() => Option.none
+    early full < 5 * funnel || report.speed != full.as<f64>() / funnel.as<f64>() => Option.none
+    early report.speed < 5.0 || report.hits < 12 || report.tested > 3 => Option.none
+    Option.some(report.tested > 0 && report.kept == 1 && report.loss < report.base)
+}
+
+fn ready(result: Option<bool>) -> bool {
+    switch result {
+        Option.some(value) => value
+        Option.none => false
+    }
+}
+
+pub fn main() -> i64 {
+    let ledger = budget.create(1000000000000)
+    early !ready(symbols(&var ledger)) => 1
+    early !ready(domain(&var ledger)) => 2
+    early !ready(round(32, &var ledger)) => 3
+    early !ready(round(64, &var ledger)) => 4
+    early !ready(round(128, &var ledger)) => 5
+    early !ready(speed(&var ledger)) => 6
+    0
+}
