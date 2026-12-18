@@ -32,7 +32,8 @@ pub view Trial {
 fn select(values: &var [f64], width: usize) -> usize {
     let best: usize = 0
     for lane in 1..width {
-        best = pick(values[lane] > values[best], lane, best)
+        early values[lane] <= values[best] => continue
+        best = lane
     }
     values[best] = -1.0
     best

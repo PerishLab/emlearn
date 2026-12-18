@@ -12,8 +12,7 @@ fn rejected(value: Option<code.Graph>) -> bool {
 fn family(index: usize, symbol: u8, ledger: &var budget.Budget) -> Option<code.Graph> {
     const forms: [Text; 6] = ["a", "E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(a,1)),1))", "E(a,1)", "E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(E(a,1),1)),1))", "E(1,a)", "E(E(1,E(E(1,1),1)),E(E(E(1,E(E(1,1),1)),E(E(1,a),1)),1))"]
     let bytes: [u8; 512] = [0; 512]
-    const source = forms[index]
-    const size = source.write(&var bytes, 0)
+    const size = forms[index].write(&var bytes, 0)
     for slot in 0..size {
         early bytes[slot] != 97 => continue
         bytes[slot] = symbol
@@ -69,10 +68,9 @@ fn invalid(cases: &[u16]) -> bool {
 }
 
 fn compact(index: usize, ledger: &var budget.Budget) -> Option<bool> {
-    const text = code.text(index)
     let bytes: [u8; 256] = [0; 256]
     let raw: [form.Node; 512] = [form.blank(); 512]
-    const size = text.write(&var bytes, 0)
+    const size = code.text(index).write(&var bytes, 0)
     const result = form.parse(&bytes[..size], &var raw)?
     const reduced = code.graph(index, ledger)?
     const bits = code.bits(&reduced.nodes, reduced.count)
@@ -170,6 +168,8 @@ fn speed(ledger: &var budget.Budget) -> Option<bool> {
     const before = ledger.used
     const report = trial.run(&var model, ledger)?
     const funnel = ledger.used - before - cost
+    const lanes = model.load(15, ledger)?.lanes
+    early lanes[0] == lanes[1] || lanes[0] == lanes[2] || lanes[1] == lanes[2] => Option.none
     early baseline.bits<u64>() != report.base.bits<u64>() => Option.none
     early full < 5 * funnel || report.speed != full.as<f64>() / funnel.as<f64>() => Option.none
     early report.speed < 5.0 || report.hits < 12 || report.tested > 3 => Option.none
