@@ -1,5 +1,5 @@
 import archive.report
-import circuit.{duel, hop, logic, wide}
+import circuit.{duel, hop, logic, revise, wide}
 import fs
 import kernel.{budget, scalar}
 import stream.prose
@@ -113,6 +113,12 @@ fn store(handle: fs.File, source: &[u8]) -> bool {
 }
 
 const blank: u8 = 0
+
+pub view Revision {
+    pub path: &[u8]
+    pub base: &[u8]
+    pub data: &[u8]
+}
 
 view Course {
     base: &[u8]
@@ -261,4 +267,36 @@ pub fn guard(path: &[u8], full: bool) -> Option<bool> {
     early full && target == path => Option.none
     const course = Course { base: path, target }
     course.run(full)
+}
+
+Revision : Self {
+    pub fn archive(self: &Self, raw: &var [u8], board: &var revise.Board, ledger: &var budget.Budget) -> Option<usize> {
+        early self.base.len() > raw.len() => Option.none
+        raw[..self.base.len()].copy(self.base)
+        early self.data.len() == 0 => Option.some(self.base.len())
+        let bytes = List.filled(4096, blank)
+        const size = argument(3, &var bytes)?
+        const target = &bytes[..size]
+        early target == self.path => Option.none
+        let model = wide.create(128)?
+        early !model.restore(self.base, ledger)? => Option.none
+        let valid = List.filled(16777216, blank)
+        const length = text(5, &var valid, ledger)?
+        const before = model.evaluate(&valid[..length], ledger)?
+        early !board.digest(self.data, &var model, ledger)? => Option.none
+        const trace = model.trace()?
+        early trace.chat != 0 || trace.collapsed != board.events() => Option.none
+        const after = model.evaluate(&valid[..length], ledger)?
+        early before.bits<u32>() != after.bits<u32>() => Option.none
+        let buffer = List.filled(raw.len(), blank)
+        const extent = model.pack(&var buffer, ledger)?
+        early !save(target, &buffer[..extent]) => Option.none
+        const saved = load(target, raw)?
+        early saved != extent || &raw[..saved] != &buffer[..extent] => Option.none
+        let copy = wide.create(128)?
+        early !copy.restore(&raw[..saved], ledger)? => Option.none
+        const check = copy.evaluate(&valid[..length], ledger)?
+        early check.bits<u32>() != after.bits<u32>() => Option.none
+        Option.some(saved)
+    }
 }

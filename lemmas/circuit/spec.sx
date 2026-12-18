@@ -1,4 +1,4 @@
-import circuit.{code, duel, hop, logic, screen, unit, wide}
+import circuit.{code, duel, hop, logic, revise, screen, unit, wide}
 import emlearn.form
 import kernel.budget
 
@@ -228,8 +228,57 @@ fn guard() -> Option<bool> {
     Option.some(exam.score(&copy, false, ledger)? == 100.0)
 }
 
+fn answers(text: Text, model: &wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+    const prompts: Text = "Alpha 50\nAlpha 150\nBeta 40\nBeta 100\n"
+    let data: [u8; 128] = [0; 128]
+    let labels: [u8; 32] = [0; 32]
+    const rows = prompts.write(&var data, 0)
+    const keys = text.write(&var labels, 0)
+    const exam = duel.Exam { prompts: &data[..rows], answers: &labels[..keys] }
+    Option.some(exam.score(model, false, ledger)? == 100.0)
+}
+
+fn change() -> Option<bool> {
+    let funds = budget.create(10000000000)
+    let ledger = &var funds
+    let model = wide.create(128)?
+    early !model.seed(ledger)? => Option.none
+    let bytes: [u8; 256] = [0; 256]
+    const heat: Text = "Alpha below 20 quiet regime above 20 active regime\nBeta below 80 quiet regime above 80 active regime\n"
+    const law: Text = "quiet regime K5 active regime Z9\n"
+    const size = heat.write(&var bytes, 0)
+    early !hop.train(false, &var model, &bytes[..size], ledger)? => Option.none
+    const length = law.write(&var bytes, 0)
+    early !hop.train(true, &var model, &bytes[..length], ledger)? => Option.none
+    early !answers("Z9\nZ9\nK5\nZ9\n", &model, ledger)? => Option.none
+    const start = hop.offset(1)
+    const end = hop.offset(hop.capacity * 2)
+    let frozen = List.filled(end - start, wide.zero)
+    frozen[..(end - start)].copy(&model.mass[start..end])
+    let board = revise.board(0)
+    const reverse: Text = "Alpha below 120 active regime above 120 quiet regime"
+    const missing: Text = "Alpha below 120 quiet regime above 120 unknown regime"
+    const flip = reverse.write(&var bytes, 0)
+    early !damaged(board.digest(&bytes[..flip], &var model, ledger)) => Option.none
+    const gap = missing.write(&var bytes, 0)
+    early !damaged(board.digest(&bytes[..gap], &var model, ledger)) => Option.none
+    early !answers("Z9\nZ9\nK5\nZ9\n", &model, ledger)? => Option.none
+    const update: Text = "1. Module Alpha from 20 Kelvin to 120 Kelvin below 120 quiet regime above 120 active regime\n"
+    const count = update.write(&var bytes, 0)
+    early !board.digest(&bytes[..count], &var model, ledger)? => Option.none
+    early model.turns(hop.site(0)) != 1 || model.turns(hop.site(1)) != 0 => Option.none
+    early board.events() != 1 || board.impact != 0.0 => Option.none
+    const trace = model.trace()?
+    early trace.collapsed != 1 || trace.chat != 0 => Option.none
+    for lane in start..end {
+        early frozen[lane - start] != model.mass[lane] => Option.none
+    }
+    answers("K5\nZ9\nK5\nZ9\n", &model, ledger)
+}
+
 pub fn main() -> i64 {
     let ledger = budget.create(1000000000000)
+    early !ready(change()) => 9
     early !ready(guard()) => 8
     early !ready(bridge()) => 7
     early !ready(symbols(&var ledger)) => 1

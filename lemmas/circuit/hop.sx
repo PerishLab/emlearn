@@ -3,6 +3,9 @@ import circuit.{code, unit, wide}
 import kernel.{budget, scalar}
 import tensor.{pair, pocket}
 
+pub const capacity: usize = 12
+pub const header: usize = 12
+
 pub fn word(line: &[u8], start: usize) -> code.Word {
     code.word(line, start)
 }
@@ -87,14 +90,14 @@ pub fn offset(slot: usize) -> usize {
 }
 
 pub fn site(slot: usize) -> usize {
-    (slot / 12 * 2 + slot % 2) * 128 + slot
+    (slot / capacity * 2 + slot % 2) * 128 + slot
 }
 
 pub fn count(deep: bool, model: &wide.Model) -> usize {
     let total: usize = 0
     const tree = &model.entries
     const entries = &tree[tree.all()]
-    for slot in (pick(deep, 12, 0))..(pick(deep, 12, 0) + 12) {
+    for slot in (pick(deep, capacity, 0))..(pick(deep, capacity, 0) + capacity) {
         const start = offset(slot)
         const active = model.mass[start + 11] != wide.zero
         early active != (entries[site(slot)].grade >= 3) => 0
@@ -106,12 +109,12 @@ pub fn count(deep: bool, model: &wide.Model) -> usize {
 }
 
 pub fn seek(key: usize, model: &wide.Model, deep: bool) -> usize {
-    for slot in (pick(deep, 12, 0))..(pick(deep, 12, 0) + 12) {
+    for slot in (pick(deep, capacity, 0))..(pick(deep, capacity, 0) + capacity) {
         const start = offset(slot)
         early model.mass[start + 11] == wide.zero => slot
-        early align(key, &model.mass[(start + 12)..]) > wide.zero + 0.99 => slot
+        early align(key, &model.mass[(start + header)..]) > wide.zero + 0.99 => slot
     }
-    24
+    2 * capacity
 }
 
 pub fn response(value: f64, cell: &unit.Unit, ledger: &var budget.Budget) -> Option<f64> {
@@ -148,18 +151,18 @@ pub fn fit(law: bool, fact: Fact, ledger: &var budget.Budget) -> Option<unit.Uni
 
 fn mark(slot: usize, tree: &var Pool<pocket.Entry>) {
     let entries = &var tree[tree.all()]
-    entries[site(slot)] = pocket.Entry { left: 0, right: 32, extra: 64, weight: wide.zero, depth: pick(slot < 12, 2, 3), grade: 3 }
+    entries[site(slot)] = pocket.Entry { left: 0, right: 32, extra: 64, weight: wide.zero, depth: pick(slot < capacity, 2, 3), grade: 3 }
 }
 
 fn note(slot: usize, book: &var Pool<format.Record>) {
     let records = &var book[book.all()]
-    records[site(slot)] = format.Record { scale: 1.0, ratio: 1.0, peak: pick(slot < 12, 2, 3), turns: 0, frozen: true, channel: 2 }
+    records[site(slot)] = format.Record { scale: 1.0, ratio: 1.0, peak: pick(slot < capacity, 2, 3), turns: 0, frozen: true, channel: 2 }
 }
 
 pub fn same(mass: &[f32], cell: &unit.Unit) -> bool {
     early mass[8] != cell.scale[1].as<f32>() => false
     for lane in 0..96 {
-        early mass[12 + lane] != cell.output[lane].as<f32>() => false
+        early mass[header + lane] != cell.output[lane].as<f32>() => false
     }
     true
 }
@@ -188,7 +191,7 @@ pub fn train(deep: bool, model: &var wide.Model, data: &[u8], ledger: &var budge
             early fact.key == 0 || (fact.action != 0) != deep => continue
             early !deep && (fact.limit == 0 || fact.high == 0) => continue
             const slot = seek(fact.key, model, deep)
-            early slot == 24 => Option.none
+            early slot == 2 * capacity => Option.none
             const cell = fit(deep, fact, ledger)?
             early !freeze(slot, model, &cell) => Option.none
         }
@@ -212,7 +215,7 @@ Relay : Self {
             state[127] = pick(item.kind == 3, scalar.log(1.0 + item.key.as<f64>()).as<f32>(), state[127])
             early item.kind != 1 => continue
             const slot = seek(item.key, self.model, false)
-            early slot == 24 => continue
+            early slot == 2 * capacity => continue
             early model.mass[offset(slot) + 11] == wide.zero => continue
             for lane in 0..32 {
                 state[lane] = bit(item.key, lane)
@@ -223,11 +226,11 @@ Relay : Self {
         const model = self.model
         const start = offset(slot)
         early model.mass[start + 11] == wide.zero => Option.some(true)
-        const deep = slot >= 12
+        const deep = slot >= capacity
         const source: usize = pick(deep, 32, 0)
         let dot: f64 = 0.0
         for lane in 0..32 {
-            dot = dot + state[source + lane].as<f64>() * model.mass[start + 12 + lane].as<f64>()
+            dot = dot + state[source + lane].as<f64>() * model.mass[start + header + lane].as<f64>()
         }
         early dot < pick(deep, 0.5, 0.99) => Option.some(true)
         const cell = model.load(slot + 16, ledger)?
@@ -275,7 +278,7 @@ Relay : Self {
         for level in 0..4 {
             state[127] = pick(level == 2, wide.zero, state[127])
             for index in 0..6 {
-                const slot = level / 2 * 12 + 2 * index + level % 2
+                const slot = level / 2 * capacity + 2 * index + level % 2
                 early !self.fire(slot, &var state, ledger)? => Option.none
             }
         }
@@ -286,9 +289,9 @@ Relay : Self {
 }
 
 pub fn wipe(group: usize, mass: &var [f32]) {
-    for slot in (group * 12)..(group * 12 + 12) {
+    for slot in (group * capacity)..(group * capacity + capacity) {
         const start = offset(slot)
-        for index in 0..12 {
+        for index in 0..header {
             mass[start + index] = wide.zero
         }
     }

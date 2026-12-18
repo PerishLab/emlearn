@@ -71,17 +71,17 @@ fn measure(law: bool, anchor: &unit.Unit, cell: &unit.Unit, ledger: &var budget.
     Option.some(spread)
 }
 
-fn prune(index: usize, tree: &var Pool<pocket.Entry>) -> bool {
+pub fn prune(index: usize, tree: &var Pool<pocket.Entry>) -> bool {
     let entries = &var tree[tree.all()]
     early entries[index].grade != 0 => false
     entries[index] = pocket.Entry { left: 0, right: 1, extra: 2, depth: 1, grade: 0, weight: wide.zero }
     true
 }
 
-fn note(index: usize, book: &var Pool<format.Record>) -> bool {
+pub fn note(index: usize, peak: usize, book: &var Pool<format.Record>) -> bool {
     let records = &var book[book.all()]
     early records[index].peak != 1 => false
-    records[index] = format.Record { scale: 1.0, ratio: 1.0, peak: 3, turns: 1, frozen: false, channel: 2 }
+    records[index] = format.Record { scale: 1.0, ratio: 1.0, peak, turns: 1, frozen: false, channel: 2 }
     true
 }
 
@@ -126,7 +126,7 @@ Audit : Self {
         self.log[self.events] = Event { key: fact.key, cost, graph: cell.graph.key }
         const index = 3 * 128 + 32 + self.events
         early !prune(index, &var model.entries) => Option.none
-        early !note(index, &var model.records) => Option.none
+        early !note(index, 3, &var model.records) => Option.none
         self.events += 1
         self.hits += pick(changed, 1, 0)
         Option.some(true)
@@ -193,7 +193,7 @@ Counts : Self {
     }
 }
 
-fn fixed(value: f64, scale: u64, page: &var report.Page) {
+pub fn fixed(value: f64, scale: u64, page: &var report.Page) {
     const total = (scalar.absolute(value) * scale.as<f64>() + 0.5).as<u64>()
     page.number(total / scale)
     page.put(".")
@@ -205,7 +205,7 @@ fn fixed(value: f64, scale: u64, page: &var report.Page) {
     }
 }
 
-fn rate(value: f64, page: &var report.Page) {
+pub fn rate(value: f64, page: &var report.Page) {
     fixed(value, 100, page)
     page.put("%")
 }
@@ -288,12 +288,36 @@ Board : Self {
         fixed(self.loss[0], 1000000000, page)
         page.label(" collapsed=", self.audit.events)
         page.put(pick(full, " chat=0 drift=0 seal=", " chat=0 seal="))
-        const digits: [Text; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-        for index in 0..8 {
-            const byte = raw[raw.len() - 1 - index].as<usize>()
-            page.put(digits[byte / 16])
-            page.put(digits[byte % 16])
-        }
-        page.put("\n")
+        seal(raw, page)
     }
+}
+
+pub fn seal(raw: &[u8], page: &var report.Page) {
+    const digits: [Text; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    for index in 0..8 {
+        const byte = raw[raw.len() - 1 - index].as<usize>()
+        page.put(digits[byte / 16])
+        page.put(digits[byte % 16])
+    }
+    page.put("\n")
+}
+
+pub fn valid(output: &[f64]) -> bool {
+    early output.len() < 96 => false
+    let head: usize = 0
+    let mask: usize = 0
+    for lane in 0..8 {
+        head = head | pick(output[32 + lane] < 0.0, 1 << lane, 0)
+        mask = mask | pick(output[64 + lane] < 0.0, 1 << lane, 0)
+    }
+    const tail = head ^ mask
+    early head < 65 || head > 90 => false
+    early tail < 48 || tail > 57 => false
+    for lane in 0..32 {
+        const left = code.sign(head, lane).as<f64>()
+        const right = code.sign(mask, lane).as<f64>()
+        early output[32 + lane] != left => false
+        early output[64 + lane] != right => false
+    }
+    true
 }
