@@ -1,5 +1,5 @@
 import archive.{format, map}
-import circuit.{code, unit}
+import circuit.{code, tape, unit}
 import kernel.{budget, scalar}
 import stack.{hammer, layer}
 import tensor.{matrix, pair, pocket}
@@ -77,6 +77,26 @@ pub fn encode(bytes: &[u8], width: usize, count: usize, ledger: &var budget.Budg
     Option.some(Batch { width, rows: count, values, labels })
 }
 
+fn read(width: usize, slot: usize, mass: &[f32], ledger: &var budget.Budget) -> Option<unit.Unit> {
+    const place = tape.Slot { width, index: slot }
+    const graph = code.load(mass, &place, ledger)?
+    let cell = unit.create(graph, 0)
+    cell.index = pick(slot >= 16 && graph.power(), 1, 0)
+    const start = place.offset()
+    for lane in 0..3 {
+        const bound = mass[start + 4 + lane]
+        const channel = bound.as<usize>()
+        early channel >= width || channel.as<f32>() != bound => Option.none
+        cell.lanes[lane] = channel
+        cell.scale[lane] = mass[start + 7 + lane].as<f64>()
+    }
+    cell.gate = mass[start + 10].as<f64>()
+    for lane in 0..width {
+        cell.output[lane] = mass[start + 12 + lane].as<f64>()
+    }
+    Option.some(cell)
+}
+
 Model : Self {
     pub fn turns(self: &Self, site: usize) -> usize {
         const book = &self.records
@@ -122,46 +142,22 @@ Model : Self {
         }
         Option.some(true)
     }
-    fn offset(self: &Self, slot: usize) -> usize {
-        (self.shape.columns + 1) * 256 + slot * (self.shape.columns + 12)
-    }
     pub fn store(self: &var Self, slot: usize, cell: &unit.Unit) {
-        const start = self.offset(slot)
-        for index in 0..4 {
-            self.mass[start + index] = ((cell.graph.key >> (16 * index).as<u64>()) & 65535).as<f32>()
-        }
+        const width = self.shape.columns
+        const place = tape.Slot { width, index: slot }
+        const start = place.offset()
+        code.store(&cell.graph, &place, &var self.mass)
         for lane in 0..3 {
             self.mass[start + 4 + lane] = cell.lanes[lane].as<f32>()
             self.mass[start + 7 + lane] = cell.scale[lane].as<f32>()
         }
         self.mass[start + 10] = cell.gate.as<f32>()
-        self.mass[start + 11] = cell.index.as<f32>()
         for lane in 0..self.shape.columns {
             self.mass[start + 12 + lane] = cell.output[lane].as<f32>()
         }
     }
     pub fn load(self: &Self, slot: usize, ledger: &var budget.Budget) -> Option<unit.Unit> {
-        early slot >= 16 && (self.shape.columns != 128 || slot >= 40) => Option.none
-        const start = self.offset(slot)
-        const index = self.mass[start + 11].as<usize>()
-        early index.as<f32>() != self.mass[start + 11] => Option.none
-        let cell = unit.create(code.graph(index, ledger)?, index)
-        for part in 0..4 {
-            const word = (cell.graph.key >> (16 * part).as<u64>()) & 65535
-            early word.as<f32>() != self.mass[start + part] => Option.none
-        }
-        for lane in 0..3 {
-            const bound = self.mass[start + 4 + lane]
-            const channel = bound.as<usize>()
-            early channel >= self.shape.columns || channel.as<f32>() != bound => Option.none
-            cell.lanes[lane] = channel
-            cell.scale[lane] = self.mass[start + 7 + lane].as<f64>()
-        }
-        cell.gate = self.mass[start + 10].as<f64>()
-        for lane in 0..self.shape.columns {
-            cell.output[lane] = self.mass[start + 12 + lane].as<f64>()
-        }
-        Option.some(cell)
+        read(self.shape.columns, slot, &self.mass, ledger)
     }
     pub fn bank(self: &Self, level: usize, batch: &var Batch, ledger: &var budget.Budget) -> Option<bool> {
         for offset in 0..4 {
@@ -241,6 +237,10 @@ Model : Self {
             const grade = entries[slot].grade
             early grade == 0 => continue
             early grade < 3 || grade > 4 || !records[slot].frozen => Option.none
+        }
+        for slot in 0..tape.limit(flat.columns) {
+            const cell = read(flat.columns, slot, &mass, ledger)?
+            early slot >= 16 && cell.graph.key != 0 && !cell.graph.power() => Option.none
         }
         self.weights[..weights.len()].copy(&weights)
         self.mass[..mass.len()].copy(&mass)

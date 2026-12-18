@@ -111,7 +111,7 @@ Audit : Self {
         early model.mass[start + 11] == wide.zero => Option.some(hop.freeze(slot, model, &cell))
         const changed = !hop.same(&model.mass[start..], &cell)
         const anchor = model.load(16 + slot, ledger)?
-        early anchor.index != 1 || anchor.graph.key == 0 => Option.none
+        early !anchor.graph.power() => Option.none
         const spread = measure(law, &anchor, &cell, ledger)?
         const support = anchor.support()?
         const collision = support * spread.bits

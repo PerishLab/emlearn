@@ -1,5 +1,5 @@
 import archive.format
-import circuit.{code, unit, wide}
+import circuit.{code, tape, unit, wide}
 import kernel.{budget, scalar}
 import tensor.{pair, pocket}
 
@@ -86,7 +86,8 @@ pub fn align(key: usize, weights: &[f32]) -> f32 {
 }
 
 pub fn offset(slot: usize) -> usize {
-    35264 + slot * 140
+    const place = tape.Slot { width: 128, index: slot + 16 }
+    place.offset()
 }
 
 pub fn site(slot: usize) -> usize {
@@ -291,6 +292,8 @@ Relay : Self {
 pub fn wipe(group: usize, mass: &var [f32]) {
     for slot in (group * capacity)..(group * capacity + capacity) {
         const start = offset(slot)
+        const place = tape.Slot { width: 128, index: slot + 16 }
+        place.clear(mass)
         for index in 0..header {
             mass[start + index] = wide.zero
         }

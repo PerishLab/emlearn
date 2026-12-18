@@ -220,7 +220,7 @@ Search : Self {
             const active = pick(graph.key == 0, 0, graph.count + 1 + sample.width)
             const cost = active + 256 * (sample.width + 1)
             early !full.charge(self.size * cost + ledger.used - start) => Option.none
-            early !seen.fresh(graph.key)? || graph.key == 0 => continue
+            early !seen.fresh(&graph) || graph.key == 0 => continue
             const fit = self.fit(graph, index, ledger)?
             queue.push(fit)
         }
@@ -245,6 +245,23 @@ fn audit(model: &wide.Model, batch: &wide.Batch, ledger: &var budget.Budget) -> 
 }
 
 Trial : Self {
+    pub fn sweep(self: &Self, model: &wide.Model, ledger: &var budget.Budget) -> Option<usize> {
+        const batch = self.valid
+        const size = batch.rows * batch.width
+        let copy = wide.Batch { width: batch.width, rows: batch.rows, labels: List.filled(batch.rows, batch.labels[0]), values: List.filled(size, wide.zero) }
+        copy.labels[..batch.rows].copy(&batch.labels)
+        const start = ledger.used
+        for index in 0..count {
+            const graph = code.graph(index, ledger)?
+            let cell = unit.create(graph, index)
+            cell.output[0] = 0.125
+            copy.values[..size].copy(&batch.values[..size])
+            early !unit.apply(&cell, batch.width, &var copy.values, ledger)? => Option.none
+            const score = copy.score(&model.mass, ledger)?
+            early score < 0.0 => Option.none
+        }
+        Option.some(ledger.used - start)
+    }
     pub fn run(self: &Self, model: &var wide.Model, ledger: &var budget.Budget) -> Option<Report> {
         const valid = self.valid
         const train = self.train
