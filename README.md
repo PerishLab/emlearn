@@ -148,6 +148,22 @@ simplex run emlearn immune ARCHIVE BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS
 
 写盘、逐字节回读并校验验证集 BPB 后才打开盲卷、题与答案。对照分别执行只拦截尖峰行的覆盖更新、保留三轮全量键值并给注意力分数加入位置项 `t/T`、三轮连续密集读出微调。此处 `kv_bytes` 只计文档键值。纯回放只读取固化档案和测评文件。
 
+### 第四轮单事实热修订与零上下文回放
+
+```
+simplex run emlearn revise BRIDGE_ARCHIVE OUT_ARCHIVE R4_REVISION VAL_UTF8 BLIND_UTF8 REVISED_PROMPTS REVISED_ANSWERS SIBLING_PROMPTS SIBLING_ANSWERS
+simplex run emlearn inspect OUT_ARCHIVE
+simplex run emlearn revise OUT_ARCHIVE BLIND_UTF8 REVISED_PROMPTS REVISED_ANSWERS SIBLING_PROMPTS SIBLING_ANSWERS
+```
+
+Wave 9 的 `lemmas/circuit/` 由 `code` 编码、`unit` 求值微分、`wide` 主干、`screen` 筛选、`hop` 两跳投影、`duel` 对照、`logic` 免疫审计、`revise` 修订和 `spec` 合成规格组成。第四轮从 `bridge` 的双跳档案开始，不需要原始实体文档、第二轮规律或槽号。调用者指定权威修订单，程序只验证结构与档案的一致性，不能鉴别来源真伪。
+
+每行一条阈值修订。例如 `1. Module Alpha from 20 Kelvin to 120 Kelvin below 120 quiet regime above 120 active regime`。忽略实体前的数字列表号，出现边界后锁定实体，取最后的读数。低、高区间必须与原投影同序，并分别命中冻结的深层规律。修订单不得提供动作标签。重复的同值陈述只结晶一次。
+
+对每个活跃浅层单元，在新旧对数边界间取三个探针。用新分布到原分布的 KL 减去到回落分布的 KL 衡量冲突缓解，按分支和概念位累积。对其余实体两侧和深层指令锚点另计回落的 KL。仅在唯一单元的缓解超过噪声阈值、旁损至多为百万分之一时，将旧码和参数清零，并在独立审计位置保留深度 1 的回落记录。新单元须使描述长度下降，原位冻结后增加一次变更计数。主干、旁支和深层规律保持不变，验证集 BPB 不得退化。
+
+输出档案写盘并回读后才打开盲卷、修订题、旁支题及各自标签。每题清零。报告比较修订、原档案、仅用第四轮微调密集读出及同时保留新旧阈值的上下文注意力。上下文对照从旧档案取出全部实体键和对数边界，再加入新边界。对每个实体键按 32 倍点积做 softmax，预计算加权边界并接原两跳读出。每条键值占 33 个单精度数，`kv_bytes` 按这部分计。验收要求至少替换两个单元，保留至少六个浅层单元和八个深层单元，总旁损为零。修订准确率至少 85%，较原档案提升至少 60 个百分点，领先密集微调至少 25 个百分点，并超过上下文对照。旁支准确率须相同，盲卷 BPB 不得上升。换标可能令验收退出 2，已写档案逐字节不变。纯回放只需该档案和五份评测文件。
+
 ### 原始字节语言模型
 
 `read` 在整卷通过 RFC 3629 校验后按字节预测，拒绝空卷、NUL 和畸形编码。省略训练模式时采用 `full`。四种模型共用长度为 64 的训练窗口、折扣后缀统计与 256 类输出。训练集至少需要 65 字节，盲测至少需要 64 字节以检查因果性，验证和长卷至少各需 2 字节。

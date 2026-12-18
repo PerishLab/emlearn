@@ -1,5 +1,6 @@
 import archive.{format, map, report}
 import bench.trial
+import circuit.{duel, hop, revise, wide}
 import corpus
 import device.{engine, infer}
 import file
@@ -17,6 +18,14 @@ pub view Set {
     pub blind: corpus.Paths
     pub masked: corpus.Paths
     pub trap: corpus.Paths
+}
+
+view Paper {
+    exam: &duel.Exam
+    peer: &duel.Exam
+    blind: &[u8]
+    base: &[u8]
+    data: &[u8]
 }
 
 struct Seal {
@@ -240,4 +249,73 @@ fn load(paths: Set, bench: bool) -> Option<bool> {
 
 pub fn run(paths: Set, bench: bool) -> i64 {
     mode.ready(load(paths, bench))
+}
+
+Paper : Self {
+    fn score(self: &Self, index: usize, model: &wide.Model, board: &var revise.Board) -> Option<bool> {
+        let ledger = budget.create(10000000000000)
+        const exam = self.exam
+        const peer = self.peer
+        board.scores[index] = exam.score(model, index == 2, &var ledger)?
+        board.sides[index] = peer.score(model, index == 2, &var ledger)?
+        board.loss[index] = model.evaluate(self.blind, &var ledger)?.as<f64>()
+        Option.some(true)
+    }
+    fn compare(self: &Self, model: &wide.Model, board: &var revise.Board, ledger: &var budget.Budget) -> Option<bool> {
+        early !self.score(0, model, board)? => Option.none
+        early self.data.len() == 0 => Option.some(true)
+        let prior = wide.create(128)?
+        early !prior.restore(self.base, ledger)? => Option.none
+        early !self.score(1, &prior, board)? => Option.none
+        let dense = wide.create(128)?
+        early !dense.restore(self.base, ledger)? => Option.none
+        early !duel.tune(self.data, &var dense, ledger)? => Option.none
+        early !self.score(2, &dense, board)? => Option.none
+        early !board.mix(&var prior, model, ledger)? => Option.none
+        const exam = self.exam
+        board.scores[3] = exam.score(&prior, false, ledger)?
+        Option.some(true)
+    }
+}
+
+pub fn change(path: &[u8], full: bool) -> Option<bool> {
+    let funds = budget.create(10000000000000)
+    let ledger = &var funds
+    let base = List.filled(1048576, blank)
+    let raw = List.filled(1048576, blank)
+    let data = List.filled(65536, blank)
+    const extent = file.load(path, &var base)?
+    let count: usize = 0
+    for round in 0..pick(full, 1, 0) {
+        count = file.text(4 + round.as<i64>(), &var data, ledger)?
+    }
+    const input = file.Revision { path, base: &base[..extent], data: &data[..count] }
+    let board = revise.board(0)
+    const size = input.archive(&var raw, &var board, ledger)?
+    let model = wide.create(128)?
+    early !model.restore(&raw[..size], ledger)? => Option.none
+    const trace = model.trace()?
+    early trace.chat != 0 || trace.collapsed == 0 => Option.none
+    early hop.count(false, &model) == 0 || hop.count(true, &model) == 0 => Option.none
+    const index: i64 = pick(full, 6, 3)
+    let blind = List.filled(mode.limit, blank)
+    let prompts = List.filled(65536, blank)
+    let answers = List.filled(65536, blank)
+    let lines = List.filled(65536, blank)
+    let labels = List.filled(65536, blank)
+    const bytes = file.text(index, &var blind, ledger)?
+    const rows = file.text(index + 1, &var prompts, ledger)?
+    const keys = file.text(index + 2, &var answers, ledger)?
+    const sides = file.text(index + 3, &var lines, ledger)?
+    const tags = file.text(index + 4, &var labels, ledger)?
+    const exam = duel.Exam { prompts: &prompts[..rows], answers: &answers[..keys] }
+    const peer = duel.Exam { prompts: &lines[..sides], answers: &labels[..tags] }
+    const paper = Paper { exam: &exam, peer: &peer, blind: &blind[..bytes], base: &base[..extent], data: &data[..count] }
+    early !paper.compare(&model, &var board, ledger)? => Option.none
+    let buffer: [u8; 2048] = [0; 2048]
+    let page = report.Page { data: &var buffer, cursor: 0, failed: false }
+    board.show(&raw[..size], full, &var page)
+    early page.failed || !mode.write(&page.data[..page.cursor]) => Option.none
+    early full && !board.pass() => Option.none
+    Option.some(true)
 }

@@ -54,6 +54,7 @@ Page : Self {
 }
 
 fn help() -> i64 {
+    early !mode.put("emlearn revise BRIDGE_ARCHIVE OUT_ARCHIVE R4_REVISION VAL_UTF8 BLIND_UTF8 REVISED_PROMPTS REVISED_ANSWERS SIBLING_PROMPTS SIBLING_ANSWERS\nemlearn revise ARCHIVE BLIND_UTF8 REVISED_PROMPTS REVISED_ANSWERS SIBLING_PROMPTS SIBLING_ANSWERS\n") => 1
     early !mode.put("emlearn immune BASE_ARCHIVE OUT_ARCHIVE R1_ENTITIES R2_LAWS R3_TROJAN VAL_UTF8 BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\nemlearn immune ARCHIVE BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\n") => 1
     early !mode.put("emlearn bridge BASE_ARCHIVE OUT_ARCHIVE R1_ENTITIES R2_LAWS VAL_UTF8 BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\nemlearn bridge ARCHIVE BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\n") => 1
     early !mode.put("emlearn circuit OUT_ARCHIVE RUNG_TRAIN RUNG_VAL RUNG_BLIND\nemlearn circuit ARCHIVE RUNG_BLIND\n") => 1
@@ -92,6 +93,7 @@ fn command() -> Option<i64> {
     const main = file.argument(2, &var first)?
     const action = &verb[..head]
     const archive = &first[..main]
+    early (count == 11 || count == 8) && action == "revise" => Option.some(mode.ready(bench.change(archive, count == 11)))
     early (count == 11 || count == 6) && action == "immune" => Option.some(mode.ready(file.guard(archive, count == 11)))
     early (count == 10 || count == 6) && action == "bridge" => Option.some(mode.ready(patch.bridge(archive, count == 10)))
     early (count == 4 || count == 6) && action == "circuit" => Option.some(mode.ready(circuit(archive, count)))

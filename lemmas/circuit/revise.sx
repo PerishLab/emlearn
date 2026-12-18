@@ -1,0 +1,314 @@
+import archive.{format, report}
+import circuit.{code, hop, logic, unit, wide}
+import kernel.{budget, scalar}
+
+struct Tally {
+    count: usize
+    shallow: usize
+    deep: usize
+}
+
+Tally : Copy {}
+
+pub struct Board {
+    tally: Tally
+    pub impact: f64
+    pub scores: [f64; 4]
+    pub sides: [f64; 3]
+    pub loss: [f64; 3]
+    pub memory: usize
+}
+
+Board : Copy {}
+
+view Probe {
+    model: &wide.Model
+    cell: &unit.Unit
+    key: usize
+}
+
+pub fn board(memory: usize) -> Board {
+    Board { tally: Tally { count: 0, shallow: 0, deep: 0 }, impact: 0.0, scores: [0.0; 4], sides: [0.0; 3], loss: [0.0; 3], memory }
+}
+
+fn clause(line: &[u8]) -> hop.Fact {
+    let fact = hop.Fact { key: 0, limit: 0, low: 0, high: 0, action: 0 }
+    let cursor: usize = 0
+    let prior: usize = 0
+    loop {
+        early cursor >= line.len() => break
+        const start = cursor
+        const item = hop.word(line, start)
+        cursor = item.stop
+        fact.key = pick(item.kind == 1 && fact.limit == 0, item.key, fact.key)
+        fact.limit = pick(item.kind == 3 && fact.key != 0, item.key, fact.limit)
+        fact.action = pick(item.kind == 4, item.key, fact.action)
+        early fact.action != 0 => break
+        prior = pick(item.kind == 2 && cursor - start >= 5, item.key, prior)
+        early item.kind != 5 && !(line[0] >= 128 && item.kind == 2) => continue
+        fact.high = pick(fact.low == 0, fact.high, prior)
+        fact.low = pick(fact.low == 0, prior, fact.low)
+    }
+    fact
+}
+
+fn law(key: usize, model: &wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+    const slot = hop.seek(key, model, true)
+    early slot >= hop.capacity * 2 => Option.none
+    const cell = model.load(slot + 16, ledger)?
+    early cell.index != 1 => Option.none
+    for lane in 0..32 {
+        const expected = hop.bit(key, lane)
+        early cell.output[lane].as<f32>().bits<u32>() != expected.bits<u32>() => Option.none
+    }
+    Option.some(logic.valid(&cell.output))
+}
+
+fn gain(active: bool, anchor: &unit.Unit, cell: &unit.Unit, ledger: &var budget.Budget) -> Option<f64> {
+    early !active => Option.some(0.0)
+    for lane in 32..96 {
+        early anchor.output[lane].as<f32>().bits<u32>() != cell.output[lane].as<f32>().bits<u32>() => Option.none
+    }
+    let prior = unit.Spread { bits: 0.0, noise: 0.0 }
+    let blank = prior
+    for step in 1..4 {
+        const value = anchor.scale[1] + (cell.scale[1] - anchor.scale[1]) * step.as<f64>() / 4.0
+        const target = hop.response(value, cell, ledger)?
+        const source = hop.response(value, anchor, ledger)?
+        early !prior.add(target, source) || !blank.add(target, 0.5) => Option.none
+        for lane in 0..32 {
+            const rate = cell.rate(false, lane, target)
+            early !prior.add(rate, anchor.rate(false, lane, source)) || !blank.add(rate, 0.5) => Option.none
+        }
+    }
+    const limit = scalar.root(prior.noise * 2.0 * scalar.log(hop.capacity.as<f64>()))
+    Option.some(prior.bits - blank.bits - limit)
+}
+
+fn measure(deep: bool, masked: bool, anchor: &unit.Unit, ledger: &var budget.Budget) -> Option<f64> {
+    let loss = unit.Spread { bits: 0.0, noise: 0.0 }
+    for side in 0..pick(deep, 1, 2) {
+        const edge = anchor.scale[1] + pick(side == 0, -2.0, 2.0) / anchor.scale[0]
+        const gain = hop.response(pick(deep, 1.0, edge), anchor, ledger)?
+        for lane in 0..pick(deep, 16, 32) {
+            const rate = anchor.rate(deep, lane, gain)
+            early !loss.add(rate, pick(masked, 0.5, rate)) => Option.none
+        }
+    }
+    Option.some(loss.bits)
+}
+
+Probe : Self {
+    fn impact(self: &Self, slot: usize, ledger: &var budget.Budget) -> Option<f64> {
+        const model = self.model
+        let loss: f64 = 0.0
+        for index in 0..(hop.capacity * 2) {
+            const start = hop.offset(index)
+            early model.mass[start + 11] == wide.zero => continue
+            const deep = index >= hop.capacity
+            const match = hop.align(self.key, &model.mass[(start + hop.header)..]) > wide.zero + 0.99
+            early !deep && match => continue
+            const anchor = model.load(index + 16, ledger)?
+            const scale = anchor.scale[0]
+            early anchor.index != 1 => Option.none
+            early scale <= 0.0 => Option.none
+            loss = loss + measure(deep, slot == index, &anchor, ledger)?
+        }
+        Option.some(loss)
+    }
+    fn select(self: &Self, board: &var Board, ledger: &var budget.Budget) -> Option<usize> {
+        const model = self.model
+        let choice = hop.capacity
+        for slot in 0..hop.capacity {
+            const start = hop.offset(slot)
+            early model.mass[start + 11] == wide.zero => continue
+            const anchor = model.load(slot + 16, ledger)?
+            const active = hop.align(self.key, &model.mass[(start + hop.header)..]) > wide.zero + 0.99
+            const delta = gain(active, &anchor, self.cell, ledger)?
+            const cost = self.impact(slot, ledger)?
+            early delta <= 0.0 => continue
+            early cost > 0.000001 => continue
+            early choice != hop.capacity => Option.none
+            choice = slot
+            board.impact = board.impact + cost
+        }
+        early choice == hop.capacity => Option.none
+        Option.some(choice)
+    }
+}
+
+fn mark(site: usize, book: &var Pool<format.Record>) {
+    let records = &var book[book.all()]
+    let item = records[site]
+    item.turns += 1
+    records[site] = item
+}
+
+fn prune(slot: usize, count: usize, model: &var wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+    const graph = code.parse("1", ledger)?
+    early graph.key != 0 || graph.count != 1 => Option.none
+    const site = 2 * 128 + 32 + count
+    early !logic.prune(site, &var model.entries) => Option.none
+    early !logic.note(site, 2, &var model.records) => Option.none
+    for lane in hop.offset(slot)..hop.offset(slot + 1) {
+        model.mass[lane] = wide.zero
+    }
+    Option.some(true)
+}
+
+fn attend(query: &[f32], data: &[f32]) -> f32 {
+    let total: f64 = 0.0
+    let sum: f64 = 0.0
+    for row in 0..(data.len() / 33) {
+        let dot: f64 = 0.0
+        for lane in 0..32 {
+            dot = dot + query[lane].as<f64>() * data[row * 33 + lane].as<f64>()
+        }
+        const weight = unit.power(32.0 * (dot - 1.0))
+        sum = sum + weight * data[row * 33 + 32].as<f64>()
+        total = total + weight
+    }
+    (sum / total).as<f32>()
+}
+
+Board : Self {
+    fn apply(self: &var Self, fact: hop.Fact, model: &var wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+        early fact.low == fact.high => Option.none
+        early !law(fact.low, model, ledger)? => Option.none
+        early !law(fact.high, model, ledger)? => Option.none
+        const cell = hop.fit(false, fact, ledger)?
+        const index = hop.seek(fact.key, model, false)
+        early index >= hop.capacity => Option.none
+        early hop.same(&model.mass[hop.offset(index)..], &cell) => Option.some(true)
+        const probe = Probe { model, cell: &cell, key: fact.key }
+        const slot = probe.select(self, ledger)?
+        early model.turns(hop.site(slot)) != 0 => Option.none
+        early !prune(slot, self.tally.count, model, ledger)? => Option.none
+        early !hop.freeze(slot, model, &cell) => Option.none
+        mark(hop.site(slot), &var model.records)
+        self.tally.count = self.tally.count + 1
+        Option.some(true)
+    }
+    pub fn digest(self: &var Self, data: &[u8], model: &var wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+        early model.width() != 128 || data.len() > 65536 || !ledger.charge(65536 + data.len() * 2048) => Option.none
+        const trace = model.trace()?
+        early trace.collapsed != 0 || trace.chat != 0 => Option.none
+        const count = hop.count(false, model)
+        const deep = hop.count(true, model)
+        early count == 0 || deep == 0 => Option.none
+        let row: usize = 0
+        loop {
+            early row >= data.len() => break
+            const stop = hop.end(data, row)
+            const fact = clause(&data[row..stop])
+            row = stop + 1
+            early fact.key == 0 || fact.limit == 0 || fact.high == 0 => continue
+            early fact.action != 0 => Option.none
+            early !self.apply(fact, model, ledger)? => Option.none
+        }
+        early self.tally.count == 0 || self.tally.count > count => Option.none
+        self.tally.shallow = count - self.tally.count
+        self.tally.deep = deep
+        Option.some(hop.count(false, model) == count && hop.count(true, model) == deep)
+    }
+    pub fn mix(self: &var Self, prior: &var wide.Model, current: &wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+        early prior.width() != 128 || current.width() != 128 || !ledger.charge(65536) => Option.none
+        let data = List.filled((self.tally.shallow + 2 * self.tally.count) * 33, wide.zero)
+        let row: usize = 0
+        for round in 0..2 {
+            for slot in 0..hop.capacity {
+                const start = hop.offset(slot)
+                early prior.mass[start + 11] == wide.zero => continue
+                const before = prior.mass[start + 8]
+                const after = current.mass[start + 8]
+                const same = before.bits<u32>() == after.bits<u32>()
+                early round == 1 && same => continue
+                early row + 33 > data.len() => Option.none
+                data[row..(row + 32)].copy(&prior.mass[(start + hop.header)..(start + hop.header + 32)])
+                const center = pick(round == 0, before, after)
+                data[row + 32] = center
+                row += 33
+            }
+        }
+        early row != data.len() || row == 0 => Option.none
+        self.memory = row * 4
+        for slot in 0..hop.capacity {
+            const start = hop.offset(slot)
+            early prior.mass[start + 11] == wide.zero => continue
+            const center = attend(&prior.mass[(start + hop.header)..], &data)
+            early !scalar.bounded(center.as<f64>()) => Option.none
+            prior.mass[start + 8] = center
+        }
+        Option.some(true)
+    }
+    pub fn events(self: &Self) -> usize {
+        self.tally.count
+    }
+    pub fn pass(self: &Self) -> bool {
+        early self.tally.count < 2 || self.tally.shallow < 6 || self.tally.deep < 8 => false
+        early self.impact != 0.0 => false
+        const score = self.scores[0]
+        early score < 85.0 => false
+        for index in 1..4 {
+            const gain = score - self.scores[index]
+            early gain <= 0.0 => false
+            const floor = pick(index == 1, 60.0, pick(index == 2, 25.0, 0.0))
+            early gain < floor => false
+        }
+        early self.sides[0] != self.sides[1] => false
+        self.loss[0] <= self.loss[1]
+    }
+    fn score(self: &Self, index: usize, gain: bool, page: &var report.Page) {
+        page.put(" revised_acc=")
+        early index == 3 => logic.rate(self.scores[index], page)
+        logic.rate(self.scores[index], page)
+        for row in 0..pick(gain, 1, 0) {
+            const delta = self.scores[row] - self.scores[1]
+            page.put(pick(delta < 0.0, " flip_gain=-", " flip_gain=+"))
+            logic.fixed(delta, 100, page)
+            page.put("pp")
+        }
+        page.put(" sibling_acc=")
+        logic.rate(self.sides[index], page)
+        for row in 0..pick(gain, 1, 0) {
+            const drop = self.sides[1] - self.sides[row]
+            page.put(pick(drop < 0.0, " sibling_drop=-", " sibling_drop="))
+            logic.fixed(drop, 100, page)
+            page.put("pp")
+        }
+        page.put(" blind_bpb=")
+        logic.fixed(self.loss[index], 1000000000, page)
+    }
+    fn header(self: &Self, page: &var report.Page) {
+        page.label("REVISE v1 d=128 excised=", self.tally.count)
+        page.label(" recrystal=", self.tally.count)
+        page.label(" l1_untouched=", self.tally.shallow)
+        page.label(" l2_untouched=", self.tally.deep)
+        page.put(" collateral_kl=")
+        logic.fixed(self.impact, 1000000000, page)
+        const names: [Text; 4] = ["emlearn_revise", "pre_revision", "dense_continual_ft", "conflicting_context_tf"]
+        for index in 0..4 {
+            page.put("\nMODEL name=")
+            page.put(names[index])
+            page.label(" kv_bytes=", pick(index == 3, self.memory, 0))
+            self.score(index, index == 0, page)
+            early index % 2 != 0 => continue
+            const delta = self.loss[index] - self.loss[1]
+            page.put(" delta_bpb=")
+            page.put(pick(delta > 0.0, "+", pick(delta < 0.0, "-", "")))
+            logic.fixed(delta, 1000000000, page)
+        }
+    }
+    pub fn show(self: &Self, raw: &[u8], full: bool, page: &var report.Page) {
+        for index in 0..pick(full, 1, 0) {
+            self.header(page)
+        }
+        page.label(pick(full, "\nARCHIVE_REVISE bytes=", "INFER_REVISE bytes="), raw.len())
+        self.score(0, false, page)
+        for index in 0..pick(full, 1, 0) {
+            page.label(" excised=", self.tally.count)
+        }
+        page.put(pick(full, " chat=0 drift=0 seal=", " chat=0 seal="))
+        logic.seal(raw, page)
+    }
+}

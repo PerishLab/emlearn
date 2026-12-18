@@ -78,6 +78,15 @@ pub fn encode(bytes: &[u8], width: usize, count: usize, ledger: &var budget.Budg
 }
 
 Model : Self {
+    pub fn turns(self: &Self, site: usize) -> usize {
+        const book = &self.records
+        const records = &book[book.all()]
+        early site >= records.len() => 0
+        records[site].turns
+    }
+    pub fn width(self: &Self) -> usize {
+        self.shape.columns
+    }
     pub fn trace(self: &Self) -> Option<map.Trace> {
         const tree = &self.entries
         const table = &self.records
