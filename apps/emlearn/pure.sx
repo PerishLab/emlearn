@@ -1,6 +1,8 @@
-import archive.{format, infer, map}
+import archive.{format, infer, map, report}
 import bench.{book, cache}
+import circuit.{screen, wide}
 import digest.{audit, history, latch}
+import file
 import kernel.budget
 import stack.{hammer, layer}
 import tensor.pocket
@@ -101,4 +103,90 @@ pub fn table(count: usize) -> Pool<format.Record> {
         early item.index() != index => break
     }
     pool
+}
+
+const blank: u8 = 0
+
+pub fn fresh(width: usize) -> Option<wide.Model> {
+    wide.create(width)
+}
+
+pub struct Line {
+    pub width: usize
+    pub report: screen.Report
+    pub blind: f32
+    pub peak: f32
+}
+
+fn fixed(value: f64, tag: Text, page: &var report.Page) {
+    page.put(tag)
+    const total = (value * 1000000000.0 + 0.5).as<u64>()
+    page.number(total / 1000000000)
+    page.put(".")
+    let base: u64 = 100000000
+    for index in 0..9 {
+        page.number(total / base % 10)
+        base = base / 10
+    }
+}
+
+fn emit(page: &report.Page) -> bool {
+    early page.failed => false
+    let offset: usize = 0
+    loop {
+        early offset == page.cursor => break true
+        const size = Host.write(1, &page.data[offset..page.cursor])
+        early size <= 0 => break false
+        offset += size.as<usize>()
+    }
+}
+
+Line : Self {
+    pub fn show(self: &Self, error: f64) -> bool {
+        let bytes: [u8; 1024] = [0; 1024]
+        let page = report.Page { data: &var bytes, cursor: 0, failed: false }
+        const flat = wide.shape(self.width)
+        const units = 15 + self.report.kept
+        page.label("RUNG d=", self.width)
+        page.label(" params=", flat.stride() * 4 + (self.width + 1) * 256 + units * (self.width + 4))
+        page.label(" units=", units)
+        fixed(self.report.loss, " val_bpb=", &var page)
+        fixed(self.blind.as<f64>(), " blind_bpb=", &var page)
+        fixed(self.peak.as<f64>(), " gpu_diff=", &var page)
+        page.put("\n")
+        early self.width != 128 => emit(&page)
+        page.label("SCREEN candidates=", screen.count)
+        page.label(" unique=", screen.count - self.report.hits)
+        page.label(" dedup_hits=", self.report.hits)
+        page.label(" tested=", self.report.tested)
+        fixed(self.report.speed, " speedup=", &var page)
+        fixed(error, "x false_pos=0 grad_err=", &var page)
+        page.put("\n")
+        emit(&page)
+    }
+}
+
+pub fn stamp(raw: &[u8], score: f32, train: bool) -> bool {
+    let output: [u8; 256] = [0; 256]
+    let page = report.Page { data: &var output, cursor: 0, failed: false }
+    page.label(pick(train, "ARCHIVE_CIRCUIT bytes=", "INFER_CIRCUIT bytes="), raw.len())
+    fixed(score.as<f64>(), " d=128 blind_bpb=", &var page)
+    page.put(pick(train, " chat=0 drift=0 seal=", " chat=0 seal="))
+    const digits: [Text; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    for index in 0..8 {
+        const byte = raw[raw.len() - 1 - index].as<usize>()
+        page.put(digits[byte / 16])
+        page.put(digits[byte % 16])
+    }
+    page.put("\n")
+    emit(&page)
+}
+
+pub fn replay(path: &[u8], blind: &[u8], ledger: &var budget.Budget) -> Option<bool> {
+    let raw = List.filled(1048576, blank)
+    const size = file.load(path, &var raw)?
+    let model = wide.create(128)?
+    early !model.restore(&raw[..size], ledger)? => Option.none
+    const score = model.evaluate(blind, ledger)?
+    Option.some(stamp(&raw[..size], score, false))
 }

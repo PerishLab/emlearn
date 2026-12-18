@@ -17,7 +17,7 @@ view Session {
     test: page.Test
 }
 
-fn load(index: i64, target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+pub fn load(index: i64, target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
     let path = List.filled(4096, blank)
     const size = file.argument(index, &var path)?
     const bytes = file.load(&path[..size], target)?

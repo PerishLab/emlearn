@@ -1,0 +1,286 @@
+import archive.{format, map}
+import circuit.{code, unit}
+import kernel.{budget, scalar}
+import stack.{hammer, layer}
+import tensor.{matrix, pair, pocket}
+
+pub const zero: f32 = 0.0
+pub const span: usize = 320
+
+pub struct Model {
+    pub shape: layer.Shape
+    pub weights: List<f32>
+    pub mass: List<f32>
+    pub entries: Pool<pocket.Entry>
+    records: Pool<format.Record>
+}
+
+pub struct Batch {
+    pub width: usize
+    pub rows: usize
+    pub values: List<f32>
+    pub labels: List<u8>
+}
+
+pub fn shape(width: usize) -> layer.Shape {
+    layer.Shape { depth: 4, rows: span, columns: width, floor: 0.00001, tube: 0.02, gain: 0.5 }
+}
+
+pub fn create(width: usize) -> Option<Model> {
+    early width != 32 && width != 64 && width != 128 => Option.none
+    const flat = shape(width)
+    let entries = Pool.new<pocket.Entry>()
+    let records = Pool.new<format.Record>()
+    let sites = Pool.new<hammer.Site>()
+    for index in 0..(4 * width) {
+        const tree: Id<pocket.Entry> = entries <- pocket.Entry { left: 0, right: 1, extra: 2, depth: 1, grade: 0, weight: zero }
+        const mark: Id<format.Record> = records <- format.Record { scale: 1.0, ratio: 1.0, peak: 1, turns: 0, frozen: false, channel: 0 }
+        const site: Id<hammer.Site> = sites <- hammer.site(1.0)
+        early tree.index() != index || mark.index() != index || site.index() != index => Option.none
+    }
+    early !format.capture(flat, &entries[entries.all()], &sites[sites.all()], &var records[records.all()]) => Option.none
+    Option.some(Model { shape: flat, weights: List.filled(flat.stride() * 4, zero), mass: List.filled(span * width, zero), entries, records })
+}
+
+pub fn encode(bytes: &[u8], width: usize, count: usize, ledger: &var budget.Budget) -> Option<Batch> {
+    early bytes.len() < 2 || count == 0 || count >= bytes.len() => Option.none
+    early width != 32 && width != 64 && width != 128 => Option.none
+    early !ledger.charge(bytes.len() * width) => Option.none
+    const blank: u8 = 0
+    let labels = List.filled(count, blank)
+    let values = List.filled(((count + span - 1) / span) * span * width, zero)
+    let state: [f32; 128] = [0.0; 128]
+    let row: usize = 0
+    let prior: usize = 0
+    for index in 0..(bytes.len() - 1) {
+        const byte = bytes[index].as<usize>()
+        const ready = index == row * (bytes.len() - 1) / count
+        for lane in 0..width {
+            const bit = code.sign(byte, lane)
+            const length = pick(lane < 32, 1 + lane / 24 * 3, pick(lane < 64, 2 + lane % 11, 1 + lane % 32))
+            const rate = (zero + 1.0) / (1 + length).as<f32>()
+            const past = state[lane]
+            state[lane] = past + rate * (bit - past)
+            early !ready => continue
+            const short = pick(lane >= 16 && lane < 32, past, bit)
+            const cross = past * code.sign(byte, lane % 8)
+            values[row * width + lane] = pick(lane < 48, short, pick(lane < 64, cross, bit * 0.375 + cross * 0.125))
+            early lane < 64 || lane >= 96 => continue
+            values[row * width + lane] = code.transition(lane, prior, byte)
+        }
+        prior = byte
+        early !ready => continue
+        const next = index + 1
+        labels[row] = bytes[next]
+        row += 1
+    }
+    Option.some(Batch { width, rows: count, values, labels })
+}
+
+Model : Self {
+    pub fn seed(self: &var Self, ledger: &var budget.Budget) -> Option<bool> {
+        const width = self.shape.columns
+        early !ledger.charge(self.weights.len()) => Option.none
+        for level in 0..4 {
+            const start = level * self.shape.stride()
+            for lane in 0..width {
+                self.weights[start + lane] = zero + 1.0
+                self.weights[start + width + span * 2 + lane * width + lane] = zero + 0.125
+            }
+            for row in 0..span {
+                self.weights[start + width + row * 2] = zero + 0.75
+                self.weights[start + width + row * 2 + 1] = zero + 0.125
+            }
+        }
+        const kinds: [usize; 4] = [0, 1, 5, 11]
+        for slot in 0..16 {
+            const index = pick(slot == 15, 15, kinds[slot % 4])
+            let cell = unit.create(code.graph(index, ledger)?, index)
+            cell.lanes[0] = (slot * 17) % width
+            cell.lanes[1] = (slot * 17 + 5) % width
+            for lane in 0..width {
+                cell.output[lane] = code.sign(lane, slot % 8).as<f64>() * 0.015625
+            }
+            self.store(slot, &cell)
+        }
+        Option.some(true)
+    }
+    fn offset(self: &Self, slot: usize) -> usize {
+        (self.shape.columns + 1) * 256 + slot * (self.shape.columns + 12)
+    }
+    pub fn store(self: &var Self, slot: usize, cell: &unit.Unit) {
+        const start = self.offset(slot)
+        for index in 0..4 {
+            self.mass[start + index] = ((cell.graph.key >> (16 * index).as<u64>()) & 65535).as<f32>()
+        }
+        for lane in 0..3 {
+            self.mass[start + 4 + lane] = cell.lanes[lane].as<f32>()
+            self.mass[start + 7 + lane] = cell.scale[lane].as<f32>()
+        }
+        self.mass[start + 10] = cell.gate.as<f32>()
+        self.mass[start + 11] = cell.index.as<f32>()
+        for lane in 0..self.shape.columns {
+            self.mass[start + 12 + lane] = cell.output[lane].as<f32>()
+        }
+    }
+    pub fn load(self: &Self, slot: usize, ledger: &var budget.Budget) -> Option<unit.Unit> {
+        early slot >= 16 => Option.none
+        const start = self.offset(slot)
+        const index = self.mass[start + 11].as<usize>()
+        early index.as<f32>() != self.mass[start + 11] => Option.none
+        let cell = unit.create(code.graph(index, ledger)?, index)
+        for part in 0..4 {
+            const word = (cell.graph.key >> (16 * part).as<u64>()) & 65535
+            early word.as<f32>() != self.mass[start + part] => Option.none
+        }
+        for lane in 0..3 {
+            const bound = self.mass[start + 4 + lane]
+            const channel = bound.as<usize>()
+            early channel >= self.shape.columns || channel.as<f32>() != bound => Option.none
+            cell.lanes[lane] = channel
+            cell.scale[lane] = self.mass[start + 7 + lane].as<f64>()
+        }
+        cell.gate = self.mass[start + 10].as<f64>()
+        for lane in 0..self.shape.columns {
+            cell.output[lane] = self.mass[start + 12 + lane].as<f64>()
+        }
+        Option.some(cell)
+    }
+    pub fn bank(self: &Self, level: usize, batch: &var Batch, ledger: &var budget.Budget) -> Option<bool> {
+        for offset in 0..4 {
+            const cell = self.load(level * 4 + offset, ledger)?
+            early !unit.apply(&cell, batch.width, &var batch.values[..(batch.rows * batch.width)], ledger)? => Option.none
+        }
+        Option.some(true)
+    }
+    pub fn trunk(self: &Self, batch: &var Batch, ledger: &var budget.Budget) -> Option<bool> {
+        early batch.width != self.shape.columns => Option.none
+        const width = batch.width
+        const rows = batch.values.len() / width
+        const size = rows * width
+        let drive = List.filled(size, zero)
+        let output = List.filled(size, zero)
+        let scales = List.filled(rows, zero)
+        const square = width * width
+        let basis = List.filled(square, zero)
+        for lane in 0..width {
+            basis[lane * width + lane] = zero + 1.0
+        }
+        const deltas = List.filled(square, zero + 0.25)
+        const drift = List.filled(square, zero)
+        let position = List.filled(square, zero)
+        let speed = List.filled(square, zero)
+        let projection = List.filled(square, zero)
+        for level in 0..4 {
+            const base = level * self.shape.stride()
+            const stop = base + width + 2 * span
+            const rates = &self.weights[(base + width)..stop]
+            for row in 1..span {
+                early rates[row * 2] != rates[0] || rates[row * 2 + 1] != rates[1] => Option.none
+            }
+            early !matrix.scan(matrix.Wave { channels: width, steps: width }, matrix.Stream { rates, deltas: &deltas, drive: &basis, drift: &drift, position: &var position, speed: &var speed }, ledger) => Option.none
+            early !matrix.multiply(matrix.Grid { batches: 1, rows: width, inner: width, columns: width }, matrix.Product { left: &position, right: &self.weights[stop..], output: &var projection }, ledger) => Option.none
+            early !matrix.reduce(matrix.Extent { rows, columns: width, floor: self.shape.floor }, matrix.Norm { inputs: &batch.values, weights: &self.weights[base..], outputs: &var drive, scales: &var scales }, ledger) => Option.none
+            early !matrix.multiply(matrix.Grid { batches: 1, rows, inner: width, columns: width }, matrix.Product { left: &drive, right: &projection, output: &var output }, ledger) => Option.none
+            const scale = self.shape.scale()
+            for index in 0..size {
+                batch.values[index] = batch.values[index] + scale * output[index]
+                early !pair.bounded(batch.values[index]) => Option.none
+            }
+            early !self.bank(level, batch, ledger)? => Option.none
+        }
+        Option.some(true)
+    }
+    pub fn pack(self: &Self, bytes: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+        const tree = &self.entries
+        const table = &self.records
+        const model = format.Model { shape: self.shape, weights: &self.weights, deltas: &self.mass, entries: &tree[tree.all()], records: &table[table.all()] }
+        model.pack(bytes, ledger)
+    }
+    pub fn restore(self: &var Self, bytes: &[u8], ledger: &var budget.Budget) -> Option<bool> {
+        const entry = pocket.Entry { left: 0, right: 1, extra: 2, depth: 1, grade: 0, weight: zero }
+        const mark = format.Record { scale: 1.0, ratio: 1.0, peak: 1, turns: 0, frozen: false, channel: 0 }
+        let forest = Pool.new<pocket.Entry>()
+        let book = Pool.new<format.Record>()
+        for index in 0..(4 * self.shape.columns) {
+            const leaf: Id<pocket.Entry> = forest <- entry
+            const record: Id<format.Record> = book <- mark
+            early leaf.index() != index || record.index() != index => Option.none
+        }
+        let entries = &var forest[forest.all()]
+        let records = &var book[book.all()]
+        let weights = List.filled(self.weights.len(), zero)
+        let mass = List.filled(self.mass.len(), zero)
+        const flat = format.unpack(bytes, format.Target { weights: &var weights, deltas: &var mass, entries, records }, ledger)?
+        early flat.columns != self.shape.columns || flat.rows != span || flat.depth != 4 => Option.none
+        early flat.floor != self.shape.floor || flat.tube != self.shape.tube || flat.gain != self.shape.gain => Option.none
+        let model = format.Model { shape: flat, weights: &weights, deltas: &mass, entries, records }
+        const truth: [bool; 1] = [false]
+        const lens = map.Lens { model, truth: &truth }
+        const trace = lens.trace()?
+        early trace.chat != 0 => Option.none
+        for slot in 0..entries.len() {
+            early entries[slot].weight != zero || entries[slot].grade != 0 => Option.none
+        }
+        self.weights[..weights.len()].copy(&weights)
+        self.mass[..mass.len()].copy(&mass)
+        self.copy(entries)
+        let table = &var self.records
+        table[table.all()].copy(records)
+        Option.some(true)
+    }
+    fn copy(self: &var Self, entries: &[pocket.Entry]) {
+        let tree = &var self.entries
+        tree[tree.all()].copy(entries)
+    }
+    pub fn evaluate(self: &Self, bytes: &[u8], ledger: &var budget.Budget) -> Option<f32> {
+        early bytes.len() < 2 => Option.none
+        let batch = encode(bytes, self.shape.columns, bytes.len() - 1, ledger)?
+        early !self.trunk(&var batch, ledger)? => Option.none
+        Option.some(batch.score(&self.mass, ledger)?.as<f32>())
+    }
+}
+
+pub fn grade(scores: &var [f32], bias: &[f32], label: usize) -> Option<f64> {
+    let peak = scores[0] + bias[0]
+    for index in 0..256 {
+        const value = scores[index] + bias[index]
+        early !pair.bounded(value) => Option.none
+        scores[index] = value
+        peak = pick(value > peak, value, peak)
+    }
+    const gap = peak - scores[label]
+    let total: f64 = 0.0
+    for index in 0..256 {
+        const value = pair.power(scores[index] - peak)
+        scores[index] = value
+        total = total + value.as<f64>()
+    }
+    early !scalar.bounded(total) || total <= 0.0 => Option.none
+    const scale = (1.0 / total).as<f32>()
+    for index in 0..256 {
+        scores[index] = scores[index] * scale
+    }
+    Option.some((gap.as<f64>() + scalar.log(total)) / code.base)
+}
+
+Batch : Self {
+    pub fn score(self: &Self, mass: &[f32], ledger: &var budget.Budget) -> Option<f64> {
+        const grid = matrix.Grid { batches: 1, rows: self.rows, inner: self.width, columns: 256 }
+        early mass.len() < (self.width + 1) * 256 || self.rows == 0 => Option.none
+        early !ledger.charge(self.rows * self.width * 256) => Option.none
+        let scores = List.filled(self.rows * 256, zero)
+        early !matrix.multiply(grid, matrix.Product { left: &self.values, right: mass, output: &var scores }, ledger) => Option.none
+        self.loss(&var scores, mass)
+    }
+    pub fn loss(self: &Self, scores: &var [f32], mass: &[f32]) -> Option<f64> {
+        early scores.len() != self.rows * 256 || mass.len() < (self.width + 1) * 256 => Option.none
+        let total: f64 = 0.0
+        for row in 0..self.rows {
+            const loss = grade(&var scores[(row * 256)..], &mass[(self.width * 256)..], self.labels[row].as<usize>())?
+            total = total + loss
+        }
+        early !scalar.bounded(total) => Option.none
+        Option.some(total / self.rows.as<f64>())
+    }
+}
