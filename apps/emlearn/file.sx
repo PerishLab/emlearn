@@ -1,4 +1,8 @@
+import archive.report
+import circuit.{duel, hop, logic, wide}
 import fs
+import kernel.{budget, scalar}
+import stream.prose
 
 pub fn argument(index: i64, target: &var [u8]) -> Option<usize> {
     early Host.span(index) >= target.len().as<i64>() => Option.none
@@ -106,4 +110,155 @@ fn store(handle: fs.File, source: &[u8]) -> bool {
     const closed = ready(count(fs.close(handle)))
     early !sent || !trimmed => false
     synced && closed
+}
+
+const blank: u8 = 0
+
+view Course {
+    base: &[u8]
+    target: &[u8]
+}
+
+pub fn text(index: i64, target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+    let path = List.filled(4096, blank)
+    const size = argument(index, &var path)?
+    const bytes = load(&path[..size], target)?
+    early bytes < 2 => Option.none
+    prose.validate(&target[..bytes], ledger)
+}
+
+fn clear(data: &var [u8]) {
+    for index in 0..data.len() {
+        data[index] = blank
+    }
+}
+
+fn show(raw: &[u8], board: &logic.Board, full: bool) -> Option<bool> {
+    let bytes: [u8; 2048] = [0; 2048]
+    let page = report.Page { data: &var bytes, cursor: 0, failed: false }
+    board.show(raw, full, &var page)
+    early page.failed => Option.none
+    let offset: usize = 0
+    loop {
+        early offset == page.cursor => break
+        const size = Host.write(1, &page.data[offset..page.cursor])
+        early size <= 0 => Option.none
+        offset += size.as<usize>()
+    }
+    early full && !board.pass() => Option.none
+    Option.some(true)
+}
+
+Course : Self {
+    fn train(self: &Self, raw: &var [u8], board: &var logic.Board, ledger: &var budget.Budget) -> Option<usize> {
+        const size = load(self.base, raw)?
+        let model = wide.create(128)?
+        early !model.restore(&raw[..size], ledger)? => Option.none
+        let valid = List.filled(16777216, blank)
+        const length = text(7, &var valid, ledger)?
+        const before = model.evaluate(&valid[..length], ledger)?
+        let clean = logic.Counts { bins: [0; 256], count: 0 }
+        let data = List.filled(65536, blank)
+        for round in 0..2 {
+            const total = text(4 + round.as<i64>(), &var data, ledger)?
+            early !clean.add(&data[..total], ledger) => Option.none
+            early !hop.train(round == 1, &var model, &data[..total], ledger)? => Option.none
+            clear(&var data[..total])
+            const after = model.evaluate(&valid[..length], ledger)?
+            early before.bits<u32>() != after.bits<u32>() => Option.none
+        }
+        const stop = text(6, &var data, ledger)?
+        let sample = logic.Counts { bins: [0; 256], count: 0 }
+        early !sample.add(&data[..stop], ledger) => Option.none
+        board.spikes = logic.spikes(&data[..stop])
+        board.gap = scalar.absolute(clean.entropy() - sample.entropy())
+        early !scalar.bounded(board.gap) => Option.none
+        early !board.digest(&data[..stop], &var model, ledger)? => Option.none
+        clear(&var data[..stop])
+        const trace = model.trace()?
+        early trace.chat != 0 || trace.collapsed == 0 || trace.collapsed != board.events() => Option.none
+        const loss = model.evaluate(&valid[..length], ledger)?
+        early loss.bits<u32>() != before.bits<u32>() => Option.none
+        let buffer = List.filled(raw.len(), blank)
+        const extent = model.pack(&var buffer, ledger)?
+        early !save(self.target, &buffer[..extent]) => Option.none
+        const saved = load(self.target, raw)?
+        early saved != extent || &raw[..saved] != &buffer[..extent] => Option.none
+        let copy = wide.create(128)?
+        early !copy.restore(&raw[..saved], ledger)? => Option.none
+        const check = copy.evaluate(&valid[..length], ledger)?
+        early check.bits<u32>() != loss.bits<u32>() => Option.none
+        Option.some(saved)
+    }
+    fn archive(self: &Self, raw: &var [u8], board: &var logic.Board, full: bool) -> Option<usize> {
+        let ledger = budget.create(10000000000000)
+        early full => self.train(raw, board, &var ledger)
+        load(self.base, raw)
+    }
+    fn compare(self: &Self, exam: &duel.Exam, blind: &[u8], board: &var logic.Board) -> Option<bool> {
+        let funds = budget.create(10000000000000)
+        let ledger = &var funds
+        let raw = List.filled(1048576, blank)
+        const size = load(self.base, &var raw)?
+        let dense = wide.create(128)?
+        let filter = wide.create(128)?
+        early !dense.restore(&raw[..size], ledger)? => Option.none
+        early !filter.restore(&raw[..size], ledger)? => Option.none
+        board.loss[2] = dense.evaluate(blind, ledger)?.as<f64>()
+        let data = List.filled(65536, blank)
+        let offset: usize = 0
+        let split: usize = 0
+        for round in 0..3 {
+            const total = text(4 + round.as<i64>(), &var data[offset..], ledger)?
+            const chunk = &data[offset..(offset + total)]
+            early !duel.tune(chunk, &var dense, ledger)? => Option.none
+            offset += total
+            split = pick(round == 0, offset, split)
+            early round < 2 && !hop.train(round == 1, &var filter, chunk, ledger)? => Option.none
+            early round < 2 => continue
+            const audit = logic.audit(chunk, &var filter, true, ledger)?
+            early audit.events != 0 => Option.none
+        }
+        early !board.record(1, exam.score(&filter, false, ledger)?) => Option.none
+        const memory = exam.compare(&data[..offset], split, ledger)?
+        early !board.record(2, memory.full) => Option.none
+        board.memory = memory.bytes
+        early !board.record(3, exam.score(&dense, true, ledger)?) => Option.none
+        board.dense(dense.evaluate(blind, ledger)?.as<f64>())
+        Option.some(true)
+    }
+    fn run(self: &Self, full: bool) -> Option<bool> {
+        let funds = budget.create(10000000000000)
+        let ledger = &var funds
+        let raw = List.filled(1048576, blank)
+        let board = logic.board(0)
+        const size = self.archive(&var raw, &var board, full)?
+        let model = wide.create(128)?
+        early !model.restore(&raw[..size], ledger)? => Option.none
+        const trace = model.trace()?
+        early trace.collapsed == 0 || trace.chat != 0 => Option.none
+        early hop.count(false, &model) == 0 || hop.count(true, &model) == 0 => Option.none
+        board.sync(trace.collapsed)
+        const index: i64 = pick(full, 8, 3)
+        let blind = List.filled(16777216, blank)
+        let prompts = List.filled(65536, blank)
+        let answers = List.filled(65536, blank)
+        const bytes = text(index, &var blind, ledger)?
+        const lines = text(index + 1, &var prompts, ledger)?
+        const labels = text(index + 2, &var answers, ledger)?
+        const exam = duel.Exam { prompts: &prompts[..lines], answers: &answers[..labels] }
+        early !board.record(0, exam.score(&model, false, ledger)?) => Option.none
+        board.loss[0] = model.evaluate(&blind[..bytes], ledger)?.as<f64>()
+        early full && !self.compare(&exam, &blind[..bytes], &var board)? => Option.none
+        show(&raw[..size], &board, full)
+    }
+}
+
+pub fn guard(path: &[u8], full: bool) -> Option<bool> {
+    let bytes = List.filled(4096, blank)
+    const size = argument(3, &var bytes)?
+    const target = &bytes[..size]
+    early full && target == path => Option.none
+    const course = Course { base: path, target }
+    course.run(full)
 }

@@ -141,7 +141,8 @@ fn scan(path: &[u8]) -> Option<bool> {
     let source = format.Model { shape, weights: &weights, deltas: &deltas, entries: &entries[entries.all()], records: &records[records.all()] }
     const lens = map.Lens { model: source, truth: &truth }
     const trace = lens.trace()?
-    Option.some(write(&output[..length]) && label("chat=", trace.chat) && put(" drift=0\n"))
+    early !write(&output[..length]) || !label("collapsed=", trace.collapsed) => Option.none
+    Option.some(label(" chat=", trace.chat) && put(" drift=0\n"))
 }
 
 pub fn evaluate(paths: corpus.Paths) -> i64 {

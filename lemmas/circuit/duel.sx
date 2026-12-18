@@ -106,6 +106,7 @@ pub struct Match {
 Match : Copy {}
 
 struct Memory {
+    names: [usize; 12]
     keys: List<f32>
     values: List<f32>
     weights: List<f32>
@@ -143,7 +144,7 @@ Memory : Self {
         let cursor: usize = 0
         loop {
             early cursor >= line.len() => break
-            const fact = hop.extract(line, &var cursor)
+            const fact = hop.route(line, &var cursor, &var self.names)
             early fact.key == 0 || (fact.high == 0 && fact.action == 0) => continue
             const base = (row + cursor - 1) * 128
             const law = fact.action != 0
@@ -167,15 +168,14 @@ Memory : Self {
     fn attend(self: &Self, span: [usize; 2], query: &[f32], output: &var [f32]) {
         let sum: f64 = 0.0
         for index in span[0]..span[1] {
-            const base = index * 128
             let dot = wide.zero
             for lane in 0..128 {
-                dot = dot + query[lane] * self.keys[base + lane]
+                dot = dot + query[lane] * self.keys[index * 128 + lane]
             }
-            const weight = scalar.power(scalar.clamp(24.0 * dot.as<f64>(), -50.0, 60.0))
+            const weight = scalar.power(scalar.clamp(24.0 * dot.as<f64>() + index.as<f64>() / span[1].as<f64>(), -50.0, 60.0))
             sum = sum + weight
             for lane in 0..128 {
-                output[lane] = output[lane] + weight.as<f32>() * self.values[base + lane]
+                output[lane] = output[lane] + weight.as<f32>() * self.values[index * 128 + lane]
             }
         }
         for lane in 0..128 {
@@ -253,7 +253,7 @@ Exam : Self {
     pub fn compare(self: &Self, data: &[u8], split: usize, ledger: &var budget.Budget) -> Option<Match> {
         const prompts = self.prompts
         early data.len() > 65536 || !ledger.charge((prompts.len() + 1) * data.len() * 512) => Option.none
-        let memory = Memory { keys: List.filled(data.len() * 128, wide.zero), values: List.filled(data.len() * 128, wide.zero), weights: List.filled(8448, wide.zero) }
+        let memory = Memory { names: [0; 12], keys: List.filled(data.len() * 128, wide.zero), values: List.filled(data.len() * 128, wide.zero), weights: List.filled(8448, wide.zero) }
         let row: usize = 0
         for index in 0..data.len() {
             for lane in 33..128 {

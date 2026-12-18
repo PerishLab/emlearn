@@ -7,7 +7,6 @@ import kernel.budget
 import mode
 import pure
 import stack.chain
-import stream.prose
 
 const blank: u8 = 0
 const zero: f32 = 0.0
@@ -18,11 +17,7 @@ view Session {
 }
 
 pub fn load(index: i64, target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
-    let path = List.filled(4096, blank)
-    const size = file.argument(index, &var path)?
-    const bytes = file.load(&path[..size], target)?
-    early bytes < 2 => Option.none
-    prose.validate(&target[..bytes], ledger)
+    file.text(index, target, ledger)
 }
 
 fn scale(count: i64) -> Option<bool> {
