@@ -1,0 +1,312 @@
+import circuit.{code, hop, wide}
+import kernel.{budget, scalar}
+import tensor.pair
+
+pub view Exam {
+    pub prompts: &[u8]
+    pub answers: &[u8]
+}
+
+pub struct Outcome {
+    pub score: f64
+    pub shallow: f64
+    pub late: f64
+    pub loss: f64
+}
+
+Outcome : Copy {}
+
+fn label(bytes: &[u8], cursor: &var usize) -> Option<usize> {
+    const start = *cursor
+    const stop = hop.end(bytes, start)
+    early stop != start + 2 => Option.none
+    const item = hop.word(&bytes[start..stop], 0)
+    early item.kind != 4 => Option.none
+    *cursor = stop + 1
+    Option.some(item.key)
+}
+
+view Trial {
+    model: &wide.Model
+}
+
+Trial : Self {
+    fn next(self: &Self, line: &[u8], ledger: &var budget.Budget) -> Option<usize> {
+        const model = self.model
+        let batch = wide.encode(line, 128, line.len() - 1, ledger)?
+        early !model.trunk(&var batch, ledger)? => Option.none
+        let peak = wide.zero
+        let best: usize = 0
+        for byte in 0..256 {
+            let score = model.mass[32768 + byte]
+            for lane in 0..128 {
+                score = score + batch.values[(batch.rows - 1) * 128 + lane] * model.mass[256 * lane + byte]
+            }
+            early !pair.bounded(score) => Option.none
+            early byte > 0 && score <= peak => continue
+            peak = score
+            best = byte
+        }
+        Option.some(best)
+    }
+    fn predict(self: &Self, line: &[u8], dense: bool, ledger: &var budget.Budget) -> Option<usize> {
+        const relay = hop.Relay { model: self.model }
+        early !dense => relay.answer(line, ledger)
+        const blank: u8 = 0
+        let input = List.filled(line.len() + 2, blank)
+        input[..line.len()].copy(line)
+        const head = self.next(&input[..(line.len() + 1)], ledger)?
+        input[line.len()] = head.as<u8>()
+        const tail = self.next(&input, ledger)?
+        Option.some(head * 256 + tail)
+    }
+}
+
+pub fn tune(data: &[u8], model: &var wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+    early data.len() < 2 || !ledger.charge(data.len() * 65536) => Option.none
+    let batch = wide.encode(data, 128, data.len() - 1, ledger)?
+    early !model.trunk(&var batch, ledger)? => Option.none
+    for row in 0..batch.rows {
+        let scores: [f32; 256] = [0.0; 256]
+        for lane in 0..128 {
+            const value = batch.values[row * 128 + lane]
+            for byte in 0..256 {
+                scores[byte] = scores[byte] + value * model.mass[lane * 256 + byte]
+            }
+        }
+        const target = batch.labels[row].as<usize>()
+        const loss = wide.grade(&var scores, &model.mass[32768..], target)?
+        early !scalar.bounded(loss) => Option.none
+        scores[target] = scores[target] - 1.0
+        for lane in 0..129 {
+            const value = pick(lane == 128, wide.zero + 1.0, batch.values[row * 128 + lane % 128])
+            for byte in 0..256 {
+                const index = lane * 256 + byte
+                model.mass[index] = model.mass[index] - value * scores[byte] * 0.03
+                early !pair.bounded(model.mass[index]) => Option.none
+            }
+        }
+    }
+    Option.some(true)
+}
+
+pub view Test {
+    pub raw: &[u8]
+    pub blind: &[u8]
+}
+
+pub struct Match {
+    pub small: f64
+    pub full: f64
+    pub rate: f64
+    pub peak: usize
+    pub bytes: usize
+}
+
+Match : Copy {}
+
+struct Memory {
+    keys: List<f32>
+    values: List<f32>
+    weights: List<f32>
+}
+
+fn train(target: usize, state: &[f32], weights: &var [f32]) {
+    const count = weights[8192 + target] + 1.0
+    weights[8192 + target] = count
+    for lane in 0..32 {
+        const index = lane * 256 + target
+        const error = state[lane] - weights[index]
+        weights[index] = weights[index] + error / count
+    }
+}
+
+fn retrieve(data: &[u8], query: &[u8]) -> [usize; 2] {
+    let row: usize = 0
+    let best: usize = 0
+    let span: [usize; 2] = [0; 2]
+    loop {
+        early row >= data.len() => break
+        const stop = hop.end(data, row)
+        const score = hop.overlap(query, &data[row..stop])
+        span[0] = pick(score > best, row, span[0])
+        span[1] = pick(score > best, stop, span[1])
+        best = pick(score > best, score, best)
+        row = stop + 1
+    }
+    span
+}
+
+Memory : Self {
+    fn encode(self: &var Self, data: &[u8], row: usize, stop: usize) {
+        const line = &data[row..stop]
+        let cursor: usize = 0
+        loop {
+            early cursor >= line.len() => break
+            const fact = hop.extract(line, &var cursor)
+            early fact.key == 0 || (fact.high == 0 && fact.action == 0) => continue
+            const base = (row + cursor - 1) * 128
+            const law = fact.action != 0
+            self.values[base + 64] = fact.limit.as<f32>()
+            self.keys[base + 32] = pick(law, wide.zero + 1.0, wide.zero - 1.0)
+            for lane in 0..32 {
+                self.keys[base + lane] = hop.bit(fact.key, lane)
+                self.values[base + lane] = pick(law, code.sign(fact.action / 256, lane), hop.bit(fact.low, lane))
+                self.values[base + 32 + lane] = pick(law, code.sign(fact.action % 256, lane), hop.bit(fact.high, lane))
+            }
+            early !law => continue
+            let prompt: [f32; 128] = [0.0; 128]
+            prompt[..33].copy(&self.keys[base..(base + 33)])
+            let attended: [f32; 128] = [0.0; 128]
+            const span: [usize; 2] = [row, row + cursor]
+            self.attend(span, &prompt, &var attended)
+            train(fact.action / 256, &attended, &var self.weights)
+            train(fact.action % 256, &attended[32..], &var self.weights)
+        }
+    }
+    fn attend(self: &Self, span: [usize; 2], query: &[f32], output: &var [f32]) {
+        let sum: f64 = 0.0
+        for index in span[0]..span[1] {
+            const base = index * 128
+            let dot = wide.zero
+            for lane in 0..128 {
+                dot = dot + query[lane] * self.keys[base + lane]
+            }
+            const weight = scalar.power(scalar.clamp(24.0 * dot.as<f64>(), -50.0, 60.0))
+            sum = sum + weight
+            for lane in 0..128 {
+                output[lane] = output[lane] + weight.as<f32>() * self.values[base + lane]
+            }
+        }
+        for lane in 0..128 {
+            output[lane] = (output[lane].as<f64>() / sum).as<f32>()
+        }
+    }
+    fn decode(self: &Self, state: &[f32]) -> usize {
+        let peak = wide.zero
+        let best: usize = 0
+        for byte in 0..256 {
+            let dot = wide.zero
+            for lane in 0..32 {
+                dot = dot + state[lane] * self.weights[256 * lane + byte]
+            }
+            early dot <= peak => continue
+            peak = dot
+            best = byte
+        }
+        best
+    }
+    fn answer(self: &Self, span: [usize; 2], line: &[u8]) -> usize {
+        let query: [f32; 128] = [0.0; 128]
+        let cursor: usize = 0
+        let value: usize = 0
+        loop {
+            early cursor >= line.len() => break
+            const item = hop.word(line, cursor)
+            cursor = item.stop
+            value = pick(item.kind == 3, item.key, value)
+            early item.kind != 1 => continue
+            for lane in 0..32 {
+                query[lane] = query[lane] + hop.bit(item.key, lane)
+            }
+        }
+        for lane in 33..128 {
+            query[lane] = code.sign(line[line.len() - 1].as<usize>(), lane) * 0.0001
+        }
+        query[32] = wide.zero - 1.0
+        let hidden: [f32; 128] = [0.0; 128]
+        self.attend(span, &query, &var hidden)
+        const start: usize = pick(value.as<f32>() + 0.5 < hidden[64], 0, 32)
+        query[..32].copy(&hidden[start..(start + 32)])
+        for lane in 65..128 {
+            query[lane] = query[lane] + hidden[lane] * 0.0001
+        }
+        query[32] = wide.zero + 1.0
+        let output: [f32; 128] = [0.0; 128]
+        self.attend(span, &query, &var output)
+        self.decode(&output) * 256 + self.decode(&output[32..])
+    }
+}
+
+Exam : Self {
+    pub fn score(self: &Self, model: &wide.Model, dense: bool, ledger: &var budget.Budget) -> Option<f64> {
+        const prompts = self.prompts
+        let row: usize = 0
+        let cursor: usize = 0
+        let hits: usize = 0
+        let total: usize = 0
+        loop {
+            early row >= prompts.len() => break
+            const stop = hop.end(prompts, row)
+            early row == stop => Option.none
+            const line = &prompts[row..stop]
+            const trial = Trial { model }
+            const result = trial.predict(line, dense, ledger)?
+            const truth = label(self.answers, &var cursor)?
+            hits += pick(result == truth, 1, 0)
+            total += 1
+            row = stop + 1
+        }
+        early cursor < self.answers.len() || total == 0 => Option.none
+        Option.some(hits.as<f64>() * 100.0 / total.as<f64>())
+    }
+    pub fn compare(self: &Self, data: &[u8], split: usize, ledger: &var budget.Budget) -> Option<Match> {
+        const prompts = self.prompts
+        early data.len() > 65536 || !ledger.charge((prompts.len() + 1) * data.len() * 512) => Option.none
+        let memory = Memory { keys: List.filled(data.len() * 128, wide.zero), values: List.filled(data.len() * 128, wide.zero), weights: List.filled(8448, wide.zero) }
+        let row: usize = 0
+        for index in 0..data.len() {
+            for lane in 33..128 {
+                const value = code.sign(data[index].as<usize>(), lane % 32)
+                memory.keys[index * 128 + lane] = value
+                memory.values[index * 128 + lane] = pick(lane > 64, value, wide.zero)
+            }
+        }
+        loop {
+            early row >= data.len() => break
+            const stop = hop.end(data, row)
+            memory.encode(data, row, stop)
+            row = stop + 1
+        }
+        row = 0
+        let cursor: usize = 0
+        let count: f64 = 0.0
+        let result = Match { small: 0.0, full: 0.0, rate: 0.0, peak: 0, bytes: data.len() * 1024 }
+        const all: [usize; 2] = [0, data.len()]
+        loop {
+            early row >= prompts.len() => break
+            const stop = hop.end(prompts, row)
+            const line = &prompts[row..stop]
+            early line.len() == 0 => Option.none
+            const span = retrieve(data, line)
+            early span[0] == span[1] => Option.none
+            const size = (span[1] - span[0]) * 1024
+            result.peak = pick(size > result.peak, size, result.peak)
+            const truth = label(self.answers, &var cursor)?
+            result.small = result.small + pick(memory.answer(span, line) == truth, 1.0, 0.0)
+            result.full = result.full + pick(memory.answer(all, line) == truth, 1.0, 0.0)
+            result.rate = result.rate + pick(span[0] < split, 1.0, 0.0)
+            count = count + 1.0
+            row = stop + 1
+        }
+        early count == 0.0 || cursor < self.answers.len() => Option.none
+        result.small = result.small * 100.0 / count
+        result.full = result.full * 100.0 / count
+        result.rate = result.rate * 100.0 / count
+        Option.some(result)
+    }
+    pub fn replay(self: &Self, test: Test, ledger: &var budget.Budget) -> Option<Outcome> {
+        let model = wide.create(128)?
+        early !model.restore(test.raw, ledger)? => Option.none
+        const score = self.score(&model, false, ledger)?
+        const loss = model.evaluate(test.blind, ledger)?
+        let masks: [f64; 2] = [0.0; 2]
+        for group in 0..2 {
+            let clone = wide.create(128)?
+            early !clone.restore(test.raw, ledger)? => Option.none
+            hop.wipe(group, &var clone.mass)
+            masks[group] = self.score(&clone, false, ledger)?
+        }
+        Option.some(Outcome { score, shallow: masks[0], late: masks[1], loss: loss.as<f64>() })
+    }
+}

@@ -1,10 +1,12 @@
 import archive.format
+import circuit.{duel, hop, wide}
 import corpus
 import device.{engine, infer, patch}
 import file
 import kernel.budget
 import mode
 import pure
+import read
 import stack.{hammer, layer, loss}
 import tensor.pocket
 
@@ -156,4 +158,102 @@ pub fn run(files: Files) -> i64 {
     const closed = engine.close(host)
     early !closed => 1
     mode.ready(result)
+}
+
+view Course {
+    base: &[u8]
+    target: &[u8]
+}
+
+Course : Self {
+    fn save(self: &Self, raw: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+        const size = file.load(self.base, raw)?
+        let model = wide.create(128)?
+        early !model.restore(&raw[..size], ledger)? => Option.none
+        early hop.count(false, &model) != 0 || hop.count(true, &model) != 0 => Option.none
+        let valid = List.filled(mode.limit, blank)
+        const length = read.load(6, &var valid, ledger)?
+        const before = model.evaluate(&valid[..length], ledger)?
+        let data = List.filled(65536, blank)
+        for round in 0..2 {
+            const count = read.load(4 + round.as<i64>(), &var data, ledger)?
+            early !hop.train(round == 1, &var model, &data[..count], ledger)? => Option.none
+            for index in 0..count {
+                data[index] = blank
+            }
+            const after = model.evaluate(&valid[..length], ledger)?
+            early after.bits<u32>() != before.bits<u32>() => Option.none
+        }
+        early hop.count(false, &model) < 4 || hop.count(true, &model) < 4 => Option.none
+        let buffer = List.filled(1048576, blank)
+        const count = model.pack(&var buffer, ledger)?
+        early !file.save(self.target, &buffer[..count]) => Option.none
+        const saved = file.load(self.target, raw)?
+        early saved != count || &raw[..saved] != &buffer[..count] => Option.none
+        Option.some(saved)
+    }
+    fn duel(self: &Self, exam: &duel.Exam, test: duel.Test, source: pure.Board) -> Option<bool> {
+        let ledger = budget.create(10000000000000)
+        let data = List.filled(65536, blank)
+        const split = read.load(4, &var data, &var ledger)?
+        early split >= data.len() => Option.none
+        data[split] = 10
+        const tail = read.load(5, &var data[(split + 1)..], &var ledger)?
+        const stop = split + 1 + tail
+        const memory = exam.compare(&data[..stop], split, &var ledger)?
+        let board = pure.Board { memory, ..source }
+        let model = wide.create(128)?
+        let raw = List.filled(1048576, blank)
+        const size = file.load(self.base, &var raw)?
+        early !model.restore(&raw[..size], &var ledger)? => Option.none
+        board.base[0] = exam.score(&model, true, &var ledger)?
+        board.base[1] = model.evaluate(test.blind, &var ledger)?.as<f64>()
+        early !duel.tune(&data[..split], &var model, &var ledger)? => Option.none
+        early !duel.tune(&data[(split + 1)..(split + 1 + tail)], &var model, &var ledger)? => Option.none
+        board.dense[0] = exam.score(&model, true, &var ledger)?
+        board.dense[1] = model.evaluate(test.blind, &var ledger)?.as<f64>()
+        early !board.show(test.raw, true) || !board.pass() => Option.none
+        Option.some(true)
+    }
+    fn archive(self: &Self, full: bool, raw: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+        early full => self.save(raw, ledger)
+        file.load(self.base, raw)
+    }
+    fn run(self: &Self, full: bool) -> Option<bool> {
+        let ledger = budget.create(10000000000000)
+        let raw = List.filled(1048576, blank)
+        const size = self.archive(full, &var raw, &var ledger)?
+        let model = wide.create(128)?
+        early !model.restore(&raw[..size], &var ledger)? => Option.none
+        const layers: [usize; 2] = [hop.count(false, &model), hop.count(true, &model)]
+        early layers[0] < 4 || layers[1] < 4 => Option.none
+        for slot in 0..24 {
+            early model.mass[hop.offset(slot) + 11] == zero => continue
+            const cell = model.load(16 + slot, &var ledger)?
+            early cell.graph.key == 0 || cell.index != 1 => Option.none
+        }
+        let blind = List.filled(mode.limit, blank)
+        let prompts = List.filled(65536, blank)
+        let answers = List.filled(65536, blank)
+        const index: i64 = pick(full, 7, 3)
+        const count = read.load(index, &var blind, &var ledger)?
+        const lines = read.load(index + 1, &var prompts, &var ledger)?
+        const labels = read.load(index + 2, &var answers, &var ledger)?
+        const exam = duel.Exam { prompts: &prompts[..lines], answers: &answers[..labels] }
+        const test = duel.Test { raw: &raw[..size], blind: &blind[..count] }
+        const result = exam.replay(test, &var ledger)?
+        const memory = duel.Match { small: 0.0, full: 0.0, rate: 0.0, peak: 0, bytes: 0 }
+        const board = pure.Board { result, layers, base: [0.0; 2], dense: [0.0; 2], memory }
+        early !full => Option.some(board.show(test.raw, false))
+        self.duel(&exam, test, board)
+    }
+}
+
+pub fn bridge(path: &[u8], full: bool) -> Option<bool> {
+    let bytes = List.filled(4096, blank)
+    const size = file.argument(3, &var bytes)?
+    const target = &bytes[..size]
+    early full && target == path => Option.none
+    const course = Course { base: path, target }
+    course.run(full)
 }

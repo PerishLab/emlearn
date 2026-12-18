@@ -1,6 +1,6 @@
 import archive.{format, infer, map, report}
 import bench.{book, cache}
-import circuit.{screen, wide}
+import circuit.{duel, screen, wide}
 import digest.{audit, history, latch}
 import file
 import kernel.budget
@@ -172,6 +172,11 @@ pub fn stamp(raw: &[u8], score: f32, train: bool) -> bool {
     page.label(pick(train, "ARCHIVE_CIRCUIT bytes=", "INFER_CIRCUIT bytes="), raw.len())
     fixed(score.as<f64>(), " d=128 blind_bpb=", &var page)
     page.put(pick(train, " chat=0 drift=0 seal=", " chat=0 seal="))
+    seal(raw, &var page)
+    emit(&page)
+}
+
+fn seal(raw: &[u8], page: &var report.Page) {
     const digits: [Text; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
     for index in 0..8 {
         const byte = raw[raw.len() - 1 - index].as<usize>()
@@ -179,7 +184,6 @@ pub fn stamp(raw: &[u8], score: f32, train: bool) -> bool {
         page.put(digits[byte % 16])
     }
     page.put("\n")
-    emit(&page)
 }
 
 pub fn replay(path: &[u8], blind: &[u8], ledger: &var budget.Budget) -> Option<bool> {
@@ -189,4 +193,87 @@ pub fn replay(path: &[u8], blind: &[u8], ledger: &var budget.Budget) -> Option<b
     early !model.restore(&raw[..size], ledger)? => Option.none
     const score = model.evaluate(blind, ledger)?
     Option.some(stamp(&raw[..size], score, false))
+}
+
+pub struct Board {
+    pub result: duel.Outcome
+    pub layers: [usize; 2]
+    pub base: [f64; 2]
+    pub dense: [f64; 2]
+    pub memory: duel.Match
+}
+
+Board : Copy {}
+
+fn signed(value: f64, page: &var report.Page) {
+    early value == 0.0 => fixed(value, "", page)
+    fixed(pick(value < 0.0, 0.0 - value, value), pick(value < 0.0, "-", "+"), page)
+}
+
+Board : Self {
+    fn line(self: &Self, name: Text, values: [f64; 2], page: &var report.Page) {
+        page.put(name)
+        fixed(values[0], " kv_bytes=512 twohop_acc=", page)
+        fixed(values[1], "% blind_bpb=", page)
+        page.put(" delta_bpb=")
+        signed(values[1] - self.base[1], page)
+        page.put("\n")
+    }
+    fn models(self: &Self, page: &var report.Page) {
+        const result = self.result
+        const memory = self.memory
+        page.label("BRIDGE v1 d=128 l1_crystals=", self.layers[0])
+        page.label(" l2_crystals=", self.layers[1])
+        page.put(" kv_cache=0 surface_qa_table=0\n")
+        const values: [f64; 2] = [result.score, result.loss]
+        self.line("MODEL name=emlearn_circuit", values, page)
+        self.line("MODEL name=static_base", self.base, page)
+        page.label("MODEL name=single_hop_rag_tf kv_bytes=", memory.peak)
+        fixed(memory.small, " twohop_acc=", page)
+        fixed(memory.rate, "% r1_hit_rate=", page)
+        fixed(100.0 - memory.rate, "% r2_hit_rate=", page)
+        page.label("%\nMODEL name=full_kv_tf kv_bytes=", memory.bytes)
+        fixed(memory.full, " twohop_acc=", page)
+        fixed(memory.bytes.as<f64>() / 512.0, "% state_ratio=", page)
+        page.put("x\n")
+        self.line("MODEL name=dense_continual_ft", self.dense, page)
+        fixed(result.score, "ABLATE full_acc=", page)
+    }
+    pub fn show(self: &Self, raw: &[u8], full: bool) -> bool {
+        let bytes: [u8; 2048] = [0; 2048]
+        let page = report.Page { data: &var bytes, cursor: 0, failed: false }
+        const result = self.result
+        self.header(full, raw.len(), &var page)
+        fixed(result.shallow, "% mask_l1_acc=", &var page)
+        fixed(result.late, "% mask_l2_acc=", &var page)
+        self.gain(full, raw.len(), &var page)
+        fixed(result.loss, "% blind_bpb=", &var page)
+        page.put(pick(full, " chat=0 drift=0 seal=", " chat=0 seal="))
+        seal(raw, &var page)
+        emit(&page)
+    }
+    fn header(self: &Self, full: bool, size: usize, page: &var report.Page) {
+        early full => self.models(page)
+        page.label("INFER_BRIDGE bytes=", size)
+        fixed(self.result.score, " twohop_acc=", page)
+    }
+    fn gain(self: &Self, full: bool, size: usize, page: &var report.Page) {
+        early !full => page.put("")
+        const result = self.result
+        page.put("% relay_gain=")
+        signed(result.score - pick(result.shallow > result.late, result.shallow, result.late), page)
+        page.label("pp\nARCHIVE_BRIDGE bytes=", size)
+        fixed(result.score, " twohop_acc=", page)
+    }
+    pub fn pass(self: &Self) -> bool {
+        const result = self.result
+        const memory = self.memory
+        early result.loss > self.base[1] || memory.bytes < 4096 => false
+        early self.dense[1] <= self.base[1] => false
+        early memory.full < 25.0 => true
+        early memory.full < 75.0 || result.score < 85.0 || memory.small > 25.0 => false
+        early result.score < self.base[0] + 30.0 || result.score < memory.small + 30.0 => false
+        const peak = pick(result.shallow > result.late, result.shallow, result.late)
+        peak <= self.base[0] + 12.5 && peak + 50.0 <= result.score
+    }
 }

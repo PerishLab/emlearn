@@ -12,7 +12,7 @@ pub struct Model {
     pub weights: List<f32>
     pub mass: List<f32>
     pub entries: Pool<pocket.Entry>
-    records: Pool<format.Record>
+    pub records: Pool<format.Record>
 }
 
 pub struct Batch {
@@ -124,7 +124,7 @@ Model : Self {
         }
     }
     pub fn load(self: &Self, slot: usize, ledger: &var budget.Budget) -> Option<unit.Unit> {
-        early slot >= 16 => Option.none
+        early slot >= 16 && (self.shape.columns != 128 || slot >= 40) => Option.none
         const start = self.offset(slot)
         const index = self.mass[start + 11].as<usize>()
         early index.as<f32>() != self.mass[start + 11] => Option.none
@@ -220,7 +220,10 @@ Model : Self {
         const trace = lens.trace()?
         early trace.chat != 0 => Option.none
         for slot in 0..entries.len() {
-            early entries[slot].weight != zero || entries[slot].grade != 0 => Option.none
+            early entries[slot].weight != zero => Option.none
+            const grade = entries[slot].grade
+            early grade == 0 => continue
+            early grade < 3 || grade > 4 || !records[slot].frozen => Option.none
         }
         self.weights[..weights.len()].copy(&weights)
         self.mass[..mass.len()].copy(&mass)
