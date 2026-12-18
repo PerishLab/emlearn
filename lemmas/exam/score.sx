@@ -1,0 +1,139 @@
+import curve.base
+import exam.{paper, seal}
+import kernel.{budget, scalar}
+import scale.{grid, head, meter, model, trunk}
+
+const zero: f32 = 0.0
+const binary: f64 = 0.6931471805599453
+pub const groups: usize = 4
+
+pub struct Mark {
+    pub byte: u8
+    pub loss: f64
+    pub correct: bool
+}
+
+Mark : Copy {}
+
+pub struct Totals {
+    pub hits: List<usize>
+    pub bits: List<f64>
+}
+
+pub struct Report {
+    pub bytes: List<u8>
+    pub loss: List<u64>
+    pub correct: List<u8>
+    pub groups: Totals
+    pub blocks: Totals
+}
+
+fn ready(net: &model.Model) -> bool {
+    const tier = net.point.tier
+    early net.shape.rows != model.rows || tier.width == 0 || tier.width > 128 => false
+    early tier.depth == 0 || tier.depth > 8 => false
+    early net.shape.depth != tier.depth || net.shape.columns != tier.width => false
+    early net.weights.len() != tier.weights() || net.table.len() != grid.classes * tier.width => false
+    const pool = &net.cells
+    const whole = pool.all()
+    const items = &pool[whole]
+    early items.len() != 1 => false
+    early !net.live => true
+    const lanes = items[0].lanes
+    lanes[0] < tier.width && lanes[1] < tier.width && lanes[2] < tier.width
+}
+
+pub fn forward(net: &model.Model, prompt: &[u8], values: &var [f32], gauge: &var meter.Meter) -> Option<bool> {
+    early !ready(net) || values.len() != grid.classes => Option.none
+    early prompt.len() == 0 || prompt.len() > model.rows => Option.none
+    const width = net.shape.columns
+    const size = model.rows * width
+    const capacity = net.shape.depth * (size * 4 + model.rows)
+    early !gauge.ledger.charge(model.rows + size * 4 + capacity) => Option.none
+    let bytes: [u8; 64] = [0; 64]
+    bytes[..prompt.len()].copy(prompt)
+    let inputs = List.filled(size, zero)
+    let outputs = List.filled(size, zero)
+    let plain = List.filled(size, zero)
+    let cache = List.filled(capacity, zero)
+    early !net.encode(&bytes, &var inputs) => Option.none
+    early !trunk.forward(net, trunk.Pass { inputs: &inputs, outputs: &var outputs, cache: &var cache, meter: gauge }) => Option.none
+    early !head.lift(&var outputs, &var plain, net, gauge)? => Option.none
+    const end = prompt.len() * width
+    early !head.predict(values, &outputs[(end - width)..end], &net.weights[net.head()..net.tail()], gauge) => Option.none
+    Option.some(true)
+}
+
+pub fn mark(values: &[f32], label: u8, ledger: &var budget.Budget) -> Option<Mark> {
+    early values.len() != grid.classes || !ledger.charge(grid.classes * 2 + 1) => Option.none
+    let best: usize = 0
+    let peak = values[0].as<f64>()
+    for index in 0..grid.classes {
+        const value = values[index].as<f64>()
+        early !scalar.bounded(value) => Option.none
+        early value <= peak => continue
+        peak = value
+        best = index
+    }
+    let mass: f64 = 0.0
+    for index in 0..grid.classes {
+        const delta = values[index].as<f64>() - peak
+        mass = mass + base.power(delta)
+    }
+    const gap = peak - values[label.as<usize>()].as<f64>()
+    early !base.positive(mass) => Option.none
+    const loss = base.log(mass) + gap
+    early !scalar.bounded(loss) || loss < 0.0 => Option.none
+    const byte = best.as<u8>()
+    Option.some(Mark { byte, loss, correct: byte == label })
+}
+
+fn totals(count: usize) -> Totals {
+    const empty: usize = 0
+    const blank: f64 = 0.0
+    Totals { hits: List.filled(count, empty), bits: List.filled(count, blank) }
+}
+
+Totals : Self {
+    fn add(self: &var Self, index: usize, result: Mark) {
+        self.hits[index] += pick(result.correct, 1, 0)
+        self.bits[index] = self.bits[index] + result.loss / binary
+    }
+}
+
+Report : Self {
+    fn record(self: &var Self, index: usize, result: Mark) {
+        const group = pick(index < paper.chains, index / (paper.blocks * paper.span), groups - 1)
+        const start = group * paper.blocks * paper.span
+        const stride = pick(index < paper.chains, paper.span, paper.base)
+        const block = group * paper.blocks + (index - start) / stride
+        self.bytes[index] = result.byte
+        self.loss[index] = result.loss.bits<u64>()
+        self.correct[index] = pick(result.correct, 1, 0)
+        self.groups.add(group, result)
+        self.blocks.add(block, result)
+    }
+}
+
+fn measure(source: seal.Book, net: &model.Model, gauge: &var meter.Meter) -> Option<Report> {
+    const book = source
+    early book.data.len() != seal.size || !gauge.ledger.charge(paper.count * 3 + groups * (paper.blocks + 1) * 2) => Option.none
+    const blank: u8 = 0
+    const empty: u64 = 0
+    let report = Report { bytes: List.filled(paper.count, blank), loss: List.filled(paper.count, empty), correct: List.filled(paper.count, blank), groups: totals(groups), blocks: totals(groups * paper.blocks) }
+    let values: [f32; 256] = [0.0; 256]
+    for index in 0..paper.count {
+        early !forward(net, book.prompt(index), &var values, gauge)? => Option.none
+        const result = mark(&values, book.answer(index)?, &var gauge.ledger)?
+        report.record(index, result)
+    }
+    Option.some(report)
+}
+
+pub fn run(book: seal.Book, net: &model.Model, ledger: &var budget.Budget) -> Option<Report> {
+    let gauge = meter.open(ledger.limit)
+    gauge.ledger = *ledger
+    const result = measure(book, net, &var gauge)
+    *ledger = gauge.ledger
+    result
+}

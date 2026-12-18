@@ -1,0 +1,114 @@
+import exam.{audit, paper, seal}
+import kernel.budget
+import scale.{fit, grid}
+
+const blank: u8 = 32
+const boundary: u8 = 30
+const limit: usize = 50000000
+
+fn denied(data: &[u8], source: &[u8], amount: usize, exhausted: bool) -> bool {
+    let ledger = budget.create(amount)
+    const failed = switch audit.inspect(data, source, &var ledger) {
+        Option.none => true
+        Option.some(report) => false
+    }
+    failed && ledger.exhausted == exhausted
+}
+
+fn choose(text: &var [u8], at: usize, side: bool) -> bool {
+    for step in 0..64 {
+        text[at] = 64 + step.as<u8>()
+        early grid.reserved(text) == side => true
+    }
+    false
+}
+
+fn fill(source: &var [u8], length: usize) -> Option<bool> {
+    for at in 0..50 {
+        source[at] = 48
+    }
+    source[30] = 49
+    for slice in 0..grid.slices {
+        const end = grid.data(slice)?
+        source[end] = 48
+    }
+    source[length] = boundary
+    source[source.len() - 1] = 57
+    early !choose(&var source[..length], 51, false) => Option.none
+    Option.some(choose(&var source[(length + 1)..], 0, true))
+}
+
+fn crossing(data: &[u8], source: &var [u8], row: &[u8], side: bool) -> bool {
+    const start = paper.width - row.len()
+    const cut = row.len() / 2
+    const middle = start + cut + 1
+    const stop = paper.width + 3
+    source[(start + 1)..middle].copy(&row[..cut])
+    source[middle] = boundary
+    source[(middle + 1)..(stop - 1)].copy(&row[cut..])
+    source[stop] = boundary
+    early !choose(&var source[start..middle], 0, side) => false
+    early !choose(&var source[(middle + 1)..stop], row.len() - cut, side) => false
+    denied(data, &source[start..], limit, false)
+}
+
+fn clash(source: &var [u8], book: &seal.Book) -> Option<bool> {
+    const data = book.data
+    const row = book.prompt(paper.chains - 1)
+    const stop = row.len() + 3
+    source[stop] = boundary
+    const answer = book.answer(paper.chains - 1)?
+    for extra in 0..3 {
+        const end = stop - extra
+        const start = end - row.len()
+        source[start..end].copy(row)
+        for at in end..stop {
+            source[at] = pick(extra == 1, answer, blank)
+        }
+        early !denied(data, &source[pick(extra == 2, 0, start)..], limit, false) => Option.none
+    }
+    source[stop - row.len() - 2] = blank
+    let ledger = budget.create(limit)
+    const near = audit.inspect(data, source, &var ledger)?
+    early near.maximum != 20 => Option.none
+    early !crossing(data, source, row, false) => Option.none
+    const number = &book.prompt(paper.chains)[1..22]
+    Option.some(crossing(data, source, number, true))
+}
+
+fn tail(source: &var [u8], book: &seal.Book) -> Option<bool> {
+    const data = book.data
+    const end = source.len() - paper.width - 2
+    source[end] = boundary
+    early !denied(data, &source[..(end + 1)], limit, false) => Option.none
+    const start = end + 1
+    const number = &book.prompt(paper.chains)[1..22]
+    source[start..(start + number.len())].copy(number)
+    let ledger = budget.create(limit)
+    const report = audit.inspect(data, &source[..(start + 20)], &var ledger)?
+    early report.documents != 3 || report.integers != 22 => Option.none
+    early !denied(data, &source[..(start + number.len())], limit, false) => Option.none
+    source[(start + 1)..].copy(book.prompt(0))
+    Option.some(denied(data, source, limit, false))
+}
+
+pub fn check(data: &[u8]) -> Option<bool> {
+    const start = paper.width + 4
+    const length = grid.data(grid.slices - 1)? + 1
+    const size = start + length + 1 + fit.sample + 1
+    let source = List.filled(size + paper.width + 2, blank)
+    early !fill(&var source[start..size], length)? => Option.none
+    let ledger = budget.create(limit)
+    const report = audit.inspect(data, &source[start..size], &var ledger)?
+    early report.questions != paper.count || report.documents != 2 || report.prefixes != 5 => Option.none
+    early report.integers != 21 || report.maximum != 20 => Option.none
+    early report.identity != grid.hash(&source[start..size]) => Option.none
+    early !denied(data, &source[start..size], 0, true) => Option.none
+    early !denied(data, &source[start..size], ledger.used - 1, true) => Option.none
+    early !denied(&data[..(data.len() - 1)], &source[start..size], limit, false) => Option.none
+    early !denied(data, &source[(start + 1)..size], limit, false) => Option.none
+    early !denied(data, &source[start..(size - 1)], limit, false) => Option.none
+    const book = seal.Book { data }
+    early !tail(&var source[start..], &book)? => Option.none
+    clash(&var source[..size], &book)
+}

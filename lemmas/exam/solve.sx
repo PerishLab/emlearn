@@ -1,0 +1,79 @@
+import exam.paper
+
+const zero: u8 = 48
+const step: usize = 13
+const start: usize = 39
+
+fn valid(text: &[u8]) -> bool {
+    const marks: [u8; 7] = [40, 48, 49, 50, 51, 41, 61]
+    for row in 0..3 {
+        const at = row * step
+        early text[at] != 65 + row.as<u8>() || text[at + 12] != 32 => false
+        for index in 0..marks.len() {
+            early text[at + index + 1] != marks[index] => false
+        }
+        let seen: [bool; 4] = [false; 4]
+        for index in 8..12 {
+            const digit = text[at + index]
+            early digit < zero || digit > 51 => false
+            const key = (digit - zero).as<usize>()
+            early seen[key] => false
+            seen[key] = true
+        }
+    }
+    true
+}
+
+fn chain(text: &[u8], index: usize) -> Option<u8> {
+    early !valid(text) => Option.none
+    let at = start
+    for pad in 0..6 {
+        early text[at] != 32 => break
+        at += 1
+    }
+    let order: [usize; 3] = [0; 3]
+    let used: [bool; 3] = [false; 3]
+    const depth = index / (paper.span * paper.blocks) + 1
+    early at + depth * 3 + 2 != text.len() => Option.none
+    for level in 0..depth {
+        early text[at] < 65 || text[at] > 67 || text[at + 1] != 40 => Option.none
+        const row = (text[at] - 65).as<usize>()
+        early used[row] => Option.none
+        used[row] = true
+        order[level] = row
+        at += 2
+    }
+    let value = text[at]
+    early value != zero + (index % paper.span).as<u8>() => Option.none
+    for level in 0..depth {
+        early text[at + level + 1] != 41 => Option.none
+        const row = order[depth - level - 1]
+        value = text[row * step + 8 + (value - zero).as<usize>()]
+    }
+    Option.some(value)
+}
+
+fn sum(text: &[u8], extra: u8) -> Option<u8> {
+    const add = extra.as<usize>()
+    const end = text.len() - 6
+    early text[0] != 40 || text[1] == zero || text[end] != 43 => Option.none
+    const suffix: [u8; 4] = [zero + extra, 41, 37, 55]
+    for offset in 0..suffix.len() {
+        early text[end + 1 + offset] != suffix[offset] => Option.none
+    }
+    const powers: [usize; 6] = [1, 3, 2, 6, 4, 5]
+    let total = add
+    for place in 0..(end - 1) {
+        const digit = text[end - 1 - place]
+        early digit < zero || digit > 57 => Option.none
+        total += powers[place % powers.len()] * (digit - zero).as<usize>()
+    }
+    Option.some(zero + (total % paper.base).as<u8>())
+}
+
+pub fn read(index: usize, text: &[u8]) -> Option<u8> {
+    early index >= paper.count || text.len() != paper.length(index) => Option.none
+    early text[text.len() - 1] != 61 => Option.none
+    early index < paper.chains => chain(text, index)
+    sum(text, ((index - paper.chains) % paper.base).as<u8>())
+}

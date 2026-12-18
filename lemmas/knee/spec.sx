@@ -1,0 +1,286 @@
+import archive.report
+import kernel.{budget, scalar}
+import knee.{curve, page, rank, sample}
+
+fn minimum() -> Option<bool> {
+    let ledger = budget.create(3)
+    const rise = curve.describe([0.125, 0.375, 0.125], &var ledger)?
+    const row = curve.points(2)?
+    const column = curve.points(63)?
+    early !rise.literal || !rise.strict || !rise.ratio => Option.none
+    Option.some(row[2] == 20 && column[1] == 27)
+}
+
+fn pass(value: Option<bool>) -> bool {
+    switch value {
+        Option.none => false
+        Option.some(clean) => clean
+    }
+}
+
+fn flat() -> Option<bool> {
+    let ledger = budget.create(200000000)
+    const value: f64 = 0.3
+    const data = List.filled(curve.size, value)
+    const report = sample.assess(&data, &var ledger)?
+    Option.some(report.active == 0 && !report.pair(0)?.hits.robust)
+}
+
+fn pattern(point: usize, group: usize, block: usize, score: usize) -> f64 {
+    const tier = point / 8
+    const size = point / 2 % 4
+    const reverse: [f64; 4] = [0.5, 0.0, 0.25, 0.5]
+    early group == 1 => reverse[tier]
+    early group == 2 => pick(tier < 2, 0.0, pick(block < 32, 0.75, 0.25))
+    const jump: f64 = pick(tier < 2, 0.0, 1.0)
+    early group == 3 => pick(size < 2, 0.0, pick(block < 4, 0.75, 0.25))
+    early size == 0 => 0.25
+    const exact: [f64; 4] = [0.0, 0.125, 0.5, 0.625]
+    early size == 3 => exact[tier]
+    early size == 2 && score == 0 => jump
+    tier.as<f64>() * 0.25
+}
+
+fn fixture() -> List<f64> {
+    const zero: f64 = 0.0
+    let data = List.filled(curve.size, zero)
+    for index in 0..curve.size {
+        const block = index / curve.scores
+        const group = block / curve.blocks
+        const score = index % curve.scores
+        const value = pattern(group / curve.groups, group % curve.groups, block % curve.blocks, score)
+        data[index] = value - score.as<f64>()
+    }
+    data
+}
+
+fn details(report: &sample.Report) -> Option<bool> {
+    const flat = report.pair(0)?
+    const smooth = report.pair(1)?
+    early flat.joint() || smooth.joint() || smooth.hits.change.gains[1] != 0.25 => Option.none
+    const single = report.pair(2)?
+    early !single.hits.change.strict || !single.single() || single.joint() => Option.none
+    const exact = report.pair(3)?
+    early !exact.joint() || !exact.strict() || exact.robust() => Option.none
+    const back = report.pair(40)?
+    early !back.joint() || back.strict() || back.hits.change.ratio => Option.none
+    const expected: [f64; 5] = [0.25, 1.25, 2.75, -1.75, -0.25]
+    for part in 0..sample.tests {
+        const test = back.gain.parts[part]
+        early test.mean != expected[part] || test.error != 0.0 => Option.none
+    }
+    switch back.gain.parts[0].bound() {
+        Option.none => Option.some(true)
+        Option.some(value) => Option.some(value != value)
+    }
+}
+
+fn bounds(report: &sample.Report) -> Option<i64> {
+    const rise = report.pair(16)?
+    const other = report.pair(63)?
+    early !rise.robust() || !other.robust() || !other.strict() => Option.some(6)
+    early !rise.joint() || rise.hits.change.ratio || report.active != 160 => Option.some(7)
+    const test = rise.hits.parts[0]
+    const error = 0.25 / scalar.root(63.0)
+    early test.mean != 0.5 || scalar.absolute(test.error - error) > 1e-12 => Option.some(8)
+    early scalar.absolute(report.limit - 2.04939015319192) > 1e-12 => Option.some(9)
+    const lower = 0.5 - report.limit * error
+    early scalar.absolute(test.bound()? - lower) > 1e-12 => Option.some(10)
+    for part in 1..sample.tests {
+        const bound = rise.gain.parts[part].bound()?
+        early scalar.absolute(bound - 2.0 * lower) > 1e-12 => Option.some(11)
+    }
+    Option.some(0)
+}
+
+fn refused(data: &[f64], ledger: &var budget.Budget) -> bool {
+    switch sample.assess(data, ledger) {
+        Option.none => true
+        Option.some(report) => report.active != report.active
+    }
+}
+
+fn reject() -> bool {
+    let ledger = budget.create(200000000)
+    let short = budget.create(curve.size)
+    let data = fixture()
+    early !refused(&data, &var short) || !short.exhausted => false
+    early !refused(&data[..(curve.size - 1)], &var ledger) => false
+    data[0] = scalar.broken()
+    early !refused(&data, &var ledger) => false
+    data[0] = 0.0
+    data[curve.size - 1] = -scalar.infinity()
+    refused(&data, &var ledger)
+}
+
+fn links(report: &sample.Report) -> Option<bool> {
+    let ledger = budget.create(4096)
+    let values: [f64; 16] = [1.0; 16]
+    const flat = rank.relate(&values, report, 48, &var ledger)?
+    const absent = switch flat.hits {
+        Option.none => true
+        Option.some(value) => value != value
+    }
+    early !absent => Option.none
+    for index in 0..8 {
+        values[index] = 2.0
+    }
+    const link = rank.relate(&values, report, 48, &var ledger)?
+    for index in 0..16 {
+        values[index] = pick(index % 4 == 3, 1.0, 2.0)
+    }
+    const other = rank.relate(&values, report, 60, &var ledger)?
+    const reverse = link.hits?
+    const same = link.gain?
+    const mixed = other.hits?
+    Option.some(reverse == -1.0 && same == -1.0 && scalar.absolute(mixed - 0.5) < 1e-12)
+}
+
+fn family() -> Option<i64> {
+    let ledger = budget.create(200000000)
+    const data = fixture()
+    const report = sample.assess(&data, &var ledger)?
+    early !pass(details(&report)) => Option.some(5)
+    early !pass(links(&report)) => Option.some(12)
+    bounds(&report)
+}
+
+fn contains(source: &[u8], pattern: Text) -> bool {
+    let bytes: [u8; 128] = [0; 128]
+    const size = pattern.write(&var bytes, 0)
+    early size == 0 || size >= bytes.len() || source.len() < size => false
+    for start in 0..(source.len() - size + 1) {
+        early source[start] != bytes[0] => continue
+        early &source[start..(start + size)] == &bytes[..size] => true
+    }
+    false
+}
+
+fn rows(source: &[u8]) -> bool {
+    const first: usize = 2
+    const end = first + 1 + curve.count
+    let row: usize = 0
+    let fields: usize = 1
+    let start: usize = 0
+    for index in 0..source.len() {
+        early source[index] != 0x09 && source[index] != 0x0a => continue
+        const lower = fields >= 17 && fields <= 21 || fields >= 29
+        early row == first + 1 + 16 && lower && index - start != 16 => false
+        start = index + 1
+        fields = fields + pick(source[index] == 0x09, 1, 0)
+        early source[index] != 0x0a => continue
+        const expected: usize = pick(row >= first && row < end, 33, 5)
+        early fields != expected => false
+        fields = 1
+        row = row + 1
+    }
+    row == end + 1 + 3 * curve.groups * 2 && source[source.len() - 1] == 0x0a
+}
+
+fn contents(source: &[u8]) -> bool {
+    early !rows(source) || !contains(source, "\nknee\t4096\t640\t160\t") => false
+    early !contains(source, "\n2\tdense\t0\ttier\t2\t1\t0\t0\t0\t") => false
+    early !contains(source, "\n40\teml\t1\ttier\t0\t0\t1\t0\t0\tbfe0000000000000\t") => false
+    early !contains(source, "\t3fd0000000000000\t1\t0\t0\t0\tNA\tNA\tNA\tNA\tNA\n") => false
+    early !contains(source, "\n63\teml\t3\tdata\t3\t0\t1\t1\t1\t") => false
+    early !contains(source, "\naccepted\t2\ttier\tbff0000000000000\tbff0000000000000\n") => false
+    early !contains(source, "\ndistinct\t3\tdata\t3ff0000000000000\t3ff0000000000000\n") => false
+    contains(source, "\ncollisions\t3\tdata\tNA\tNA\n")
+}
+
+fn output() -> Option<bool> {
+    let ledger = budget.create(200000000)
+    let data = fixture()
+    for index in 0..(curve.size / curve.scores) {
+        const group = index / curve.blocks % curve.groups
+        data[index * curve.scores] = data[index * curve.scores] * page.width(group).as<f64>()
+    }
+    let census: [f64; 48] = [0.0; 48]
+    for index in 0..16 {
+        census[index] = pick(index < 8, 4.0, 3.0)
+        census[16 + index] = pick(index % 4 < 2, 1.0, 2.0)
+    }
+    const blank: u8 = 0
+    let sheet = List.filled(page.capacity, blank)
+    let target = report.Page { data: &var sheet, cursor: 0, failed: false }
+    target.put("grid\n")
+    early !page.write(&var target, &data, &census, &var ledger)? => Option.none
+    early target.failed || &target.data[..5] != "grid\n" => Option.none
+    const end = target.cursor
+    let short = budget.create(ledger.used - 1)
+    early !absent(page.write(&var target, &data, &census, &var short)) => Option.none
+    early !short.exhausted || target.failed || target.cursor != end => Option.none
+    Option.some(contents(&target.data[5..end]))
+}
+
+fn absent(value: Option<bool>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(clean) => false
+    }
+}
+
+fn invalid() -> bool {
+    let ledger = budget.create(200000000)
+    let poor = budget.create(0)
+    const data = fixture()
+    let census: [f64; 48] = [0.0; 48]
+    let sheet: [u8; 64] = [0; 64]
+    let target = report.Page { data: &var sheet, cursor: 0, failed: false }
+    target.put("grid\n")
+    early !absent(page.write(&var target, &data, &census, &var poor)) || !poor.exhausted => false
+    early !absent(page.write(&var target, &data, &census[..47], &var ledger)) => false
+    census[47] = scalar.broken()
+    early !absent(page.write(&var target, &data, &census, &var ledger)) || target.failed => false
+    census[47] = 0.0
+    early !absent(page.write(&var target, &data, &census, &var ledger)) => false
+    early !target.failed || target.cursor != 5 => false
+    &target.data[..5] == "grid\n" && target.data[5] == 0
+}
+
+fn outcome(kind: usize, level: usize, block: usize) -> f64 {
+    const exact: [f64; 4] = [0.0, 1.0, 4.0, 5.0]
+    early kind == 0 => exact[level]
+    early kind == 1 => pick(block < 32, 0.0, 4.0) + pick(level < 2, 0.0, 1.0)
+    3.0 + level.as<f64>()
+}
+
+fn seven(kind: usize) -> Option<bool> {
+    let ledger = budget.create(200000000)
+    const zero: f64 = 0.0
+    let data = List.filled(curve.size, zero)
+    let counts = [0.0; 16]
+    for index in 0..16 {
+        const level = index / 4
+        counts[index] = pick(level == 3, 1.0, 0.0)
+        const start = ((index * 2 + 1) * curve.groups + 3) * curve.blocks
+        for block in 0..curve.blocks {
+            const at = (start + block) * curve.scores
+            data[at] = outcome(kind, level, block)
+            data[at + 1] = pick(kind == 0 && level >= 2, -7.0, -8.0)
+        }
+    }
+    const report = sample.assess(&data, &var ledger)?
+    const pair = report.pair(56)?
+    early report.active != 0 || pair.hits.robust => Option.none
+    early kind == 0 => Option.some(pair.joint() && pair.strict())
+    early kind == 1 => Option.some(pair.hits.change.literal && pair.hits.parts[0].error == 0.0)
+    const link = rank.relate(&counts, &report, 56, &var ledger)?
+    switch link.hits {
+        Option.none => Option.some(true)
+        Option.some(value) => Option.some(value != value)
+    }
+}
+
+pub fn main() -> i64 {
+    early !pass(seven(0)) || !pass(seven(1)) || !pass(seven(2)) => 15
+    early !pass(minimum()) => 1
+    early !pass(flat()) => 2
+    early !reject() => 3
+    early !pass(output()) => 13
+    early !invalid() => 14
+    switch family() {
+        Option.none => 4
+        Option.some(code) => code
+    }
+}

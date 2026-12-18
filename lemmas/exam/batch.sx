@@ -1,0 +1,100 @@
+import circuit.{code, screen}
+import kernel.budget
+import scale.{fit, grid, meter, model, state, table}
+
+const top: usize = 3
+const ratio: usize = 20
+
+fn same(left: grid.Point, right: grid.Point) -> bool {
+    early left.tier.width != right.tier.width || left.tier.depth != right.tier.depth => false
+    left.data == right.data
+}
+
+fn lattice(point: grid.Point) -> Option<bool> {
+    for index in 0..(grid.count / 2) {
+        early same(point, grid.point(index * 2)?) => Option.some(true)
+    }
+    Option.some(false)
+}
+
+fn balance(gauge: &meter.Meter, fused: bool) -> bool {
+    const ledger = gauge.ledger
+    early ledger.exhausted || ledger.limit != fit.limit || ledger.used > fit.limit => false
+    const extra = gauge.extra
+    early extra.trial > extra.other || extra.other >= ledger.used => false
+    early fused != (extra.trial > 0) || fused != (extra.screen > 0) => false
+    early gauge.dense > fit.limit || gauge.scale > fit.limit || gauge.drift > fit.limit => false
+    early gauge.slot > fit.limit || extra.screen > fit.limit || extra.update > fit.limit => false
+    gauge.total() == ledger.used - extra.other
+}
+
+fn census(tally: table.Tally, fused: bool) -> Option<bool> {
+    early tally.tested > pick(fused, top, 0) || tally.kept > tally.tested => Option.none
+    early tally.kept != pick(tally.passed, 1, 0) => Option.none
+    early tally.index > screen.count || tally.passed != (tally.index < screen.count) => Option.none
+    let seen = code.create(128)
+    let ledger = budget.create(fit.limit)
+    const count = pick(fused, screen.count, 0)
+    for index in 0..count {
+        const graph = code.graph(index, &var ledger)?
+        const first = seen.fresh(&graph)
+        early index == tally.index && (!first || graph.key == 0) => Option.none
+    }
+    early seen.hits != tally.table[0] || seen.collisions != tally.table[1] => Option.none
+    Option.some(seen.bypassed == 0 && seen.bypassed == tally.table[2])
+}
+
+fn valid(outcome: &fit.Outcome) -> bool {
+    const row = &outcome.row
+    const point = row.point
+    const net = &outcome.net
+    early !net.live || net.shape.rows != model.rows || !same(net.point, point) => false
+    early net.point.screen != point.screen || net.shape.columns != point.tier.width || net.shape.depth != point.tier.depth => false
+    early net.weights.len() != point.tier.weights() || net.table.len() != grid.classes * point.tier.width => false
+    early !table.bounded(row.loss) || row.loss < 0.0 || !table.bounded(row.train) => false
+    early !balance(&row.meter, point.screen) => false
+    switch census(row.tally, point.screen) {
+        Option.none => false
+        Option.some(ok) => ok
+    }
+}
+
+pub fn read(corpus: &[u8], bytes: &[u8], index: usize, full: bool) -> Option<fit.Outcome> {
+    const point = grid.locate(index, full)?
+    early state.span(bytes)? != bytes.len() => Option.none
+    const hold = fit.source(corpus, fit.sample + 1, true)?
+    const outcome = state.read(bytes, &hold)?
+    const place = outcome.row.point
+    early !same(place, point) || place.screen != point.screen || !valid(&outcome) => Option.none
+    const cell = outcome.net.gains()
+    early outcome.row.tally.passed != (cell.graph.key != 0) => Option.none
+    const data = fit.source(corpus, point.data + 1, false)?
+    early outcome.row.identity[0] != grid.hash(&data) => Option.none
+    Option.some(outcome)
+}
+
+fn equal(left: &[f32], right: &[f32]) -> bool {
+    early left.len() != right.len() => false
+    for index in 0..left.len() {
+        early left[index].bits<u32>() != right[index].bits<u32>() => false
+    }
+    true
+}
+
+pub fn paired(left: &fit.Outcome, right: &fit.Outcome) -> bool {
+    const one = &left.row
+    const two = &right.row
+    early one.point.screen || !two.point.screen || !same(one.point, two.point) => false
+    const known = switch lattice(one.point) {
+        Option.none => false
+        Option.some(found) => found
+    }
+    early !known || !valid(left) || !valid(right) => false
+    early one.identity[0] != two.identity[0] || one.identity[1] != two.identity[1] => false
+    const base = one.meter.total()
+    const cost = two.meter.total()
+    early cost > base + base / ratio || cost < base - base / ratio => false
+    early two.tally.passed => true
+    early one.loss.bits<u32>() != two.loss.bits<u32>() || one.train.bits<u32>() != two.train.bits<u32>() => false
+    equal(&left.net.weights, &right.net.weights) && equal(&left.net.table, &right.net.table)
+}

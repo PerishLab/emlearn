@@ -1,0 +1,237 @@
+import kernel.{budget, scalar}
+import knee.curve
+
+pub const rounds: usize = 4096
+pub const tests: usize = 5
+const zero: f64 = 0.0
+const seed: u64 = 0x4331304300000001
+const rank: usize = 3892
+
+pub struct Test {
+    pub mean: f64
+    pub error: f64
+    lower: f64
+}
+
+Test : Copy {}
+
+Test : Self {
+    pub fn bound(self: &Self) -> Option<f64> {
+        early self.error == zero => Option.none
+        Option.some(self.lower)
+    }
+}
+
+pub struct Row {
+    pub change: curve.Change
+    pub parts: [Test; 5]
+    pub robust: bool
+}
+
+Row : Copy {}
+
+pub struct Report {
+    rows: Pool<Row>
+    pub active: usize
+    pub limit: f64
+}
+
+pub struct Duo {
+    pub hits: Row
+    pub gain: Row
+}
+
+Duo : Copy {}
+
+Duo : Self {
+    pub fn single(self: &Self) -> bool {
+        self.hits.change.literal && !self.gain.change.literal
+    }
+    pub fn joint(self: &Self) -> bool {
+        self.hits.change.literal && self.gain.change.literal
+    }
+    pub fn strict(self: &Self) -> bool {
+        self.hits.change.strict && self.gain.change.strict
+    }
+    pub fn robust(self: &Self) -> bool {
+        self.hits.robust && self.gain.robust
+    }
+}
+
+Report : Self {
+    pub fn pair(self: &Self, line: usize) -> Option<Duo> {
+        early line >= curve.count => Option.none
+        const pool = &self.rows
+        const whole = pool.all()
+        const rows = &pool[whole]
+        const index = line * curve.scores
+        Option.some(Duo { hits: rows[index], gain: rows[index + 1] })
+    }
+}
+
+struct Family {
+    draws: List<u8>
+    peaks: List<f64>
+    active: usize
+}
+
+fn create() -> Family {
+    let state = seed
+    const blank: u8 = 0
+    let draws = List.filled(rounds * curve.groups * curve.blocks, blank)
+    for turn in 0..rounds {
+        for group in 0..curve.groups {
+            const start = (group * rounds + turn) * curve.blocks
+            for block in 0..curve.blocks {
+                draws[start + block] = (scalar.advance(&var state) >> 58).as<u8>()
+            }
+        }
+    }
+    Family { draws, peaks: List.filled(rounds, zero), active: 0 }
+}
+
+fn contrast(delta: [f64; 3], part: usize) -> f64 {
+    early part == 0 => delta[1]
+    const left = pick(part <= 2, delta[0], -delta[0])
+    const right = pick(part % 2 == 1, delta[2], -delta[2])
+    2.0 * delta[1] - 3.0 * (left + right)
+}
+
+fn center(values: &var [f64]) -> Option<Test> {
+    const origin = values[0]
+    let sum = zero
+    for block in 0..curve.blocks {
+        sum = sum + (values[block] - origin)
+    }
+    const shift = sum / curve.blocks.as<f64>()
+    const mean = origin + shift
+    early !scalar.bounded(mean) => Option.none
+    let scale = zero
+    for block in 0..curve.blocks {
+        const distance = (values[block] - origin) - shift
+        values[block] = distance
+        scale = scalar.maximum(scale, scalar.absolute(distance))
+    }
+    early !scalar.bounded(scale) => Option.none
+    early scale == zero => Option.some(Test { mean, error: zero, lower: zero })
+    let squares = zero
+    for block in 0..curve.blocks {
+        squares = squares + scalar.square(values[block] / scale)
+    }
+    const error = scale * scalar.root(squares / (curve.blocks * (curve.blocks - 1)).as<f64>())
+    early error <= zero || !scalar.bounded(error) => Option.none
+    for block in 0..curve.blocks {
+        values[block] = values[block] / error
+    }
+    Option.some(Test { mean, error, lower: zero })
+}
+
+fn gains(data: &[f64], points: [usize; 4], offset: usize) -> [f64; 3] {
+    const stride = curve.groups * curve.blocks * curve.scores
+    let delta: [f64; 3] = [zero; 3]
+    for edge in 0..3 {
+        delta[edge] = data[points[edge + 1] * stride + offset] - data[points[edge] * stride + offset]
+    }
+    delta
+}
+
+Family : Self {
+    fn include(self: &var Self, group: usize, values: &[f64], ledger: &var budget.Budget) -> bool {
+        early !ledger.charge(rounds * (curve.blocks + 1)) => false
+        for turn in 0..rounds {
+            const start = (group * rounds + turn) * curve.blocks
+            let total = zero
+            for draw in 0..curve.blocks {
+                total = total + values[self.draws[start + draw].as<usize>()]
+            }
+            const value = total / curve.blocks.as<f64>()
+            early self.active > 0 && value <= self.peaks[turn] => continue
+            self.peaks[turn] = value
+        }
+        self.active += 1
+        true
+    }
+    fn measure(self: &var Self, data: &[f64], index: usize, ledger: &var budget.Budget) -> Option<Row> {
+        const line = index / curve.scores
+        const points = curve.points(line)?
+        const group = line / curve.slices % curve.groups
+        const base = group * curve.blocks * curve.scores + index % curve.scores
+        let changes: [f64; 3] = [zero; 3]
+        let edges: [[f64; 3]; 64] = [[zero; 3]; 64]
+        for block in 0..curve.blocks {
+            edges[block] = gains(data, points, base + block * curve.scores)
+            for edge in 0..3 {
+                changes[edge] = changes[edge] + edges[block][edge] / curve.blocks.as<f64>()
+            }
+        }
+        let parts = [Test { mean: zero, error: zero, lower: zero }; 5]
+        for part in 0..tests {
+            let values: [f64; 64] = [zero; 64]
+            for block in 0..curve.blocks {
+                values[block] = contrast(edges[block], part)
+            }
+            const result = center(&var values)?
+            parts[part] = result
+            early result.error > zero && !self.include(group, &values, ledger) => Option.none
+        }
+        const change = curve.describe(changes, ledger)?
+        Option.some(Row { change, parts, robust: false })
+    }
+    fn select(self: &var Self) -> f64 {
+        for step in 0..(rounds - rank + 1) {
+            const end = rounds - step - 1
+            let best = end
+            for slot in 0..end {
+                early self.peaks[slot] <= self.peaks[best] => continue
+                best = slot
+            }
+            const high = self.peaks[best]
+            self.peaks[best] = self.peaks[end]
+            self.peaks[end] = high
+        }
+        self.peaks[rank - 1]
+    }
+}
+
+Row : Self {
+    fn finish(self: &var Self, limit: f64) -> bool {
+        let robust = true
+        for part in 0..tests {
+            const test = self.parts[part]
+            const lower = test.mean - limit * test.error
+            early !scalar.bounded(lower) => false
+            robust = robust && test.error > zero && lower > zero
+            early test.error == zero => continue
+            self.parts[part] = Test { lower, ..test }
+        }
+        self.robust = robust
+        true
+    }
+}
+
+pub fn assess(data: &[f64], ledger: &var budget.Budget) -> Option<Report> {
+    early data.len() != curve.size || !ledger.charge(curve.size) => Option.none
+    for index in 0..curve.size {
+        early !scalar.bounded(data[index]) => Option.none
+    }
+    const length = curve.count * curve.scores
+    const draws = rounds * curve.groups * curve.blocks
+    const work = length * tests * curve.blocks * 6
+    early !ledger.charge(draws + work + rounds * (rounds - rank + 1)) => Option.none
+    let family = create()
+    let rows = Pool.new<Row>()
+    for index in 0..length {
+        const row = family.measure(data, index, ledger)?
+        const handle: Id<Row> = rows <- row
+        early handle.index() != index => Option.none
+    }
+    const limit = family.select()
+    const whole = rows.all()
+    let items = &var rows[whole]
+    for index in 0..length {
+        let row = items[index]
+        early !row.finish(limit) => Option.none
+        items[index] = row
+    }
+    Option.some(Report { rows, active: family.active, limit })
+}

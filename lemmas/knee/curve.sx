@@ -1,0 +1,40 @@
+import kernel.{budget, scalar}
+
+pub const groups: usize = 4
+pub const slices: usize = 8
+pub const blocks: usize = 64
+pub const scores: usize = 2
+pub const count: usize = 64
+pub const size: usize = 16384
+
+pub struct Change {
+    pub gains: [f64; 3]
+    pub literal: bool
+    pub strict: bool
+    pub ratio: bool
+}
+
+Change : Copy {}
+
+pub fn points(line: usize) -> Option<[usize; 4]> {
+    const arms: usize = 2
+    const levels: usize = 4
+    early line >= count => Option.none
+    const arm = line / (groups * slices)
+    const sweep = line % slices < levels
+    const fixed = line % levels
+    const first = arm + fixed * arms * pick(sweep, 1, levels)
+    const stride = arms * pick(sweep, levels, 1)
+    Option.some([first, first + stride, first + 2 * stride, first + 3 * stride])
+}
+
+pub fn describe(gains: [f64; 3], ledger: &var budget.Budget) -> Option<Change> {
+    early !ledger.charge(3) => Option.none
+    const middle = 2.0 * gains[1]
+    const sides = 3.0 * (gains[0] + gains[2])
+    const bound = 3.0 * (scalar.absolute(gains[0]) + scalar.absolute(gains[2]))
+    early !scalar.bounded(middle) || !scalar.bounded(bound) => Option.none
+    const literal = middle > 0.0 && middle >= sides
+    const strict = middle > 0.0 && middle >= bound
+    Option.some(Change { gains, literal, strict, ratio: sides > 0.0 })
+}
