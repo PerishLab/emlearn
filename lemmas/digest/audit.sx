@@ -124,6 +124,9 @@ Head : Self {
         pair.power(sum * 0.125)
     }
     pub fn dense(self: &var Self, data: &[u8]) -> bool {
+        self.update(data, zero + 1.0)
+    }
+    pub fn update(self: &var Self, data: &[u8], rate: f32) -> bool {
         early data.len() < 2 || !self.ledger.charge(data.len() * self.width * 768) => false
         early self.weights.len() < self.width * 256 || self.width < 8 => false
         let inputs = List.filled(self.width, zero)
@@ -140,7 +143,7 @@ Head : Self {
             for offset in 0..(self.width * 256) {
                 const hit: f32 = pick(offset % 256 == data[row].as<usize>(), 1.0, zero)
                 const step = inputs[offset / 256] * (hit - scores[offset % 256] / total) / self.width.as<f32>()
-                const value = self.weights[offset] + step
+                const value = self.weights[offset] + step * rate
                 early !pair.bounded(value) => false
                 self.weights[offset] = value
             }

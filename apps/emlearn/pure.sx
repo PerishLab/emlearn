@@ -1,7 +1,104 @@
-import archive.infer
+import archive.{format, infer, map}
+import bench.{book, cache}
+import digest.{audit, history, latch}
 import kernel.budget
-import stack.layer
+import stack.{hammer, layer}
+import tensor.pocket
 
 pub fn run(shape: layer.Shape, pass: layer.Pass, ledger: &var budget.Budget) -> bool {
     infer.run(shape, pass, ledger)
+}
+
+const zero: f32 = 0.0
+
+pub view Disk {
+    pub flat: layer.Shape
+    pub weights: &var [f32]
+    pub mass: &var [f32]
+    pub entries: &var [pocket.Entry]
+    pub records: &var [format.Record]
+    pub tree: &history.Tree
+}
+
+pub view Update {
+    pub dense: &var [f32]
+    pub sites: &var [hammer.Site]
+    pub ledger: &var budget.Budget
+}
+
+Disk : Self {
+    pub fn learn(self: &var Self, slot: usize, input: latch.Input, update: Update) -> Option<latch.Round> {
+        const shape = book.shape(self.flat.columns == 16)
+        const width = shape.columns
+        const size = book.size(0, shape)
+        early update.dense.len() != size => Option.none
+        for index in 0..pick(slot == 0, 1, 0) {
+            update.dense[..size].copy(&self.weights[..size])
+        }
+        const start = book.count(0, shape)
+        const empty: [usize; 1] = [0]
+        const base = self.tree.count()
+        let head = audit.Head { width, weights: &var update.dense[start..], mass: &empty, ledger: update.ledger, entries: self.entries }
+        early !head.update(input.data, zero + 0.125) => Option.none
+        latch.ingest(input, latch.Store { weights: &var self.mass[base..], entries: self.entries, sites: update.sites }, slot, update.ledger)
+    }
+    pub fn pack(self: &var Self, sites: &[hammer.Site], target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+        early !format.capture(self.flat, self.entries, sites, self.records) => Option.none
+        const model = format.Model { shape: self.flat, weights: self.weights, deltas: self.mass, entries: self.entries, records: self.records }
+        model.pack(target, ledger)
+    }
+    pub fn reload(self: &var Self, raw: &[u8], ledger: &var budget.Budget) -> Option<bool> {
+        const flat = format.unpack(raw, format.Target { weights: self.weights, deltas: self.mass, entries: self.entries, records: self.records }, ledger)?
+        Option.some(flat.rows == self.flat.rows)
+    }
+    pub fn check(self: &Self) -> Option<map.Trace> {
+        const truth: [bool; 1] = [false]
+        let model = format.Model { shape: self.flat, weights: self.weights, deltas: self.mass, entries: self.entries, records: self.records }
+        const lens = map.Lens { model, truth: &truth }
+        lens.trace()
+    }
+    pub fn seed(self: &Self, weights: &var [f32]) -> bool {
+        const shape = book.shape(self.flat.columns == 16)
+        early weights.len() != book.size(3, shape) || !cache.seed(weights, shape) => false
+        const start = book.count(0, shape)
+        const stop = book.size(0, shape)
+        weights[book.count(3, shape)..].copy(&self.weights[start..stop])
+        true
+    }
+    pub fn project(self: &var Self) -> bool {
+        const start = self.tree.count()
+        const width = self.flat.columns
+        early self.mass[start] == zero => true
+        latch.restore(&self.mass[start..], self.entries, width)
+    }
+    pub fn test(self: &Self, test: book.Test, dense: &[f32], ledger: &var budget.Budget) -> Option<book.Result> {
+        const shape = book.shape(self.flat.columns == 16)
+        const size = book.size(0, shape)
+        const start = self.tree.count()
+        const stop = start + pick(dense.len() == 0, latch.size, 0)
+        const net = book.Net { kind: 0, shape, weights: dense, entries: self.entries, tree: self.tree }
+        let state = net.create(512)
+        early dense.len() != 0 => net.test(test, &var state, book.Run { weights: &self.mass[start..stop], ledger })
+        const base = book.Net { kind: 0, shape, weights: &self.weights[..size], entries: self.entries, tree: self.tree }
+        base.test(test, &var state, book.Run { weights: &self.mass[start..stop], ledger })
+    }
+}
+
+pub fn tree(count: usize) -> Pool<pocket.Entry> {
+    let pool = Pool.new<pocket.Entry>()
+    for index in 0..count {
+        const item: Id<pocket.Entry> = pool <- pocket.Entry { left: 0, right: 0, extra: 0, depth: 1, grade: 0, weight: zero }
+        early item.index() != index => break
+    }
+    pool
+}
+
+pub fn table(count: usize) -> Pool<format.Record> {
+    const one: f32 = 1.0
+    let pool = Pool.new<format.Record>()
+    for index in 0..count {
+        const item: Id<format.Record> = pool <- format.Record { scale: one, ratio: one, peak: 1, turns: 0, frozen: false, channel: 0 }
+        early item.index() != index => break
+    }
+    pool
 }

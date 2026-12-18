@@ -1,5 +1,5 @@
 import bench.{arena, cache, recall}
-import digest.{history, model, score}
+import digest.{history, latch, model, score}
 import kernel.budget
 import stack.{chain, layer, step}
 import tensor.{code, pair, pocket}
@@ -21,11 +21,17 @@ view Output {
     ledger: &var budget.Budget
 }
 
-struct State {
+pub struct State {
     native: model.State
     linear: chain.State
     gate: arena.Memory
     focus: cache.Cache
+}
+
+State : Self {
+    fn length(self: &Self) -> usize {
+        self.focus.length
+    }
 }
 
 pub fn shape(full: bool) -> layer.Shape {
@@ -68,8 +74,107 @@ fn check(result: Option<usize>) -> bool {
     }
 }
 
+pub view Run {
+    pub weights: &[f32]
+    pub ledger: &var budget.Budget
+}
+
+pub view Test {
+    pub data: &[u8]
+    pub labels: &[u8]
+    pub blind: &[u8]
+}
+
+pub struct Result {
+    pub rate: f32
+    pub blind: f32
+    pub hash: u32
+    pub state: usize
+}
+
+Result : Copy {}
+
+pub view Line {
+    pub data: &[u8]
+    pub ledger: &var budget.Budget
+}
+
+view Pass {
+    data: &[u8]
+    ledger: &var budget.Budget
+    state: &var State
+    bank: &var score.State
+    scores: &var [f32]
+}
+
+fn label(bytes: &[u8]) -> Option<usize> {
+    early bytes.len() == 0 || bytes.len() > 2 => Option.none
+    early bytes.len() == 1 => Option.some(bytes[0].as<usize>())
+    Option.some(bytes[0].as<usize>() * 256 + bytes[1].as<usize>())
+}
+
 Net : Self {
-    fn create(self: &Self, rows: usize) -> State {
+    fn read(self: &Self, pass: Pass, prefix: bool) -> bool {
+        const width = self.shape.columns
+        let inputs = List.filled(width, zero)
+        let deltas = List.filled(width, zero)
+        let outputs = List.filled(width, zero)
+        const weights = &self.weights[count(self.kind, self.shape)..]
+        const data = pass.data
+        for index in 0..data.len() {
+            const byte = data[index]
+            early !code.encode(byte, &var inputs, &var deltas) => false
+            for lane in 0..pick(self.kind == 3, width / 2, 0) {
+                const phase = pass.state.length().as<f32>() / (lane + 1).as<f32>()
+                inputs[2 * lane] = inputs[2 * lane] + pair.sine(phase) * 0.25
+                inputs[2 * lane + 1] = inputs[2 * lane + 1] + pair.turn(phase) * 0.25
+            }
+            early !self.single(pass.state, recall.Batch { inputs: &inputs, deltas: &deltas, outputs: &var outputs, ledger: pass.ledger }) => false
+            early prefix => continue
+            early !pass.bank.predict(byte, score.Head { tree: self.tree, weights, inputs: &outputs, scores: pass.scores }, pass.ledger) => false
+        }
+        true
+    }
+    pub fn feed(self: &Self, state: &var State, line: Line) -> bool {
+        let bank = score.create(false, false)
+        let scores = List.filled(256, zero)
+        self.kind == 3 && self.read(Pass { data: line.data, ledger: line.ledger, state, bank: &var bank, scores: &var scores }, true)
+    }
+    pub fn test(self: &Self, test: Test, state: &var State, run: Run) -> Option<Result> {
+        let bank = score.create(self.kind == 0, self.shape.columns == 16)
+        let scores = List.filled(256, zero)
+        const prefix = state.focus.length
+        let start: usize = 0
+        let offset: usize = 0
+        let hits: usize = 0
+        let total: usize = 0
+        let hash: u32 = 2166136261
+        loop {
+            early start >= test.data.len() => break
+            const stop = latch.end(test.data, start)
+            early stop <= start || stop - start > 512 => Option.none
+            const data = &test.data[start..stop]
+            state.native.reset()
+            state.focus.length = prefix
+            bank.clear()
+            early !self.read(Pass { data, ledger: run.ledger, state, bank: &var bank, scores: &var scores }, false) => Option.none
+            const token = latch.predict(data, run.weights, run.ledger)?
+            const answer = pick(token == 0, step.choice(&scores), token)
+            hash = (hash ^ answer.as<u32>()) * 16777619
+            early offset >= test.labels.len() => Option.none
+            const end = latch.end(test.labels, offset)
+            const value = label(&test.labels[offset..end])?
+            hits += pick(value == answer, 1, 0)
+            total += 1
+            start = stop + 1
+            offset = end + 1
+        }
+        early total == 0 || offset < test.labels.len() => Option.none
+        const size = pick(prefix == 0, (self.bytes(512) + 3) / 4, prefix * self.shape.depth * state.focus.span * 2)
+        const measured = self.measure(test.blind, 64, run.ledger)?
+        Option.some(Result { rate: hits.as<f32>() * 100.0 / total.as<f32>(), blind: measured[0], hash, state: size })
+    }
+    pub fn create(self: &Self, rows: usize) -> State {
         const width = self.shape.columns
         const depth = self.shape.depth
         State { native: model.create(pick(self.kind == 0, depth, 0), width), linear: chain.create(pick(self.kind == 1, depth, 0), width), gate: arena.create(pick(self.kind == 2, depth, 0), width), focus: cache.create(pick(self.kind == 3, depth, 0), rows, width) }

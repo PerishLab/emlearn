@@ -1,10 +1,11 @@
 import archive.format
 import bench.{book, page, study}
 import device.engine
-import digest.{audit, history}
+import digest.{audit, history, latch}
 import file
 import kernel.budget
 import mode
+import pure
 import stack.chain
 import stream.prose
 
@@ -212,4 +213,110 @@ pub fn cycle(path: &[u8]) -> Option<bool> {
     let fit = study.Fit { shape, tree: &tree, weights: &var weights[..span], entries: &var entries[entries.all()], sites: &var sites[sites.all()], ledger: &var ledger }
     let group = study.Group { base: &base, clean: &clean[clean.all()], full: &var full[full.all()], burst: &var burst[burst.all()], dense: &var dense }
     drive(&var fit, &var group, &target[..size])
+}
+
+view Job {
+    path: &[u8]
+    raw: &var [u8]
+    dense: &var [f32]
+    trial: &var page.Trial
+    ledger: &var budget.Budget
+}
+
+fn train(disk: &var pure.Disk, job: Job) -> Option<bool> {
+    let target = List.filled(4096, blank)
+    const length = file.argument(3, &var target)?
+    const path = &target[..length]
+    early path == job.path => Option.none
+    let valid = List.filled(mode.limit, blank)
+    const count = load(9, &var valid, job.ledger)?
+    let data = List.filled(65536, blank)
+    let sites = mode.marks(disk.entries.len())
+    for index in 0..5 {
+        const bytes = load(4 + index.as<i64>(), &var data, job.ledger)?
+        const input = latch.Input { data: &data[..bytes], valid: &valid[..count] }
+        const row = disk.learn(index, input, pure.Update { dense: job.dense, sites: &var sites[sites.all()], ledger: job.ledger })?
+        job.trial.record(index, row)
+    }
+    for index in 0..data.len() {
+        data[index] = blank
+    }
+    const size = disk.pack(&sites[sites.all()], job.raw, job.ledger)?
+    early size != job.raw.len() || !file.save(path, job.raw) => Option.none
+    let copy = List.filled(mode.limit * 4, blank)
+    const bytes = file.load(path, &var copy)?
+    early job.raw != &copy[..bytes] => Option.none
+    early !disk.reload(&copy[..bytes], job.ledger)? => Option.none
+    const saved = disk.pack(&sites[sites.all()], job.raw, job.ledger)?
+    Option.some(saved == bytes && job.raw == &copy[..bytes])
+}
+
+fn focus(disk: &pure.Disk, test: book.Test, trial: &var page.Trial, ledger: &var budget.Budget) -> Option<bool> {
+    const shape = book.shape(disk.flat.columns == 16)
+    let weights = List.filled(book.size(3, shape), zero)
+    early !disk.seed(&var weights) => Option.none
+    const net = book.Net { kind: 3, shape, weights: &weights, entries: disk.entries, tree: disk.tree }
+    const empty = &weights[..0]
+    let state = net.create(512)
+    trial.scores[3] = net.test(test, &var state, book.Run { weights: empty, ledger })?
+    let total: usize = 0
+    for index in 0..5 {
+        total += trial.rows[index].bytes
+    }
+    let full = net.create(total + 512)
+    let data = List.filled(65536, blank)
+    for index in 0..5 {
+        const bytes = load(4 + index.as<i64>(), &var data, ledger)?
+        early bytes != trial.rows[index].bytes => Option.none
+        early !net.feed(&var full, book.Line { data: &data[..bytes], ledger }) => Option.none
+        for offset in 0..bytes {
+            data[offset] = blank
+        }
+    }
+    trial.scores[4] = net.test(test, &var full, book.Run { weights: empty, ledger })?
+    Option.some(true)
+}
+
+fn evaluate(disk: &var pure.Disk, dense: &[f32], trial: &var page.Trial, ledger: &var budget.Budget) -> Option<bool> {
+    const trace = disk.check()?
+    trial.chat = trace.chat
+    early trace.chat != 0 || !disk.project() => Option.none
+    const index: i64 = pick(dense.len() == 0, 3, 10)
+    let blind = List.filled(mode.limit, blank)
+    let data = List.filled(mode.limit, blank)
+    let labels = List.filled(mode.limit, blank)
+    const size = load(index, &var blind, ledger)?
+    const left = load(index + 1, &var data, ledger)?
+    const right = load(index + 2, &var labels, ledger)?
+    const test = book.Test { data: &data[..left], labels: &labels[..right], blind: &blind[..size] }
+    trial.scores[1] = disk.test(test, &dense[..0], ledger)?
+    early dense.len() == 0 => Option.some(true)
+    trial.scores[0] = disk.test(test, &disk.weights[..dense.len()], ledger)?
+    trial.scores[2] = disk.test(test, dense, ledger)?
+    focus(disk, test, trial, ledger)
+}
+
+pub fn absorb(path: &[u8], full: bool) -> Option<bool> {
+    let ledger = budget.create(1000000000000)
+    let raw = List.filled(mode.limit * 4, blank)
+    const size = file.load(path, &var raw)?
+    const flat = format.header(&raw[..size])?
+    const shape = book.shape(flat.columns == 16)
+    early flat.columns != shape.columns || flat.depth != shape.depth => Option.none
+    const count = flat.depth * flat.columns
+    let weights = List.filled(flat.depth * flat.stride(), zero)
+    let mass = List.filled(flat.rows * flat.columns, zero)
+    let entries = mode.tree(count)
+    let records = mode.table(count)
+    const loaded = format.unpack(&raw[..size], format.Target { weights: &var weights, deltas: &var mass, entries: &var entries[entries.all()], records: &var records[records.all()] }, &var ledger)?
+    const tree = page.restore(loaded, &weights, &mass, &var ledger)?
+    early tree.count() + latch.size > mass.len() => Option.none
+    let disk = pure.Disk { flat, weights: &var weights, mass: &var mass, entries: &var entries[entries.all()], records: &var records[records.all()], tree: &tree }
+    let dense = List.filled(pick(full, book.size(0, shape), 0), zero)
+    let trial = page.create()
+    early full && !train(&var disk, Job { path, raw: &var raw[..size], dense: &var dense, trial: &var trial, ledger: &var ledger })? => Option.none
+    early !evaluate(&var disk, &dense, &var trial, &var ledger)? => Option.none
+    let line = List.filled(4096, blank)
+    const length = trial.show(&raw[..size], &var line, full)?
+    Option.some(mode.write(&line[..length]))
 }

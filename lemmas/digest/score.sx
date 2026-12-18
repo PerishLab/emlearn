@@ -64,6 +64,19 @@ Blend : Self {
 }
 
 State : Self {
+    pub fn clear(self: &var Self) {
+        self.reset()
+        self.ring.reset()
+        for index in 0..13 {
+            self.path[index] = 0
+        }
+        for index in 0..self.blend.prior.len() {
+            self.blend.prior[index] = zero
+        }
+        for index in 0..self.bytes.len() {
+            self.bytes[index] = blank
+        }
+    }
     pub fn size(self: &Self) -> usize {
         self.bytes.len() + 15 * 8 + self.ring.size() + (self.blend.prior.len() + self.blend.share.len()) * 4
     }
