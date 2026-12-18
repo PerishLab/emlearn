@@ -65,7 +65,7 @@ fn help() -> i64 {
     early !mode.put("emlearn ruminate BASE_ARCHIVE OUT_ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8\n") => 1
     early !mode.put("emlearn read ARCHIVE TRAIN_UTF8 VAL_UTF8 BLIND_UTF8 LONG_UTF8 [full|micro]\nemlearn read ARCHIVE BLIND_UTF8 LONG_UTF8\n") => 1
     early !mode.put("emlearn EXPR\nEXPR = 1 | a..z | E(EXPR,EXPR)\nE(a,b) = exp(a) - ln(b). Real expressions only. All requirements apply.\nMaximum depth 64, 4095 input bytes, 512 nodes. Try E(1,x).\nemlearn inspect ARCHIVE\nemlearn infer ARCHIVE AUDIO IMAGE SYMBOL\nemlearn train ARCHIVE AUDIO IMAGE SYMBOL\n") => 1
-    early !mode.put("emlearn scale ARCHIVE WAV PGM TXT full|micro\nemlearn grid CORPUS_UTF8 TABLE_TSV CLOCK_TSV STATE_BIN full|small|POINT\nemlearn grid CORPUS_UTF8 STATE_BIN TABLE_TSV check\nemlearn map ARCHIVE BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn bench ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT [MASKED_WAV MASKED_PGM MASKED_TXT] TRAP_WAV TRAP_PGM TRAP_TXT\n") => 1
+    early !mode.put("emlearn law GRID_TSV REPORT_TSV\nemlearn scale ARCHIVE WAV PGM TXT full|micro\nemlearn grid CORPUS_UTF8 TABLE_TSV CLOCK_TSV STATE_BIN full|small|POINT\nemlearn grid CORPUS_UTF8 STATE_BIN TABLE_TSV check\nemlearn map ARCHIVE BLIND_WAV BLIND_PGM BLIND_TXT TRAP_WAV TRAP_PGM TRAP_TXT\nemlearn bench ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT [MASKED_WAV MASKED_PGM MASKED_TXT] TRAP_WAV TRAP_PGM TRAP_TXT\n") => 1
     early !mode.put("emlearn write ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT\nemlearn recall ARCHIVE TRAIN_WAV TRAIN_PGM TRAIN_TXT BLIND_WAV BLIND_PGM BLIND_TXT\nemlearn patch BASE PATCHED ST_WAV ST_PGM ST_TXT TE_WAV TE_PGM TE_TXT BL_WAV BL_PGM BL_TXT [shift|raw]\n") => 1
     0
 }
@@ -146,6 +146,7 @@ fn command() -> Option<i64> {
     early (count == 11 || count == 6) && action == "immune" => Option.some(mode.ready(file.guard(archive, count == 11)))
     early (count == 10 || count == 6) && action == "bridge" => Option.some(mode.ready(patch.bridge(archive, count == 10)))
     early (count == 4 || count == 6) && action == "circuit" => Option.some(mode.ready(circuit(archive, count)))
+    early count == 4 && action == "law" => Option.some(mode.ready(file.law(archive)))
     early count == 4 => Option.none
     early (count == 13 || count == 6) && action == "absorb" => Option.some(mode.ready(read.absorb(archive, count == 13)))
     early count == 7 && action == "ruminate" => Option.some(mode.ready(read.cycle(archive)))

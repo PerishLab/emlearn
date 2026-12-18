@@ -1,0 +1,107 @@
+import curve.{base, data, model}
+import kernel.budget
+
+pub struct Result {
+    pub values: [f64; 7]
+    pub trace: Trace
+    pub done: bool
+    pub edge: bool
+    pub rank: bool
+}
+
+Result : Copy {}
+
+pub struct Trace {
+    pub loss: f64
+    pub next: f64
+    pub level: f64
+    pub point: [f64; 4]
+    pub row: usize
+    pub column: usize
+}
+
+Trace : Copy {}
+
+Result : Self {
+    pub fn predict(self: &Self, row: usize, column: usize, ledger: &var budget.Budget) -> Option<f64> {
+        early row == 0 || column == 0 => Option.none
+        early row > 9007199254740992 || column > 9007199254740992 || !base.charge(ledger, 2) => Option.none
+        const x = base.log(row.as<f64>() / self.trace.row.as<f64>())
+        const z = base.log(column.as<f64>() / self.trace.column.as<f64>())
+        const left = self.trace.point[0] - self.trace.point[2] * x
+        const right = self.trace.point[1] - self.trace.point[3] * z
+        base.predict(self.trace.level, left, right, ledger)
+    }
+}
+
+fn start(index: usize) -> [f64; 4] {
+    const left: [f64; 4] = [-3.0, 0.0, -3.0, 0.0]
+    const right: [f64; 4] = [-3.0, 0.0, 0.0, -3.0]
+    const rates: [f64; 2] = [0.125, 1.0]
+    [left[index / 4], right[index / 4], rates[(index / 2) % 2], rates[index % 2]]
+}
+
+fn reduce(rate: f64) -> f64 {
+    early rate * 0.25 < 1.0e-12 => 1.0e-12
+    rate * 0.25
+}
+
+fn accept(state: &var model.State, next: model.State, rate: &var f64) -> bool {
+    early state.loss <= next.loss => false
+    *state = next
+    *rate = reduce(*rate)
+    true
+}
+
+fn search(sample: &data.Sample, index: usize, ledger: &var budget.Budget) -> Option<model.State> {
+    early !base.charge(ledger, 1) => Option.none
+    let state = model.project(sample, start(index), ledger)?
+    let rate = 0.001
+    for step in 0..128 {
+        early state.done() || 1.0e12 < rate => break
+        const point = state.step(rate, ledger)?
+        const next = model.project(sample, point, ledger)?
+        early accept(&var state, next, &var rate) => continue
+        rate = rate * 8.0
+    }
+    Option.some(state)
+}
+
+fn choose(best: &var model.State, other: model.State, second: &var f64) {
+    early 0.0 <= *second && *second <= other.loss
+    *second = other.loss
+    early best.loss <= other.loss
+    *second = best.loss
+    *best = other
+}
+
+fn restore(state: &model.State, left: f64, right: f64) -> Option<[f64; 7]> {
+    const h = state.level
+    const alpha = state.point[2]
+    const beta = state.point[3]
+    const floor = base.power(h)
+    const first = base.power((h + state.point[0]) + alpha * base.log(left))
+    const second = base.power((h + state.point[1]) + beta * base.log(right))
+    early !base.positive(floor) || !base.positive(first) || !base.positive(second) => Option.none
+    const sum = alpha + beta
+    const values: [f64; 7] = [floor, first, alpha, second, beta, beta / sum, alpha / sum]
+    Option.some(values)
+}
+
+pub fn solve(table: &data.Table, weights: &[usize], ledger: &var budget.Budget) -> Option<Result> {
+    let sample = data.Sample { x: [0.0; data.capacity], z: [0.0; data.capacity], y: [0.0; data.capacity], mass: [0.0; data.capacity], count: 0, total: 0.0 }
+    const plan = table.prepare(weights, &var sample, ledger)?
+    let best = search(&sample, 0, ledger)?
+    let second = -1.0
+    for index in 1..16 {
+        const other = search(&sample, index, ledger)?
+        choose(&var best, other, &var second)
+    }
+    early !base.charge(ledger, weights.len() + 8) => Option.none
+    const values = restore(&best, table.rows[plan.origin].as<f64>(), table.columns[plan.offset].as<f64>())?
+    const pivot = best.pivot(ledger)?
+    const varied = table.changes(weights)
+    const full = varied && 1.0e-10 < pivot
+    const trace = Trace { loss: best.loss, next: second, level: best.level, point: best.point, row: table.rows[plan.origin], column: table.columns[plan.offset] }
+    Option.some(Result { values, trace, done: best.done(), edge: best.edge(), rank: full })
+}

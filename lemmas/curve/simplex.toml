@@ -1,0 +1,10 @@
+schema = "simplex.lemma/v1"
+
+[lemma]
+scope = "perish"
+name = "curve"
+version = "0.1.0"
+channel = "stable"
+
+[deps]
+kernel = { workspace = true }

@@ -1,0 +1,156 @@
+import curve.{base, data}
+import kernel.{budget, scalar, tile}
+
+pub struct State {
+    pub point: [f64; 4]
+    pub level: f64
+    pub loss: f64
+    pub matrix: [f64; 16]
+    pub slopes: [f64; 4]
+}
+
+State : Copy {}
+
+fn evaluate(sample: &data.Sample, point: &[f64], index: usize, row: &var [f64]) {
+    const x = sample.x[index]
+    const z = sample.z[index]
+    const p = base.power(point[0] - point[2] * x)
+    const q = base.power(point[1] - point[3] * z)
+    const sum = (1.0 + p) + q
+    row[0] = p / sum
+    row[1] = q / sum
+    row[2] = (0.0 - x) * row[0]
+    row[3] = (0.0 - z) * row[1]
+    row[4] = base.log(sum) - sample.y[index]
+}
+
+pub fn project(sample: &data.Sample, point: [f64; 4], ledger: &var budget.Budget) -> Option<State> {
+    early !base.charge(ledger, 1 + 2 * sample.count) => Option.none
+    let cache = [0.0; 640]
+    let mean = [0.0; 5]
+    for index in 0..sample.count {
+        const start = index * 5
+        evaluate(sample, &point, index, &var cache[start..(start + 5)])
+        for slot in 0..5 {
+            mean[slot] = mean[slot] + sample.mass[index] * cache[start + slot]
+        }
+    }
+    for slot in 0..5 {
+        mean[slot] = mean[slot] / sample.total
+    }
+    let state = State { point, level: 0.0 - mean[4], loss: 0.0, matrix: [0.0; 16], slopes: [0.0; 4] }
+    for index in 0..sample.count {
+        const start = index * 5
+        for slot in 0..5 {
+            cache[start + slot] = cache[start + slot] - mean[slot]
+        }
+        state.add(&cache[start..(start + 5)], sample.mass[index])
+    }
+    state.loss = (state.loss / sample.total) * 0.5
+    for index in 0..4 {
+        state.slopes[index] = state.slopes[index] / sample.total
+    }
+    for index in 0..16 {
+        state.matrix[index] = state.matrix[index] / sample.total
+    }
+    early !scalar.bounded(state.loss) => Option.none
+    Option.some(state)
+}
+
+fn lower(index: usize) -> f64 {
+    early index < 2 => -16.0
+    0.015625
+}
+
+fn upper(index: usize) -> f64 {
+    early index < 2 => 16.0
+    4.0
+}
+
+fn clip(value: f64, index: usize) -> f64 {
+    early value < lower(index) => lower(index)
+    early upper(index) < value => upper(index)
+    value
+}
+
+State : Self {
+    fn add(self: &var Self, row: &[f64], mass: f64) {
+        self.loss = self.loss + mass * (row[4] * row[4])
+        for index in 0..4 {
+            self.slopes[index] = self.slopes[index] + mass * (row[index] * row[4])
+            for column in 0..(index + 1) {
+                const slot = 4 * index + column
+                self.matrix[slot] = self.matrix[slot] + mass * (row[index] * row[column])
+            }
+        }
+    }
+    fn fixed(self: &Self, index: usize) -> bool {
+        early self.point[index] == lower(index) => 0.0 <= self.slopes[index]
+        self.point[index] == upper(index) && self.slopes[index] <= 0.0
+    }
+    pub fn edge(self: &Self) -> bool {
+        for index in 0..4 {
+            early self.point[index] == lower(index) || self.point[index] == upper(index) => true
+        }
+        false
+    }
+    fn scale(self: &Self, index: usize) -> f64 {
+        const value = scalar.root(self.matrix[5 * index])
+        early value < 1.0e-8 => 1.0e-8
+        value
+    }
+    pub fn done(self: &Self) -> bool {
+        for index in 0..4 {
+            early self.fixed(index) => continue
+            early 1.0e-10 < scalar.absolute(self.slopes[index] / self.scale(index)) => false
+        }
+        true
+    }
+    pub fn pivot(self: &Self, ledger: &var budget.Budget) -> Option<f64> {
+        early !base.charge(ledger, 16) => Option.none
+        let weights = [0.0; 16]
+        let sizes = [0.0; 4]
+        for index in 0..4 {
+            early self.matrix[5 * index] <= 0.0 => Option.some(0.0)
+            sizes[index] = scalar.root(self.matrix[5 * index])
+            for column in 0..(index + 1) {
+                const slot = index * 4 + column
+                weights[slot] = self.matrix[slot] / (sizes[index] * sizes[column])
+            }
+        }
+        const block = tile.Tile { weights, ridge: 0.0 }
+        const right = [0.0; 4]
+        let answer = [0.0; 4]
+        early ledger.remaining() < 24 => Option.none
+        const pivot = block.solve(&right, &var answer, ledger)
+        Option.some(pivot)
+    }
+    pub fn step(self: &Self, rate: f64, ledger: &var budget.Budget) -> Option<[f64; 4]> {
+        early !base.charge(ledger, 16) => Option.none
+        let weights = [0.0; 16]
+        let right = [0.0; 4]
+        for index in 0..4 {
+            weights[5 * index] = 1.0
+            early self.fixed(index) => continue
+            const norm = self.scale(index)
+            right[index] = (0.0 - self.slopes[index]) / norm
+            for column in 0..(index + 1) {
+                early self.fixed(column) => continue
+                const slot = index * 4 + column
+                weights[slot] = self.matrix[slot] / (norm * self.scale(column))
+            }
+            weights[5 * index] = weights[5 * index] + rate
+        }
+        const block = tile.Tile { weights, ridge: 0.0 }
+        let delta = [0.0; 4]
+        early ledger.remaining() < 24 => Option.none
+        early block.solve(&right, &var delta, ledger) <= 0.0 => Option.none
+        let point = [0.0; 4]
+        for index in 0..4 {
+            const next = self.point[index] + delta[index] / self.scale(index)
+            early !scalar.bounded(next) => Option.none
+            point[index] = clip(next, index)
+        }
+        Option.some(point)
+    }
+}

@@ -1,0 +1,91 @@
+import kernel.{budget, scalar}
+
+fn balance(flag: bool, mantissa: &var f64, exponent: &var i64) {
+    early !flag
+    *mantissa = (*mantissa) * 0.5
+    *exponent = (*exponent) + 1
+}
+
+fn kernel(mantissa: f64) -> f64 {
+    const ratio = (mantissa - 1.0) / (mantissa + 1.0)
+    const pair = ratio * ratio
+    let series = 1.0 / 19.0
+    series = (1.0 / 17.0) + pair * series
+    series = (1.0 / 15.0) + pair * series
+    series = (1.0 / 13.0) + pair * series
+    series = (1.0 / 11.0) + pair * series
+    series = (1.0 / 9.0) + pair * series
+    series = (1.0 / 7.0) + pair * series
+    series = (1.0 / 5.0) + pair * series
+    series = (1.0 / 3.0) + pair * series
+    series = 1.0 + pair * series
+    2.0 * ratio * series
+}
+
+pub fn log(value: f64) -> f64 {
+    const raw = value.bits<u64>()
+    let exponent = ((raw >> 52) & 0x7ff).as<i64>() - 1023
+    let mantissa = ((raw & 0x000fffffffffffff) | 0x3ff0000000000000).bits<f64>()
+    balance(1.4142135623730951 < mantissa, &var mantissa, &var exponent)
+    const count = exponent.as<f64>()
+    (count * 1.9082149292705877e-10 + kernel(mantissa)) + count * 0.6931471803691238
+}
+
+pub fn positive(value: f64) -> bool {
+    scalar.bounded(value) && 2.2250738585072014e-308 <= value
+}
+
+pub fn charge(ledger: &var budget.Budget, cost: usize) -> bool {
+    early ledger.remaining() < cost => false
+    ledger.charge(cost)
+}
+
+fn floor(value: f64) -> f64 {
+    early scalar.missing(value) || !scalar.bounded(value) => value
+    early 4503599627370496.0 <= scalar.absolute(value) => value
+    const whole = value.as<i64>().as<f64>()
+    early value < whole => whole - 1.0
+    whole
+}
+
+fn scale(exponent: i64) -> f64 {
+    const biased = (exponent + 1023).as<u64>()
+    (biased << 52).bits<f64>()
+}
+
+fn series(reduced: f64) -> f64 {
+    let tail = (1.0 / 39916800.0) + reduced * (1.0 / 479001600.0)
+    tail = (1.0 / 3628800.0) + reduced * tail
+    tail = (1.0 / 362880.0) + reduced * tail
+    tail = (1.0 / 40320.0) + reduced * tail
+    tail = (1.0 / 5040.0) + reduced * tail
+    tail = (1.0 / 720.0) + reduced * tail
+    tail = (1.0 / 120.0) + reduced * tail
+    tail = (1.0 / 24.0) + reduced * tail
+    tail = (1.0 / 6.0) + reduced * tail
+    tail = 0.5 + reduced * tail
+    tail = 1.0 + reduced * tail
+    1.0 + reduced * tail
+}
+
+pub fn power(value: f64) -> f64 {
+    early scalar.missing(value) => value
+    early 709.782712893384 < value => scalar.infinity()
+    early value < -745.133219101941 => 0.0
+    const steps = floor(value * 1.4426950408889634 + 0.5)
+    const reduced = (value - steps * 0.6931471803691238) - steps * 1.9082149292705877e-10
+    const total = steps.as<i64>()
+    const split: i64 = total / 2
+    (series(reduced) * scale(split)) * scale(total - split)
+}
+
+pub fn predict(base: f64, left: f64, right: f64, ledger: &var budget.Budget) -> Option<f64> {
+    early !charge(ledger, 4) => Option.none
+    const p = power(left)
+    const q = power(right)
+    const sum = (1.0 + p) + q
+    early !positive(p) || !positive(q) || !positive(sum) => Option.none
+    const value = power(base + log(sum))
+    early !positive(value) => Option.none
+    Option.some(value)
+}

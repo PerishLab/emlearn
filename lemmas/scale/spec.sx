@@ -13,15 +13,8 @@ fn missing(value: Option<grid.Point>) -> bool {
     }
 }
 
-fn refused(value: Option<usize>) -> bool {
-    switch value {
-        Option.none => true
-        Option.some(size) => size != size
-    }
-}
-
 fn lattice() -> Option<bool> {
-    early !missing(grid.point(grid.count)) || !missing(grid.small(8)) || !refused(grid.data(4)) => Option.none
+    early !missing(grid.point(grid.count)) || !missing(grid.small(8)) || !proof.refused(grid.data(4)) => Option.none
     const least = grid.tier(0)?.weights()
     const most = grid.tier(3)?.weights()
     early least != 5012 || most != 168324 || most < least * 30 => Option.none
@@ -74,17 +67,17 @@ fn audit(train: &[u8], hold: &[u8]) -> Option<bool> {
     right[..15].copy(&train[..15])
     early grid.overlap(&left[..kept], &right[..held], &var ledger)? != 1 => Option.none
     let poor = budget.create(kept + held * 2)
-    Option.some(refused(grid.overlap(&left[..kept], &right[..held], &var poor)) && poor.exhausted)
+    Option.some(proof.refused(grid.overlap(&left[..kept], &right[..held], &var poor)) && poor.exhausted)
 }
 
 fn malformed() -> Option<bool> {
     const bad: [u8; 5] = [65, 30, 30, 66, 30]
     let head = List.filled(1, blank)
     let ledger = budget.create(100)
-    early !refused(grid.fill(&bad[..0], false, &var head, &var ledger)) => Option.none
-    early !refused(grid.fill(&bad[2..4], false, &var head, &var ledger)) => Option.none
-    early !refused(grid.fill(&bad[..4], false, &var head, &var ledger)) => Option.none
-    early !refused(grid.fill(&bad[3..], false, &var head, &var ledger)) => Option.none
+    early !proof.refused(grid.fill(&bad[..0], false, &var head, &var ledger)) => Option.none
+    early !proof.refused(grid.fill(&bad[2..4], false, &var head, &var ledger)) => Option.none
+    early !proof.refused(grid.fill(&bad[..4], false, &var head, &var ledger)) => Option.none
+    early !proof.refused(grid.fill(&bad[3..], false, &var head, &var ledger)) => Option.none
     Option.some(head[0] == blank)
 }
 
@@ -103,11 +96,11 @@ fn separate() -> Option<bool> {
     early grid.next(&bytes, 0) != 15 || grid.next(&bytes[..14], 0) != 14 => Option.none
     let head = List.filled(64, blank)
     let poor = budget.create(size * 2 - 1)
-    early !refused(grid.fill(&bytes[..size], false, &var head, &var poor)) || !poor.exhausted => Option.none
-    early !refused(grid.fill(&bytes[..15], false, &var head, &var poor)) || head[0] != blank => Option.none
+    early !proof.refused(grid.fill(&bytes[..size], false, &var head, &var poor)) || !poor.exhausted => Option.none
+    early !proof.refused(grid.fill(&bytes[..15], false, &var head, &var poor)) || head[0] != blank => Option.none
     let fresh = budget.create(size * 2)
     let empty = List.filled(0, blank)
-    early !refused(grid.fill(&bytes[..size], false, &var empty, &var fresh)) => Option.none
+    early !proof.refused(grid.fill(&bytes[..size], false, &var empty, &var fresh)) => Option.none
     early grid.fill(&bytes[..size], false, &var head, &var fresh)? != 64 || &head[..64] != &train[..64] => Option.none
     Option.some(true)
 }
@@ -297,5 +290,5 @@ pub fn main() -> i64 {
     early !proof.pass(separate()) => 3
     early !proof.pass(balance()) => 5
     early !proof.pass(trial()) => 4
-    0
+    proof.laws()
 }

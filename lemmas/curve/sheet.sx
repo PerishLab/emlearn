@@ -1,0 +1,206 @@
+import curve.base
+import kernel.budget
+
+const side: usize = 4
+const cells: usize = 16
+const tab: u8 = 9
+const line: u8 = 10
+const limit: u64 = 0xffffffffffffffff
+const scale: u64 = 1000000
+
+pub struct Arm {
+    pub values: [f64; cells]
+    pub cost: [u64; cells]
+}
+
+pub struct Sheet {
+    pub rows: [usize; side]
+    pub columns: [usize; side]
+    pub dense: Arm
+    pub fused: Arm
+}
+
+view Source {
+    bytes: &[u8]
+    cursor: usize
+}
+
+struct Row {
+    value: f64
+    cost: u64
+    train: u64
+    hold: u64
+    kept: bool
+    recent: u64
+}
+
+struct Point {
+    width: usize
+    depth: usize
+    weights: usize
+    size: usize
+}
+
+Source : Self {
+    fn take(self: &var Self, text: Text) -> bool {
+        const blank: u8 = 0
+        let bytes: [u8; 64] = [blank; 64]
+        const size = text.write(&var bytes, 0)
+        const end = self.cursor + size
+        early end > self.bytes.len() || &self.bytes[self.cursor..end] != &bytes[..size] => false
+        self.cursor = end
+        true
+    }
+    fn header(self: &var Self) -> bool {
+        early !self.take("arm\twidth\tdepth\tn\td\tc\tdense\tscale\tdrift\tslot\t") => false
+        early !self.take("screen\tupdate\tother\ttrial\tused\ttrain\tbpb\tbits\t") => false
+        early !self.take("hits\tcollisions\tbypassed\ttested\tkept\t") => false
+        self.take("graph\tpassed\tdata\tholdout\n")
+    }
+    fn eat(self: &var Self, byte: u8) -> bool {
+        early self.cursor >= self.bytes.len() || self.bytes[self.cursor] != byte => false
+        self.cursor = self.cursor + 1
+        true
+    }
+    fn number(self: &var Self, stop: u8) -> Option<u64> {
+        const start = self.cursor
+        let value: u64 = 0
+        loop {
+            early self.cursor >= self.bytes.len() => Option.none
+            const byte = self.bytes[self.cursor]
+            early byte == stop => break
+            early byte < 48 || byte > 57 => Option.none
+            early self.cursor > start && value == 0 => Option.none
+            const digit = (byte - 48).as<u64>()
+            early value > (limit - digit) / 10 => Option.none
+            value = value * 10 + digit
+            self.cursor = self.cursor + 1
+        }
+        early start == self.cursor || !self.eat(stop) => Option.none
+        Option.some(value)
+    }
+    fn fixed(self: &var Self, size: usize, radix: u64, stop: u8) -> Option<u64> {
+        early self.bytes.len() - self.cursor <= size => Option.none
+        let value: u64 = 0
+        for index in 0..size {
+            const byte = self.bytes[self.cursor + index]
+            const digit = byte >= 48 && byte <= 57
+            const letter = radix == 16 && byte >= 97 && byte <= 102
+            early !digit && !letter => Option.none
+            const offset: u8 = pick(digit, 48, 87)
+            value = value * radix + (byte - offset).as<u64>()
+        }
+        self.cursor = self.cursor + size
+        early !self.eat(stop) => Option.none
+        Option.some(value)
+    }
+    fn decimal(self: &var Self) -> Option<u64> {
+        const whole = self.number(46)?
+        const tail = self.fixed(6, 10, tab)?
+        early whole > (limit - tail) / scale => Option.none
+        Option.some(whole * scale + tail)
+    }
+    fn loss(self: &var Self) -> Option<f64> {
+        const shown = self.decimal()?
+        const word = self.fixed(8, 16, tab)?
+        const value = word.as<u32>().bits<f32>().as<f64>()
+        early !base.positive(value) => Option.none
+        const units = value * scale.as<f64>() + 0.5
+        early units >= limit.as<f64>() || units.as<u64>() != shown => Option.none
+        Option.some(value)
+    }
+    fn cost(self: &var Self, fused: bool) -> Option<u64> {
+        const total = self.number(tab)?
+        early total == 0 => Option.none
+        let rest = total
+        for index in 0..6 {
+            const part = self.number(tab)?
+            early part > rest => Option.none
+            early index == 4 && fused != (part > 0) => Option.none
+            rest = rest - part
+        }
+        const other = self.number(tab)?
+        const trial = self.number(tab)?
+        const used = self.number(tab)?
+        early rest != 0 || trial > other || fused != (trial > 0) => Option.none
+        early used > 1152921504606846976 => Option.none
+        early used < total || used - total != other => Option.none
+        Option.some(total)
+    }
+    fn tally(self: &var Self, fused: bool) -> Option<bool> {
+        const count: u64 = pick(fused, 51, 0)
+        const hits = self.number(tab)?
+        const collisions = self.number(tab)?
+        const bypassed = self.number(tab)?
+        early hits > count || collisions > count => Option.none
+        early bypassed > count - hits => Option.none
+        const tested = self.number(tab)?
+        const kept = self.number(tab)?
+        const graph = self.number(tab)?
+        const passed = self.number(tab)?
+        early kept > 1 || kept > tested || tested > 3 => Option.none
+        early !fused && tested > 0 => Option.none
+        early graph > 51 || passed != kept || (graph < 51) != (kept == 1) => Option.none
+        Option.some(kept == 1)
+    }
+    fn row(self: &var Self, point: &Point, fused: bool) -> Option<Row> {
+        early !self.take(pick(fused, "eml\t", "dense\t")) => Option.none
+        early self.number(tab)? != point.width.as<u64>() || self.number(tab)? != point.depth.as<u64>() => Option.none
+        early self.number(tab)? != point.weights.as<u64>() || self.number(tab)? != point.size.as<u64>() => Option.none
+        const cost = self.cost(fused)?
+        const recent = self.decimal()?
+        const value = self.loss()?
+        const kept = self.tally(fused)?
+        const train = self.fixed(16, 16, tab)?
+        const hold = self.fixed(16, 16, line)?
+        Option.some(Row { value, cost, train, hold, kept, recent })
+    }
+}
+
+fn arm() -> Arm {
+    Arm { values: [0.0; cells], cost: [0; cells] }
+}
+
+fn paired(left: &Row, right: &Row) -> bool {
+    early left.train != right.train || left.hold != right.hold => false
+    early !right.kept && (left.value != right.value || left.recent != right.recent) => false
+    const gap = left.cost / 20
+    early left.cost > right.cost => left.cost - right.cost <= gap
+    right.cost - left.cost <= gap
+}
+
+pub fn read(bytes: &[u8], ledger: &var budget.Budget) -> Option<Sheet> {
+    early !base.charge(ledger, bytes.len()) => Option.none
+    let source = Source { bytes, cursor: 0 }
+    early !source.header() => Option.none
+    let sheet = Sheet { rows: [0; side], columns: [0; side], dense: arm(), fused: arm() }
+    const widths: [usize; side] = [16, 32, 64, 128]
+    const depths: [usize; side] = [2, 4, 6, 8]
+    let train: [u64; side] = [0; side]
+    let hold: u64 = 0
+    for level in 0..side {
+        const width = widths[level]
+        const depth = depths[level]
+        const weights = depth * width * (width + 4) + (width + 1) * 256 + width + 4
+        sheet.rows[level] = weights
+        for slice in 0..side {
+            const size: usize = 16384 << (slice * 2)
+            sheet.columns[slice] = size
+            const point = Point { width, depth, weights, size }
+            const left = source.row(&point, false)?
+            const right = source.row(&point, true)?
+            early !paired(&left, &right) => Option.none
+            const index = level * side + slice
+            early index > 0 && hold != left.hold => Option.none
+            early level > 0 && train[slice] != left.train => Option.none
+            train[slice] = left.train
+            hold = left.hold
+            sheet.dense.values[index] = left.value
+            sheet.dense.cost[index] = left.cost
+            sheet.fused.values[index] = right.value
+            sheet.fused.cost[index] = right.cost
+        }
+    }
+    early source.cursor != bytes.len() => Option.none
+    Option.some(sheet)
+}

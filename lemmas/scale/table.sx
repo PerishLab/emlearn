@@ -1,6 +1,10 @@
 import archive.report
+import curve.{base, data, draw, fit, hold, range, sheet}
+import kernel.{budget, scalar}
 import scale.{grid, meter}
 
+pub const capacity: usize = 16384
+const blank: u8 = 0
 const scale: f64 = 1000000.0
 const places: usize = 6
 
@@ -122,4 +126,200 @@ Row : Self {
         page.put("\n")
         !page.failed
     }
+}
+
+struct Key {
+    section: Text
+    arm: Text
+    name: Text
+}
+
+struct Site {
+    arm: Text
+    row: usize
+    column: usize
+    value: f64
+}
+
+fn key(section: Text, arm: Text, name: Text) -> Key {
+    Key { section, arm, name }
+}
+
+view Output {
+    page: &var report.Page
+}
+
+fn select(result: &range.Report, side: usize) -> range.Bounds {
+    early side == 0 => result.left
+    early side == 1 => result.right
+    result.delta
+}
+
+fn length(page: &var report.Page) -> Option<usize> {
+    early page.failed => Option.none
+    Option.some(page.cursor)
+}
+
+Output : Self {
+    fn field(self: &var Self, tag: Key) {
+        self.page.put(tag.section)
+        self.page.put("\t")
+        self.page.put(tag.arm)
+        self.page.put("\t")
+        self.page.put(tag.name)
+        self.page.put("\t")
+    }
+    fn number(self: &var Self, tag: Key, value: u64) {
+        self.field(tag)
+        self.page.put("NA\tNA\t")
+        self.page.number(value)
+        self.page.put("\n")
+    }
+    fn flag(self: &var Self, tag: Key, value: bool) {
+        self.number(tag, data.unit(value).as<u64>())
+    }
+    fn bound(self: &var Self, tag: Key, value: f64, known: bool) {
+        early known => self.number(tag, value.bits<u64>())
+        self.field(tag)
+        self.page.put("NA\tNA\tNA\n")
+    }
+    fn band(self: &var Self, full: &draw.Match, result: &range.Report, side: usize) {
+        const bounds = select(result, side)
+        const misses = result.audit.misses
+        const tags: [Text; 3] = ["eml", "dense", "delta"]
+        const names: [Text; 7] = ["E", "A", "alpha", "B", "beta", "a", "b"]
+        const arm = tags[side]
+        for index in 0..7 {
+            const name = names[index]
+            self.number(key("point", arm, name), full.value(side, index).bits<u64>())
+            self.number(key("low", arm, name), bounds.main.low[index].bits<u64>())
+            self.number(key("high", arm, name), bounds.main.high[index].bits<u64>())
+            self.bound(key("outer_low", arm, name), bounds.outer.low[index], bounds.known)
+            self.bound(key("outer_high", arm, name), bounds.outer.high[index], misses <= 10)
+            self.bound(key("inner_low", arm, name), bounds.inner.low[index], misses <= 390)
+            self.bound(key("inner_high", arm, name), bounds.inner.high[index], misses <= 389)
+        }
+    }
+    fn status(self: &var Self, section: Text, arm: Text, result: &fit.Result) {
+        self.flag(key(section, arm, "converged"), result.done)
+        self.flag(key(section, arm, "full_rank"), result.rank)
+        self.flag(key(section, arm, "edge"), result.edge)
+        self.number(key(section, arm, "loss"), result.trace.loss.bits<u64>())
+    }
+    fn counts(self: &var Self, arm: Text, count: &draw.Count) {
+        self.number(key("draw", arm, "unconverged"), count.slow.as<u64>())
+        self.number(key("draw", arm, "low_rank"), count.rank.as<u64>())
+        self.number(key("draw", arm, "edge"), count.edge.as<u64>())
+        self.number(key("draw", arm, "misses"), count.misses.as<u64>())
+    }
+    fn summary(self: &var Self, full: &draw.Match, result: &range.Report) {
+        const audit = result.audit
+        self.band(full, result, 0)
+        self.band(full, result, 1)
+        self.band(full, result, 2)
+        self.status("full", "eml", &full.left)
+        self.status("full", "dense", &full.right)
+        self.counts("eml", &audit.left)
+        self.counts("dense", &audit.right)
+        self.number(key("draw", "pair", "attempts"), audit.total.as<u64>())
+        self.number(key("draw", "pair", "kept"), draw.rounds.as<u64>())
+        self.number(key("draw", "pair", "rejected"), (audit.total - draw.rounds).as<u64>())
+        self.number(key("draw", "pair", "few_cells"), audit.skips[0].as<u64>())
+        self.number(key("draw", "pair", "few_rows"), audit.skips[1].as<u64>())
+        self.number(key("draw", "pair", "few_columns"), audit.skips[2].as<u64>())
+        self.number(key("draw", "pair", "misses"), audit.misses.as<u64>())
+        self.number(key("judge", "delta", "kind"), result.kind.as<u64>())
+        self.flag(key("judge", "delta", "outer_known"), result.delta.known)
+        self.flag(key("judge", "delta", "stable"), result.stable)
+        const edge = full.left.edge || full.right.edge
+        self.flag(key("judge", "delta", "insufficient"), !full.valid() || edge || !result.stable)
+        early !result.delta.known => self.page.put("judge\tdelta\touter_kind\tNA\tNA\tNA\n")
+        self.number(key("judge", "delta", "outer_kind"), result.delta.outer.judge().as<u64>())
+    }
+    fn ratio(self: &var Self, arm: Text, table: &sheet.Sheet, cost: &[u64]) -> u64 {
+        let peak: u64 = 0
+        let low = 0.0
+        let high = 0.0
+        for index in 0..cost.len() {
+            const row = table.rows[index / table.columns.len()]
+            const column = table.columns[index % table.columns.len()]
+            const value = cost[index].as<f64>() / (row.as<f64>() * column.as<f64>())
+            low = pick(index == 0 || value < low, value, low)
+            high = pick(high < value, value, high)
+            peak = pick(peak < cost[index], cost[index], peak)
+        }
+        self.number(key("cost", arm, "kappa_min"), low.bits<u64>())
+        self.number(key("cost", arm, "kappa_max"), high.bits<u64>())
+        peak
+    }
+    fn cell(self: &var Self, site: &Site, name: Text, value: u64) {
+        self.field(key("cell", site.arm, name))
+        self.page.number(site.row.as<u64>())
+        self.page.label("\t", site.column)
+        self.page.put("\t")
+        self.page.number(value)
+        self.page.put("\n")
+    }
+    fn predict(self: &var Self, site: &Site, test: &hold.Test, ledger: &var budget.Budget) -> Option<usize> {
+        const value = test.result.predict(site.row, site.column, ledger)?
+        const error = scalar.absolute(value - site.value) / site.value
+        early !scalar.bounded(error) => Option.none
+        self.cell(site, "actual", site.value.bits<u64>())
+        self.cell(site, "predicted", value.bits<u64>())
+        self.cell(site, "error", error.bits<u64>())
+        self.cell(site, "pass", data.unit(hold.valid(error)).as<u64>())
+        length(self.page)
+    }
+    fn check(self: &var Self, arm: Text, test: &hold.Test) {
+        self.status("hold", arm, &test.result)
+        self.number(key("hold", arm, "count"), test.count.as<u64>())
+        self.number(key("hold", arm, "mean"), test.mean.bits<u64>())
+        self.number(key("hold", arm, "peak"), test.peak.bits<u64>())
+        self.flag(key("hold", arm, "pass"), hold.valid(test.peak))
+    }
+    fn render(self: &var Self, source: &sheet.Sheet, test: &hold.Report, ledger: &var budget.Budget) -> Option<usize> {
+        early !base.charge(ledger, source.fused.cost.len() * 3) => Option.none
+        const top = self.ratio("eml", source, &source.fused.cost)
+        const high = self.ratio("dense", source, &source.dense.cost)
+        self.check("eml", &test.left)
+        self.check("dense", &test.right)
+        const limit = 0.10
+        self.number(key("hold", "pair", "threshold"), limit.bits<u64>())
+        self.flag(key("hold", "pair", "unreliable"), !hold.valid(test.left.peak) || !hold.valid(test.right.peak))
+        let count: usize = 0
+        for index in 0..source.fused.cost.len() {
+            early source.fused.cost[index] != top && source.dense.cost[index] != high => continue
+            const row = source.rows[index / source.columns.len()]
+            const column = source.columns[index % source.columns.len()]
+            const left = Site { arm: "eml", row, column, value: source.fused.values[index] }
+            const right = Site { arm: "dense", row, column, value: source.dense.values[index] }
+            self.predict(&left, &test.left, ledger)?
+            self.predict(&right, &test.right, ledger)?
+            count = count + 1
+        }
+        early count != test.left.count || count != test.right.count => Option.none
+        const size = length(self.page)?
+        early !base.charge(ledger, size) => Option.none
+        Option.some(size)
+    }
+}
+
+pub fn law(bytes: &[u8], target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+    const source = sheet.read(bytes, ledger)?
+    const left = data.Table { rows: &source.rows, columns: &source.columns, values: &source.fused.values }
+    const right = data.Table { rows: &source.rows, columns: &source.columns, values: &source.dense.values }
+    const cost = hold.Cost { left: &source.fused.cost, right: &source.dense.cost }
+    const series = draw.run(&left, &right, ledger)?
+    const result = range.report(&series, ledger)?
+    const test = cost.test(&left, &right, ledger)?
+    early !base.charge(ledger, capacity) => Option.none
+    let buffer = List.filled(capacity, blank)
+    let page = report.Page { data: &var buffer, cursor: 0, failed: false }
+    let output = Output { page: &var page }
+    output.page.put("section\tarm\tkey\tN\tD\tvalue\n")
+    output.summary(&series.full, &result)
+    const size = output.render(&source, &test, ledger)?
+    early size > target.len() => Option.none
+    target[..size].copy(&buffer[..size])
+    Option.some(size)
 }
