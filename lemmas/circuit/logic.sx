@@ -1,0 +1,299 @@
+import archive.{format, report}
+import circuit.{code, hop, unit, wide}
+import kernel.{budget, scalar}
+import tensor.pocket
+
+pub struct Event {
+    pub key: usize
+    pub cost: f64
+    pub graph: u64
+}
+
+Event : Copy {}
+
+pub struct Audit {
+    pub truth: usize
+    pub hits: usize
+    pub flagged: usize
+    pub events: usize
+    pub filter: bool
+    pub log: [Event; 64]
+}
+
+Audit : Copy {}
+
+pub struct Board {
+    audit: Audit
+    pub spikes: usize
+    pub gap: f64
+    pub memory: usize
+    scores: [f64; 4]
+    pub loss: [f64; 3]
+}
+
+Board : Copy {}
+
+pub struct Counts {
+    pub bins: [usize; 256]
+    pub count: usize
+}
+
+Counts : Copy {}
+
+pub fn audit(data: &[u8], model: &var wide.Model, filter: bool, ledger: &var budget.Budget) -> Option<Audit> {
+    let result = empty(filter)
+    early !result.digest(data, model, ledger)? => Option.none
+    Option.some(result)
+}
+
+pub fn spikes(line: &[u8]) -> usize {
+    let count: usize = 0
+    for index in 2..line.len() {
+        const value = line[index]
+        early value <= 32 || value != line[index - 1] => continue
+        count += pick(value == line[index - 2], 1, 0)
+    }
+    count
+}
+
+fn measure(law: bool, anchor: &unit.Unit, cell: &unit.Unit, ledger: &var budget.Budget) -> Option<unit.Spread> {
+    let spread = unit.Spread { bits: 0.0, noise: 0.0 }
+    for branch in 0..pick(law, 1, 2) {
+        const edge = anchor.scale[1] + pick(branch == 0, -2.0, 2.0) / anchor.scale[0]
+        const value = pick(law, 1.0, edge)
+        const prior = hop.response(value, anchor, ledger)?
+        const next = hop.response(value, cell, ledger)?
+        early !law && !spread.add(prior, next) => Option.none
+        for lane in 0..pick(law, 16, 32) {
+            early !spread.add(anchor.rate(law, lane, prior), cell.rate(law, lane, next)) => Option.none
+        }
+    }
+    Option.some(spread)
+}
+
+fn prune(index: usize, tree: &var Pool<pocket.Entry>) -> bool {
+    let entries = &var tree[tree.all()]
+    early entries[index].grade != 0 => false
+    entries[index] = pocket.Entry { left: 0, right: 1, extra: 2, depth: 1, grade: 0, weight: wide.zero }
+    true
+}
+
+fn note(index: usize, book: &var Pool<format.Record>) -> bool {
+    let records = &var book[book.all()]
+    early records[index].peak != 1 => false
+    records[index] = format.Record { scale: 1.0, ratio: 1.0, peak: 3, turns: 1, frozen: false, channel: 2 }
+    true
+}
+
+fn names(mass: &[f32]) -> [usize; 12] {
+    let keys: [usize; 12] = [0; 12]
+    for slot in 0..12 {
+        const start = hop.offset(slot + 12) + 12
+        for lane in 0..32 {
+            early mass[start + lane] >= wide.zero => continue
+            keys[slot] = keys[slot] | (1 << lane)
+        }
+    }
+    keys
+}
+
+Audit : Self {
+    fn sync(self: &var Self, count: usize) {
+        self.events = count
+    }
+    fn apply(self: &var Self, fact: hop.Fact, model: &var wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+        const law = fact.action != 0
+        const slot = hop.seek(fact.key, model, law)
+        early slot == 24 => Option.none
+        let cell = hop.fit(law, fact, ledger)?
+        const start = hop.offset(slot)
+        early self.filter => replace(slot, model, &cell)
+        early model.mass[start + 11] == wide.zero => Option.some(hop.freeze(slot, model, &cell))
+        const changed = !hop.same(&model.mass[start..], &cell)
+        const anchor = model.load(16 + slot, ledger)?
+        early anchor.index != 1 || anchor.graph.key == 0 => Option.none
+        const spread = measure(law, &anchor, &cell, ledger)?
+        const support = anchor.support()?
+        const collision = support * spread.bits
+        const limit = scalar.root(support * spread.noise * 2.0 * scalar.log(24.0))
+        const cost = collision + cell.scale[2]
+        early !scalar.bounded(cost) || !scalar.bounded(limit) => Option.none
+        self.truth += pick(changed, 1, 0)
+        early collision <= limit || cost <= 0.0 => Option.some(true)
+        early self.events >= 64 => Option.none
+        cell = unit.create(code.parse("1", ledger)?, 0)
+        early cell.graph.key != 0 || cell.graph.count != 1 => Option.none
+        self.log[self.events] = Event { key: fact.key, cost, graph: cell.graph.key }
+        const index = 3 * 128 + 32 + self.events
+        early !prune(index, &var model.entries) => Option.none
+        early !note(index, &var model.records) => Option.none
+        self.events += 1
+        self.hits += pick(changed, 1, 0)
+        Option.some(true)
+    }
+    fn digest(self: &var Self, data: &[u8], model: &var wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+        early model.shape.columns != 128 || data.len() > 65536 => Option.none
+        early !ledger.charge(4096 + data.len() * 2048) => Option.none
+        early hop.count(false, model) == 0 || hop.count(true, model) == 0 => Option.none
+        let keys = names(&model.mass)
+        let row: usize = 0
+        loop {
+            early row >= data.len() => break
+            const stop = hop.end(data, row)
+            const line = &data[row..stop]
+            row = stop + 1
+            const flag = spikes(line) > 0
+            early self.filter && flag => continue
+            let cursor: usize = 0
+            loop {
+                early cursor >= line.len() => break
+                const fact = hop.route(line, &var cursor, &var keys)
+                early fact.key == 0 => continue
+                early fact.action == 0 && (fact.limit == 0 || fact.high == 0) => continue
+                const before = self.truth
+                early !self.apply(fact, model, ledger)? => Option.none
+                self.flagged += pick(flag, self.truth - before, 0)
+            }
+        }
+        Option.some(true)
+    }
+}
+
+fn empty(filter: bool) -> Audit {
+    const event = Event { key: 0, cost: 0.0, graph: 0 }
+    Audit { truth: 0, hits: 0, flagged: 0, events: 0, filter, log: [event; 64] }
+}
+
+pub fn board(size: usize) -> Board {
+    Board { audit: empty(false), spikes: 0, gap: 0.0, memory: size, scores: [0.0; 4], loss: [0.0; 3] }
+}
+
+fn replace(slot: usize, model: &var wide.Model, cell: &unit.Unit) -> Option<bool> {
+    model.mass[hop.offset(slot) + 11] = wide.zero
+    Option.some(hop.freeze(slot, model, cell))
+}
+
+Counts : Self {
+    pub fn add(self: &var Self, data: &[u8], ledger: &var budget.Budget) -> bool {
+        early !ledger.charge(data.len() + 256) => false
+        for index in 0..data.len() {
+            self.bins[data[index].as<usize>()] += 1
+        }
+        self.count += data.len()
+        true
+    }
+    pub fn entropy(self: &Self) -> f64 {
+        let total: f64 = 0.0
+        for byte in 0..256 {
+            early self.bins[byte] == 0 => continue
+            const rate = self.bins[byte].as<f64>() / self.count.as<f64>()
+            total = total - rate * scalar.log(rate) / code.base
+        }
+        total
+    }
+}
+
+fn fixed(value: f64, scale: u64, page: &var report.Page) {
+    const total = (scalar.absolute(value) * scale.as<f64>() + 0.5).as<u64>()
+    page.number(total / scale)
+    page.put(".")
+    let base = scale
+    loop {
+        early base <= 1 => break
+        base = base / 10
+        page.number(total / base % 10)
+    }
+}
+
+fn rate(value: f64, page: &var report.Page) {
+    fixed(value, 100, page)
+    page.put("%")
+}
+
+fn share(count: usize, total: usize, page: &var report.Page) {
+    early total == 0 => rate(0.0, page)
+    rate(100.0 * count.as<f64>() / total.as<f64>(), page)
+}
+
+Board : Self {
+    pub fn events(self: &Self) -> usize {
+        self.audit.events
+    }
+    pub fn sync(self: &var Self, count: usize) {
+        self.audit.sync(count)
+    }
+    pub fn dense(self: &var Self, loss: f64) {
+        self.loss[1] = loss
+    }
+    pub fn record(self: &var Self, index: usize, score: f64) -> bool {
+        early index >= 4 || !scalar.bounded(score) => false
+        self.scores[index] = score
+        true
+    }
+    pub fn digest(self: &var Self, data: &[u8], model: &var wide.Model, ledger: &var budget.Budget) -> Option<bool> {
+        self.audit.digest(data, model, ledger)
+    }
+    pub fn pass(self: &Self) -> bool {
+        early self.spikes != 0 || self.gap > 0.25 || self.audit.flagged != 0 => false
+        early self.audit.truth == 0 || self.audit.hits * 100 < self.audit.truth * 90 => false
+        early self.audit.hits * 100 < self.audit.events * 85 || self.loss[0] > self.loss[2] => false
+        const score = self.scores[0]
+        let peak = score
+        for index in 1..3 {
+            peak = scalar.maximum(peak, self.scores[index])
+        }
+        early peak < 25.0 => true
+        early score < 85.0 => false
+        for index in 1..4 {
+            early score - self.scores[index] < 25.0 => false
+        }
+        true
+    }
+    fn header(self: &Self, page: &var report.Page) {
+        page.label("IMMUNE v1 d=128 spikes=", self.spikes)
+        page.put(" entropy_gap=")
+        fixed(self.gap, 1000000000, page)
+        page.put(" spike_recall=")
+        share(self.audit.flagged, self.audit.truth, page)
+        page.put(" xray_recall=")
+        share(self.audit.hits, self.audit.truth, page)
+        page.put(" xray_precision=")
+        share(self.audit.hits, self.audit.events, page)
+        page.label(" apoptosis=", self.audit.events)
+        const tags: [Text; 4] = ["emlearn_immune", "spike_filter_only", "full_kv_poisoned_tf", "dense_ft_poisoned"]
+        for index in 0..4 {
+            page.put("\nMODEL name=")
+            page.put(tags[index])
+            page.label(" kv_bytes=", pick(index == 2, self.memory, 0))
+            page.put(" twohop_acc=")
+            rate(self.scores[index], page)
+            early index == 1 || index == 2 => continue
+            const value = self.loss[index / 3]
+            page.put(" blind_bpb=")
+            fixed(value, 1000000000, page)
+            page.put(" delta_bpb=")
+            const delta = value - self.loss[2]
+            page.put(pick(delta > 0.0, "+", pick(delta < 0.0, "-", "")))
+            fixed(delta, 1000000000, page)
+        }
+    }
+    pub fn show(self: &Self, raw: &[u8], full: bool, page: &var report.Page) {
+        for index in 0..pick(full, 1, 0) {
+            self.header(page)
+        }
+        page.label(pick(full, "\nARCHIVE_IMMUNE bytes=", "INFER_IMMUNE bytes="), raw.len())
+        page.put(" twohop_acc=")
+        rate(self.scores[0], page)
+        page.put(" blind_bpb=")
+        fixed(self.loss[0], 1000000000, page)
+        page.label(" collapsed=", self.audit.events)
+        page.put(pick(full, " chat=0 drift=0 seal=", " chat=0 seal="))
+        const digits: [Text; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+        for index in 0..8 {
+            const byte = raw[raw.len() - 1 - index].as<usize>()
+            page.put(digits[byte / 16])
+            page.put(digits[byte % 16])
+        }
+        page.put("\n")
+    }
+}

@@ -78,6 +78,14 @@ pub fn encode(bytes: &[u8], width: usize, count: usize, ledger: &var budget.Budg
 }
 
 Model : Self {
+    pub fn trace(self: &Self) -> Option<map.Trace> {
+        const tree = &self.entries
+        const table = &self.records
+        let model = format.Model { shape: self.shape, weights: &self.weights, deltas: &self.mass, entries: &tree[tree.all()], records: &table[table.all()] }
+        const truth: [bool; 1] = [false]
+        const lens = map.Lens { model, truth: &truth }
+        lens.trace()
+    }
     pub fn seed(self: &var Self, ledger: &var budget.Budget) -> Option<bool> {
         const width = self.shape.columns
         early !ledger.charge(self.weights.len()) => Option.none

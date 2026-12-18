@@ -279,3 +279,39 @@ pub fn graph(index: usize, ledger: &var budget.Budget) -> Option<Graph> {
     }
     compile(&bytes[..size], ledger)
 }
+
+pub struct Word {
+    pub stop: usize
+    pub kind: usize
+    pub key: usize
+}
+
+Word : Copy {}
+
+fn class(byte: u8) -> usize {
+    early byte >= 65 && byte <= 90 => 1
+    early byte >= 97 && byte <= 122 => 2
+    early byte >= 48 && byte <= 57 => 3
+    0
+}
+
+pub fn word(line: &[u8], start: usize) -> Word {
+    let stop = start
+    let key: usize = 0
+    const kind = class(line[start])
+    for index in start..line.len() {
+        const byte = line[index].as<usize>()
+        const tag = class(line[index])
+        early tag == 0 => break
+        stop += 1
+        early kind == 3 && (tag != 3 || key > 100000000) => Word { stop, kind: 0, key: 0 }
+        key = pick(kind == 3, key * 10 + byte - 48, (key * 257 + byte) % 4294967291)
+    }
+    early stop == start => Word { stop: start + 1, kind: 0, key: 0 }
+    const size = stop - start
+    early size == 2 && kind == 1 && class(line[start + 1]) == 3 => Word { stop, kind: 4, key: line[start].as<usize>() * 256 + line[start + 1].as<usize>() }
+    early kind == 3 => Word { stop, kind, key }
+    early size < 3 => Word { stop, kind: 0, key }
+    early line[start..stop] == "regime" => Word { stop, kind: 5, key }
+    Word { stop, kind, key: (key * 2654435761) % 4294967291 }
+}

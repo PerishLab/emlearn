@@ -98,6 +98,26 @@ fn dot(left: &[f64], right: &[f64]) -> f64 {
 }
 
 Unit : Self {
+    pub fn support(self: &Self) -> Option<f64> {
+        let total: f64 = 0.0
+        let square: f64 = 0.0
+        for lane in 0..32 {
+            const weight = scalar.square(self.output[lane])
+            total = total + weight
+            square = square + weight * weight
+        }
+        early square <= 0.0 || !scalar.bounded(square) => Option.none
+        Option.some(total * total / square)
+    }
+    pub fn rate(self: &Self, law: bool, lane: usize, gain: f64) -> f64 {
+        const low = self.output[lane + 32]
+        const high = self.output[lane + 64]
+        const sign = pick(lane < 8, low, self.output[lane + 56])
+        early law && sign < 0.0 => 1.0 - gain
+        early law => gain
+        const blend = low + gain * (high - low)
+        1.0 / (1.0 + power(0.0 - blend / scalar.absolute(low)))
+    }
     fn target(self: &Self, lane: usize) -> usize {
         for slot in 0..3 {
             early self.lanes[slot] == lane => slot
@@ -278,4 +298,23 @@ pub fn project(cell: &Unit, mass: &[f32], width: usize) -> [f64; 256] {
         }
     }
     values
+}
+
+pub struct Spread {
+    pub bits: f64
+    pub noise: f64
+}
+
+Spread : Copy {}
+
+Spread : Self {
+    pub fn add(self: &var Self, prior: f64, next: f64) -> bool {
+        early prior <= 0.0 || prior >= 1.0 => false
+        early next <= 0.0 || next >= 1.0 => false
+        const ratio = scalar.log(prior / (1.0 - prior)) / code.base
+        const loss = prior * scalar.log(prior / next) + (1.0 - prior) * scalar.log((1.0 - prior) / (1.0 - next))
+        self.bits = self.bits + loss / code.base
+        self.noise = self.noise + prior * (1.0 - prior) * ratio * ratio
+        scalar.bounded(self.bits) && scalar.bounded(self.noise)
+    }
 }

@@ -13,7 +13,7 @@ Emlearn 采用三层纯 Simplex 工作区：
 - 第零层（`lemmas/emlearn/`）拥有实数 EML 原式、符号消解及定义条件的零浮点表示，包含有序节点、原式根、结果根和正性要求。
 - 第一层（`lemmas/kernel/`、`lemmas/evolve/`）拥有确定性线性预算（`Budget`）、有界标量与 4×4 分块 Cholesky 代数（`kernel`），以及三通道 2×2 阻尼谐振异步汇流、4×4 耦合变量投影逆伴随、双命中护盾与正锥迟滞冻结演化（`evolve`）。
 - 第二层在 `lemmas/` 内分工。`tensor` 提供 `Carry` 软双精度、正锥光滑稀疏口袋、融合算子与 PTX/MSL 生成。`stack` 提供 `Pool<T>` 有界磁带、残差伴随、极值耦合、重整化与结晶。`digest` 负责 Donoho-Johnstone 门控（`τ_N=σ√(2lnN)`）、有界胃部记忆、字节语言模型、双触发反刍、MDL 审计、代数凋亡与文档结晶。`stream` 解码并对齐媒体与 UTF-8。`archive` 负责 `EMLC v1` 固化、纯推理与 X 光。`circuit` 编译保留定义域的算子，负责宽主干与 Fisher 筛选。`device` 承接三端训练、加速推理、胃部核派发与稀疏热修补。`bench` 负责同参数量基线、四模型盲测、长程召回与零上下文问答。
-- 边缘应用端（`apps/emlearn/`）唯一持有宿主 CLI 与 `fs`，驱动符号消解及 `train`、`scale`、`infer`、`inspect`、`map`、`bench`、`write`、`patch`、`recall`、`read`、`ruminate`、`absorb`、`circuit`、`bridge`。
+- 边缘应用端（`apps/emlearn/`）唯一持有宿主 CLI 与 `fs`，驱动符号消解及 `train`、`scale`、`infer`、`inspect`、`map`、`bench`、`write`、`patch`、`recall`、`read`、`ruminate`、`absorb`、`circuit`、`bridge`、`immune`。
 
 ## Invariants
 
@@ -30,7 +30,7 @@ Emlearn 采用三层纯 Simplex 工作区：
 
 - 第零层符号契约由 `lemmas/emlearn/form.sx` 定义，CLI 与 `fs` 由 `apps/emlearn/{main,mode,file,pure,corpus,bench,write,patch,recall,read}.sx` 消费。
 - 第一层契约由 `lemmas/kernel/{budget,scalar,wave,tile}.sx` 与 `lemmas/evolve/{flow,frame,pool,evolve}.sx` 定义。
-- 第二层契约由 `lemmas/tensor/{pair,pocket,matrix,driver,back,metal,mirror,latch}.sx`、`lemmas/stack/{tape,layer,hammer,grade,train}.sx`、`lemmas/digest/{gate,model,train,history,echo,score,cycle,audit,latch}.sx`、`lemmas/stream/{audio,image,symbol,batch,prose}.sx`、`lemmas/archive/{format,infer,report,map}.sx`、`lemmas/circuit/{code,unit,wide,screen,hop,duel}.sx`、`lemmas/device/wide.sx`、`lemmas/device/{worker,engine,runner,infer,patch,digest,letter}.sx` 与 `lemmas/bench/{linear,gate,focus,trial,recall,cache,book,page,study}.sx` 定义。
+- 第二层契约由 `lemmas/tensor/{pair,pocket,matrix,driver,back,metal,mirror,latch}.sx`、`lemmas/stack/{tape,layer,hammer,grade,train}.sx`、`lemmas/digest/{gate,model,train,history,echo,score,cycle,audit,latch}.sx`、`lemmas/stream/{audio,image,symbol,batch,prose}.sx`、`lemmas/archive/{format,infer,report,map}.sx`、`lemmas/circuit/{code,unit,wide,screen,hop,duel,logic}.sx`、`lemmas/device/wide.sx`、`lemmas/device/{worker,engine,runner,infer,patch,digest,letter}.sx` 与 `lemmas/bench/{linear,gate,focus,trial,recall,cache,book,page,study}.sx` 定义。
 - 工作区与最小权能由两级 `simplex.toml` 声明；布局与发布 Lemma 清单见 `plumb.toml`。
 - 组织登记归 PerishLab/.github。产品决策、章程演进、进度和验收归 PerishLab/emlearn 原生 Issue。
 

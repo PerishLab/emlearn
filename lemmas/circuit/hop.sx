@@ -3,40 +3,35 @@ import circuit.{code, unit, wide}
 import kernel.{budget, scalar}
 import tensor.{pair, pocket}
 
-pub struct Word {
-    pub stop: usize
-    pub kind: usize
-    pub key: usize
+pub fn word(line: &[u8], start: usize) -> code.Word {
+    code.word(line, start)
 }
 
-Word : Copy {}
-
-fn class(byte: u8) -> usize {
-    early byte >= 65 && byte <= 90 => 1
-    early byte >= 97 && byte <= 122 => 2
-    early byte >= 48 && byte <= 57 => 3
-    0
-}
-
-pub fn word(line: &[u8], start: usize) -> Word {
-    let stop = start
-    let key: usize = 0
-    const kind = class(line[start])
-    for index in start..line.len() {
-        const byte = line[index].as<usize>()
-        const tag = class(line[index])
-        early tag == 0 => break
-        stop += 1
-        early kind == 3 && (tag != 3 || key > 100000000) => Word { stop, kind: 0, key: 0 }
-        key = pick(kind == 3, key * 10 + byte - 48, (key * 257 + byte) % 4294967291)
+pub fn route(line: &[u8], cursor: &var usize, names: &var [usize]) -> Fact {
+    const start = *cursor
+    let fact = extract(line, cursor)
+    early fact.action == 0 => fact
+    let index = start
+    loop {
+        early fact.key != 0 || index >= line.len() => break
+        const item = word(line, index)
+        early item.kind == 4 && index >= (*cursor) => break
+        index = item.stop
+        early item.kind != 2 => continue
+        for slot in 0..names.len() {
+            early names[slot] != item.key => continue
+            fact.key = item.key
+            *cursor = pick(index > (*cursor), index, *cursor)
+            break
+        }
     }
-    early stop == start => Word { stop: start + 1, kind: 0, key: 0 }
-    const size = stop - start
-    early size == 2 && kind == 1 && class(line[start + 1]) == 3 => Word { stop, kind: 4, key: line[start].as<usize>() * 256 + line[start + 1].as<usize>() }
-    early kind == 3 => Word { stop, kind, key }
-    early size < 3 => Word { stop, kind: 0, key }
-    early line[start..stop] == "regime" => Word { stop, kind: 5, key }
-    Word { stop, kind, key: (key * 2654435761) % 4294967291 }
+    for slot in 0..names.len() {
+        early names[slot] == fact.key => break
+        early names[slot] != 0 => continue
+        names[slot] = fact.key
+        break
+    }
+    fact
 }
 
 pub fn end(data: &[u8], start: usize) -> usize {
@@ -110,7 +105,7 @@ pub fn count(deep: bool, model: &wide.Model) -> usize {
     total
 }
 
-fn seek(key: usize, model: &wide.Model, deep: bool) -> usize {
+pub fn seek(key: usize, model: &wide.Model, deep: bool) -> usize {
     for slot in (pick(deep, 12, 0))..(pick(deep, 12, 0) + 12) {
         const start = offset(slot)
         early model.mass[start + 11] == wide.zero => slot
@@ -119,13 +114,13 @@ fn seek(key: usize, model: &wide.Model, deep: bool) -> usize {
     24
 }
 
-fn response(value: f64, cell: &unit.Unit, ledger: &var budget.Budget) -> Option<f64> {
+pub fn response(value: f64, cell: &unit.Unit, ledger: &var budget.Budget) -> Option<f64> {
     const input: [f64; 1] = [value - cell.scale[1]]
     const run = cell.forward(&input, ledger)?
     Option.some(run.value / (run.value + run.gate))
 }
 
-fn fit(law: bool, fact: Fact, ledger: &var budget.Budget) -> Option<unit.Unit> {
+pub fn fit(law: bool, fact: Fact, ledger: &var budget.Budget) -> Option<unit.Unit> {
     let cell = unit.create(code.graph(1, ledger)?, 1)
     early cell.graph.key == 0 => Option.none
     const upper = pick(law, 1.0, scalar.log(1.0 + fact.limit.as<f64>()))
@@ -161,7 +156,7 @@ fn note(slot: usize, book: &var Pool<format.Record>) {
     records[site(slot)] = format.Record { scale: 1.0, ratio: 1.0, peak: pick(slot < 12, 2, 3), turns: 0, frozen: true, channel: 2 }
 }
 
-fn same(mass: &[f32], cell: &unit.Unit) -> bool {
+pub fn same(mass: &[f32], cell: &unit.Unit) -> bool {
     early mass[8] != cell.scale[1].as<f32>() => false
     for lane in 0..96 {
         early mass[12 + lane] != cell.output[lane].as<f32>() => false
@@ -169,7 +164,7 @@ fn same(mass: &[f32], cell: &unit.Unit) -> bool {
     true
 }
 
-fn freeze(slot: usize, model: &var wide.Model, cell: &unit.Unit) -> bool {
+pub fn freeze(slot: usize, model: &var wide.Model, cell: &unit.Unit) -> bool {
     const start = offset(slot)
     early model.mass[start + 11] != wide.zero => same(&model.mass[start..], cell)
     model.store(slot + 16, cell)

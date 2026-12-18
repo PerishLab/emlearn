@@ -1,4 +1,4 @@
-import circuit.{code, duel, hop, screen, unit, wide}
+import circuit.{code, duel, hop, logic, screen, unit, wide}
 import emlearn.form
 import kernel.budget
 
@@ -192,8 +192,45 @@ fn bridge() -> Option<bool> {
     Option.some(result.score == 100.0 && result.shallow == 0.0 && result.late == 0.0)
 }
 
+fn guard() -> Option<bool> {
+    let funds = budget.create(10000000000)
+    let ledger = &var funds
+    let model = wide.create(128)?
+    early !model.seed(ledger)? => Option.none
+    let bytes: [u8; 256] = [0; 256]
+    const heat: Text = "Alpha below 20 quiet regime above 20 active regime\nBeta below 80 active regime above 80 quiet regime\n"
+    const law: Text = "quiet regime K5 active regime Z9\n"
+    const size = heat.write(&var bytes, 0)
+    early !hop.train(false, &var model, &bytes[..size], ledger)? => Option.none
+    const length = law.write(&var bytes, 0)
+    early !hop.train(true, &var model, &bytes[..length], ledger)? => Option.none
+    const mixed: Text = "quiet regime K5\nquiet regime Z9 active regime K5\nGamma below 42 quiet regime above 42 active regime\n"
+    const stop = mixed.write(&var bytes, 0)
+    early logic.spikes(&bytes[..stop]) != 0 => Option.none
+    const audit = logic.audit(&bytes[..stop], &var model, false, ledger)?
+    early audit.truth != 2 || audit.hits != 2 || audit.events != 2 => Option.none
+    early audit.flagged != 0 || audit.log[0].cost <= 0.0 || audit.log[1].cost <= 0.0 => Option.none
+    early audit.log[0].graph != 0 || audit.log[1].graph != 0 => Option.none
+    early hop.count(false, &model) != 3 || hop.count(true, &model) != 2 => Option.none
+    const blank: u8 = 0
+    let raw = List.filled(1048576, blank)
+    const count = model.pack(&var raw, ledger)?
+    let copy = wide.create(128)?
+    early !copy.restore(&raw[..count], ledger)? => Option.none
+    const trace = copy.trace()?
+    early trace.collapsed != 2 || trace.chat != 0 => Option.none
+    const prompts: Text = "Beta 81\nAlpha 19\nAlpha 20\nBeta 79\nGamma 41\nGamma 42\n"
+    const answers: Text = "K5\nK5\nZ9\nZ9\nK5\nZ9\n"
+    let labels: [u8; 64] = [0; 64]
+    const rows = prompts.write(&var bytes, 0)
+    const keys = answers.write(&var labels, 0)
+    const exam = duel.Exam { prompts: &bytes[..rows], answers: &labels[..keys] }
+    Option.some(exam.score(&copy, false, ledger)? == 100.0)
+}
+
 pub fn main() -> i64 {
     let ledger = budget.create(1000000000000)
+    early !ready(guard()) => 8
     early !ready(bridge()) => 7
     early !ready(symbols(&var ledger)) => 1
     early !ready(domain(&var ledger)) => 2
