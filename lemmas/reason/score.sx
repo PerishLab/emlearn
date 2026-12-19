@@ -1,0 +1,113 @@
+import archive.report
+import kernel.budget
+import reason.{judge, paper, policy, sheet}
+
+struct Trial {
+    state: sheet.State
+    ledger: budget.Budget
+}
+
+view Output {
+    net: &policy.Net
+    page: &var report.Page
+}
+
+fn hide(text: &var [u8]) {
+    for index in 0..4 {
+        text[index] = 63
+    }
+}
+
+Trial : Self {
+    fn mask(self: &var Self, output: Output, key: paper.Key, text: &[u8]) -> Option<bool> {
+        early !self.ledger.charge(4096) => Option.none
+        const first = output.net.forward(text, Option.none, &var self.ledger)?
+        const raw = [first.best(0, 256), 0]
+        const limited = [first.best(48, 52), 0]
+        for index in 0..4 {
+            const digit = 48 + index.as<u8>()
+            const bits = [first.bits(digit), 0.0]
+            const row = sheet.Record { key, group: "mask", answer: judge.Answer { pair: [digit, 0], flipped: false }, raw, limited, bits }
+            early !self.state.write(&row, self.ledger.used, output.page) => Option.none
+        }
+        Option.some(true)
+    }
+    fn pair(self: &var Self, output: Output, key: paper.Key, text: &[u8]) -> Option<bool> {
+        early !self.ledger.charge(2048) => Option.none
+        const first = output.net.forward(text, Option.none, &var self.ledger)?
+        const byte = first.best(0, 256)
+        const start = first.best(48, 52)
+        const last = output.net.forward(text, Option.some(byte), &var self.ledger)?
+        const choice = output.net.forward(text, Option.some(start), &var self.ledger)?
+        const raw = [byte, last.best(0, 256)]
+        const limited = [start, choice.best(48, 52)]
+        const result = judge.solve(text, &var self.ledger)?
+        const gold = result.pair
+        const target = output.net.forward(text, Option.some(gold[0]), &var self.ledger)?
+        const bits = [first.bits(gold[0]), target.bits(gold[1])]
+        const row = sheet.Record { key, group: "pair", answer: result, raw, limited, bits }
+        Option.some(self.state.write(&row, self.ledger.used, output.page))
+    }
+    fn number(self: &var Self, output: Output, index: usize) -> Option<bool> {
+        early !self.ledger.charge(1024) => Option.none
+        const text = paper.number(index, &var self.ledger)?
+        const first = output.net.forward(&text, Option.none, &var self.ledger)?
+        const raw = [first.best(0, 256), 0]
+        const limited = [first.best(48, 55), 0]
+        const digit = judge.digit(&text, &var self.ledger)?
+        const key = paper.Key { left: index / 14, right: 0, start: index / 2 % 7 }
+        const group = pick(index % 2 == 0, "copy", "add")
+        const bits = [first.bits(digit), 0.0]
+        const row = sheet.Record { key, group, answer: judge.Answer { pair: [digit, 0], flipped: false }, raw, limited, bits }
+        Option.some(self.state.write(&row, self.ledger.used, output.page))
+    }
+    fn block(self: &var Self, output: Output, left: usize, right: usize) -> Option<bool> {
+        for start in 0..4 {
+            const key = paper.Key { left, right, start }
+            let text = key.prompt(&var self.ledger)?
+            early !self.pair(output, key, &text)? => Option.none
+            early left != 0 => continue
+            hide(&var text)
+            early !self.mask(output, key, &text)? => Option.none
+        }
+        Option.some(true)
+    }
+    fn tiny(self: &var Self, output: Output) -> Option<bool> {
+        for start in 0..4 {
+            let text = paper.fixture(start)
+            const key = paper.Key { left: 7, right: 9, start }
+            early !self.pair(output, key, &text)? => Option.none
+            hide(&var text)
+            early !self.mask(output, key, &text)? => Option.none
+        }
+        Option.some(true)
+    }
+    fn run(self: &var Self, output: Output, blind: bool, digits: bool) -> Option<bool> {
+        const tiny = self.state.plan.tiny
+        for index in 0..pick(digits, 196, 0) {
+            early !self.number(output, index + 588)? => Option.none
+        }
+        early digits => Option.some(true)
+        early tiny => self.tiny(output)
+        let blocks: usize = 0
+        for left in 0..24 {
+            for right in 0..24 {
+                const key = paper.Key { left, right, start: 0 }
+                const group = key.group()
+                early !pick(blind, group >= 6, group == 5) => continue
+                early !self.block(output, left, right)? => Option.none
+                blocks += 1
+            }
+        }
+        Option.some(blocks == pick(blind, 144, 72))
+    }
+}
+
+pub fn assess(state: sheet.State, net: &policy.Net, page: &var report.Page, blind: bool) -> Option<bool> {
+    const digits = state.plan.arm == 5
+    const stamp = state.stamp
+    let trial = Trial { state, ledger: budget.create(policy.limit) }
+    early net.stamp(&var trial.ledger)? != stamp => Option.none
+    early !trial.run(Output { net, page }, blind, digits)? => Option.none
+    Option.some(net.stamp(&var trial.ledger)? == stamp)
+}

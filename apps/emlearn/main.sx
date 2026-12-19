@@ -57,6 +57,7 @@ Page : Self {
 }
 
 fn help() -> i64 {
+    early !mode.put("emlearn reason OUT_TSV smoke|calibrate|blind|stage|transfer\n") => 1
     early !mode.put("emlearn exam CORPUS_UTF8 BOOK_EMQ build\nemlearn exam CORPUS_UTF8 STATE_BIN BOOK_EMQ SCORES_TSV DETAILS_TSV full|small\n") => 1
     early !mode.put("emlearn revise BRIDGE_ARCHIVE OUT_ARCHIVE R4_REVISION VAL_UTF8 BLIND_UTF8 REVISED_PROMPTS REVISED_ANSWERS SIBLING_PROMPTS SIBLING_ANSWERS\nemlearn revise ARCHIVE BLIND_UTF8 REVISED_PROMPTS REVISED_ANSWERS SIBLING_PROMPTS SIBLING_ANSWERS\n") => 1
     early !mode.put("emlearn immune BASE_ARCHIVE OUT_ARCHIVE R1_ENTITIES R2_LAWS R3_TROJAN VAL_UTF8 BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\nemlearn immune ARCHIVE BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\n") => 1
@@ -148,6 +149,7 @@ fn command() -> Option<i64> {
     early (count == 10 || count == 6) && action == "bridge" => Option.some(mode.ready(patch.bridge(archive, count == 10)))
     early (count == 4 || count == 6) && action == "circuit" => Option.some(mode.ready(circuit(archive, count)))
     early (count == 5 || count == 8) && action == "exam" => Option.some(mode.ready(recall.exam(archive, count == 5)))
+    early count == 4 && action == "reason" => Option.some(mode.ready(recall.reason(archive)))
     early count == 4 && action == "law" => Option.some(mode.ready(file.law(archive)))
     early count == 4 => Option.none
     early (count == 13 || count == 6) && action == "absorb" => Option.some(mode.ready(read.absorb(archive, count == 13)))

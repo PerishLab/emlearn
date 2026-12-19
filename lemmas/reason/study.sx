@@ -1,0 +1,65 @@
+import archive.report
+import kernel.budget
+import reason.{policy, score, sheet, train}
+
+struct Mode {
+    tiny: bool
+    single: bool
+    blind: bool
+}
+
+fn parse(name: &[u8]) -> Option<Mode> {
+    const tiny = name == "smoke"
+    const single = name == "stage" || name == "transfer"
+    const blind = name == "blind" || name == "transfer"
+    const known = tiny || single || blind
+    early !known && name != "calibrate" => Option.none
+    Option.some(Mode { tiny, single, blind })
+}
+
+fn branch(plan: train.Plan, base: &policy.Net, page: &var report.Page) -> Option<bool> {
+    let ledger = budget.create(policy.limit)
+    const seal = base.stamp(&var ledger)?
+    let net = policy.empty()
+    const size = net.weight.len()
+    net.weight[..size].copy(&base.weight)
+    early seal != net.stamp(&var ledger)? => Option.none
+    const tally = train.fit(plan, &var net)?
+    const stamp = net.stamp(&var ledger)?
+    const state = sheet.State { plan, tally, stamp }
+    early !score.assess(state, &net, page, true)? => Option.none
+    Option.some(seal == base.stamp(&var ledger)?)
+}
+
+fn run(mode: &Mode, plan: train.Plan, page: &var report.Page) -> Option<bool> {
+    let ledger = budget.create(policy.limit)
+    let net = policy.create(plan.seed, &var ledger)?
+    const tally = train.fit(plan, &var net)?
+    const stamp = net.stamp(&var ledger)?
+    const state = sheet.State { plan, tally, stamp }
+    early !score.assess(state, &net, page, mode.blind)? => Option.none
+    early plan.arm == train.digits => Option.some(true)
+    early !mode.blind && !mode.tiny => Option.some(true)
+    for arm in 1..5 {
+        const other = train.Plan { seed: plan.seed, arm, single: false, tiny: mode.tiny }
+        early !branch(other, &net, page)? => Option.none
+    }
+    Option.some(true)
+}
+
+pub fn write(name: &[u8], bytes: &var [u8]) -> Option<usize> {
+    const mode = parse(name)?
+    let page = report.Page { data: bytes, cursor: 0, failed: false }
+    sheet.header(&var page)
+    early page.failed => Option.none
+    for index in 0..pick(mode.tiny, 1, 5) {
+        const seed: u64 = pick(mode.tiny, 13, 1101 + index.as<u64>())
+        const plan = train.Plan { seed, arm: 0, single: mode.single, tiny: mode.tiny }
+        early !run(&mode, plan, &var page)? => Option.none
+        early mode.blind || mode.tiny => continue
+        const digits = train.Plan { seed, arm: train.digits, single: false, tiny: false }
+        early !run(&mode, digits, &var page)? => Option.none
+    }
+    early page.failed => Option.none
+    Option.some(page.cursor)
+}

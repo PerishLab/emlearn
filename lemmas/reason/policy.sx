@@ -1,0 +1,170 @@
+import curve.base
+import kernel.{budget, scalar}
+
+const bytes: usize = 256
+const width: usize = 12
+const classes: usize = 8
+const size: usize = bytes + 4 * classes * width
+pub const limit: usize = 32000000
+
+pub struct Net {
+    pub weight: List<f64>
+}
+
+pub fn empty() -> Net {
+    const zero: f64 = 0.0
+    Net { weight: List.filled(size, zero) }
+}
+
+pub fn create(seed: u64, ledger: &var budget.Budget) -> Option<Net> {
+    early !ledger.charge(size) => Option.none
+    let stream = seed
+    let net = empty()
+    for index in 0..size {
+        net.weight[index] = scalar.centered(&var stream) * 0.05
+    }
+    Option.some(net)
+}
+
+pub struct Row {
+    pub mass: List<f64>
+    offset: usize
+}
+
+fn address(text: &[u8], prefix: Option<u8>) -> Option<usize> {
+    early text.len() < 2 || text.len() > width => Option.none
+    const step: usize = switch prefix {
+        Option.some(value) => 1
+        Option.none => 0
+    }
+    const digit = text.len() == 9
+    early digit && step != 0 => Option.none
+    early !digit && text.len() != width => Option.none
+    const mode = pick(digit, pick(text[0] == 67, 2, 3), step)
+    const query = switch prefix {
+        Option.some(value) => value
+        Option.none => text[text.len() - 2]
+    }
+    const key = (pick(query >= 48 && query <= 54, query, 55) - 48).as<usize>()
+    Option.some(bytes + (mode * classes + key) * width)
+}
+
+Net : Self {
+    pub fn forward(self: &Self, text: &[u8], prefix: Option<u8>, ledger: &var budget.Budget) -> Option<Row> {
+        early !ledger.charge(4 * bytes + width) => Option.none
+        const offset = address(text, prefix)?
+        const zero: f64 = 0.0
+        early self.weight.len() != size => Option.none
+        let row = Row { mass: List.filled(bytes, zero), offset }
+        for index in 0..bytes {
+            row.mass[index] = self.weight[index]
+        }
+        for index in 0..text.len() {
+            const byte = text[index].as<usize>()
+            row.mass[byte] = row.mass[byte] + self.weight[offset + index]
+        }
+        let high = row.mass[0]
+        for index in 0..bytes {
+            const value = row.mass[index]
+            early !scalar.bounded(value) => Option.none
+            high = pick(high < value, value, high)
+        }
+        let total: f64 = 0.0
+        for index in 0..bytes {
+            const value = base.power(row.mass[index] - high)
+            total = total + value
+            row.mass[index] = value
+        }
+        early !scalar.bounded(total) || total < 1.0 => Option.none
+        for index in 0..bytes {
+            row.mass[index] = row.mass[index] / total
+        }
+        Option.some(row)
+    }
+    pub fn update(self: &var Self, delta: &Net, count: usize, ledger: &var budget.Budget) -> Option<f64> {
+        early count == 0 || !ledger.charge(size * 2) => Option.none
+        const rate: f64 = 0.55
+        const bound: f64 = 16.0
+        early self.weight.len() != size || delta.weight.len() != size => Option.none
+        let candidate = empty()
+        let change: f64 = 0.0
+        for index in 0..size {
+            const step = rate * delta.weight[index] / count.as<f64>()
+            const value = self.weight[index] - step
+            early !scalar.bounded(value) => Option.none
+            const low = 0.0 - bound
+            const next = pick(value < low, low, pick(bound < value, bound, value))
+            candidate.weight[index] = next
+            change = change + scalar.absolute(next - self.weight[index])
+        }
+        self.weight[..size].copy(&candidate.weight)
+        Option.some(change)
+    }
+    pub fn stamp(self: &Self, ledger: &var budget.Budget) -> Option<u64> {
+        early !ledger.charge(size) => Option.none
+        early self.weight.len() != size => Option.none
+        let hash: u64 = 14695981039346656037
+        for index in 0..size {
+            early !scalar.bounded(self.weight[index]) => Option.none
+            hash = (hash ^ self.weight[index].bits<u64>()) * 1099511628211
+        }
+        Option.some(hash)
+    }
+}
+
+pub view Trace {
+    pub text: &[u8]
+    pub delta: &var [f64]
+}
+
+pub struct Signal {
+    pub action: u8
+    pub gain: f64
+}
+
+fn error(value: f64, byte: usize, signal: Signal) -> f64 {
+    const target: f64 = pick(byte == signal.action.as<usize>(), 1.0, 0.0)
+    (value - target) * signal.gain
+}
+
+Signal : Copy {}
+
+Row : Self {
+    pub fn sample(self: &Self, stream: &var u64, ledger: &var budget.Budget) -> Option<u8> {
+        early !ledger.charge(bytes) => Option.none
+        const draw = scalar.uniform(stream)
+        let total: f64 = 0.0
+        for index in 0..bytes {
+            total = total + self.mass[index]
+            early draw < total => Option.some(index.as<u8>())
+        }
+        Option.none
+    }
+    pub fn back(self: &Self, trace: Trace, signal: Signal, ledger: &var budget.Budget) -> bool {
+        early !ledger.charge(bytes + width) || trace.text.len() > width => false
+        early !scalar.bounded(signal.gain) || trace.delta.len() != size => false
+        for index in 0..bytes {
+            trace.delta[index] = trace.delta[index] + error(self.mass[index], index, signal)
+        }
+        for index in 0..trace.text.len() {
+            const byte = trace.text[index].as<usize>()
+            const slot = self.offset + index
+            trace.delta[slot] = trace.delta[slot] + error(self.mass[byte], byte, signal)
+        }
+        true
+    }
+    pub fn best(self: &Self, start: usize, end: usize) -> u8 {
+        let top = start
+        let peak = self.mass[start]
+        for index in start..end {
+            const value = self.mass[index]
+            top = pick(peak < value, index, top)
+            peak = pick(peak < value, value, peak)
+        }
+        top.as<u8>()
+    }
+    pub fn bits(self: &Self, byte: u8) -> f64 {
+        const value = self.mass[byte.as<usize>()]
+        (0.0 - base.log(value)) / 0.6931471805599453
+    }
+}

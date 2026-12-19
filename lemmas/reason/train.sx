@@ -1,0 +1,185 @@
+import kernel.budget
+import reason.{paper, policy}
+import reward.check
+
+pub const steps: usize = 128
+pub const truth: usize = 1
+pub const format: usize = 2
+pub const shuffle: usize = 3
+pub const teacher: usize = 4
+pub const digits: usize = 5
+
+pub struct Plan {
+    pub seed: u64
+    pub arm: usize
+    pub single: bool
+    pub tiny: bool
+}
+
+Plan : Copy {}
+
+pub struct Tally {
+    pub steps: usize
+    pub active: usize
+    pub legal: usize
+    pub exact: usize
+    pub change: f64
+    pub cost: usize
+}
+
+Tally : Copy {}
+
+struct Run {
+    plan: Plan
+    tally: Tally
+    data: u64
+    draw: u64
+    mix: u64
+    ledger: budget.Budget
+}
+
+struct Group {
+    text: [u8; 12]
+    actions: [[u8; 2]; 4]
+    rewards: [usize; 4]
+    points: [usize; 4]
+}
+
+struct Track {
+    pair: [u8; 2]
+    gain: f64
+    single: bool
+}
+
+view Batch {
+    net: &policy.Net
+    delta: &var [f64]
+    text: &[u8]
+}
+
+fn replay(batch: Batch, track: Track, ledger: &var budget.Budget) -> Option<bool> {
+    const first = batch.net.forward(batch.text, Option.none, ledger)?
+    const last = batch.net.forward(batch.text, Option.some(track.pair[0]), ledger)?
+    const left = policy.Signal { action: track.pair[0], gain: track.gain }
+    const right = policy.Signal { action: track.pair[1], gain: pick(track.single, 0.0, track.gain) }
+    early !first.back(policy.Trace { text: batch.text, delta: batch.delta }, left, ledger) => Option.none
+    Option.some(last.back(policy.Trace { text: batch.text, delta: batch.delta }, right, ledger))
+}
+
+pub fn credit(points: usize, total: usize) -> f64 {
+    (4.0 * points.as<f64>() - total.as<f64>()) / 9.0
+}
+
+fn target(index: usize) -> u8 {
+    const start = index / 2 % 7
+    const sum = (index / 14 + start) % 7
+    48 + pick(index % 2 == 0, start, sum).as<u8>()
+}
+
+Run : Self {
+    fn prompt(self: &var Self, reward: bool) -> Option<[u8; 12]> {
+        early self.plan.tiny => Option.some(paper.fixture(paper.select(4, &var self.data, &var self.ledger)?))
+        paper.draw(reward, &var self.data, &var self.ledger)
+    }
+    fn number(self: &var Self, net: &policy.Net, delta: &var policy.Net) -> Option<bool> {
+        const index = paper.select(42 * 14, &var self.data, &var self.ledger)?
+        const text = paper.number(index, &var self.ledger)?
+        const row = net.forward(&text, Option.none, &var self.ledger)?
+        const signal = policy.Signal { action: target(index), gain: 1.0 }
+        const trace = policy.Trace { text: &text, delta: &var delta.weight }
+        Option.some(row.back(trace, signal, &var self.ledger))
+    }
+    fn teach(self: &var Self, net: &policy.Net, delta: &var policy.Net) -> Option<bool> {
+        early self.plan.arm == digits => self.number(net, delta)
+        const text = self.prompt(false)?
+        const pair = check.teach(&text, &var self.ledger)?
+        const batch = Batch { net, delta: &var delta.weight, text: &text }
+        replay(batch, Track { pair, gain: 1.0, single: self.plan.single }, &var self.ledger)
+    }
+    fn sample(self: &var Self, net: &policy.Net, text: &[u8]) -> Option<[u8; 2]> {
+        const first = net.forward(text, Option.none, &var self.ledger)?
+        const byte = first.sample(&var self.draw, &var self.ledger)?
+        const last = net.forward(text, Option.some(byte), &var self.ledger)?
+        const end = last.sample(&var self.draw, &var self.ledger)?
+        Option.some([byte, end])
+    }
+    fn collect(self: &var Self, net: &policy.Net) -> Option<Group> {
+        const text = self.prompt(self.plan.arm != teacher)?
+        let group = Group { text, actions: [[0; 2]; 4], rewards: [0; 4], points: [0; 4] }
+        for index in 0..4 {
+            const pair = self.sample(net, &text)?
+            const points = check.score(&text, &pair, &var self.ledger)?
+            const valid: usize = pick(check.legal(&pair), 1, 0)
+            self.tally.legal += valid
+            self.tally.exact += pick(points == 3, 1, 0)
+            group.actions[index] = pair
+            group.points[index] = points
+            group.rewards[index] = pick(self.plan.arm == format, 3 * valid, points)
+        }
+        for step in 0..3 {
+            const end = 3 - step
+            const draw = paper.select(end + 1, &var self.mix, &var self.ledger)?
+            const index = pick(self.plan.arm == shuffle, draw, end)
+            const old = group.rewards[end]
+            group.rewards[end] = group.rewards[index]
+            group.rewards[index] = old
+        }
+        Option.some(group)
+    }
+    fn verify(self: &var Self, group: &Group, index: usize, total: usize) -> Option<Track> {
+        const pair = group.actions[index]
+        early check.score(&group.text, &pair, &var self.ledger)? != group.points[index] => Option.none
+        const gain = credit(group.rewards[index], total)
+        Option.some(Track { pair, gain, single: false })
+    }
+    fn track(self: &var Self, group: &Group, index: usize, total: usize) -> Option<Track> {
+        early self.plan.arm != teacher => self.verify(group, index, total)
+        const pair = check.teach(&group.text, &var self.ledger)?
+        Option.some(Track { pair, gain: 1.0, single: false })
+    }
+    fn learn(self: &var Self, net: &policy.Net, delta: &var policy.Net) -> Option<bool> {
+        const group = self.collect(net)?
+        let total: usize = 0
+        for index in 0..4 {
+            total += group.rewards[index]
+        }
+        let active = false
+        for index in 0..4 {
+            const track = self.track(&group, index, total)?
+            active = active || track.gain != 0.0
+            const batch = Batch { net, delta: &var delta.weight, text: &group.text }
+            early !replay(batch, track, &var self.ledger)? => Option.none
+        }
+        self.tally.active += pick(active, 1, 0)
+        Option.some(true)
+    }
+    fn step(self: &var Self, net: &var policy.Net) -> Option<bool> {
+        const direct = self.plan.arm == 0 || self.plan.arm == digits
+        let delta = policy.empty()
+        for index in 0..pick(direct, 8, 2) {
+            early direct && !self.teach(net, &var delta)? => Option.none
+            early !direct && !self.learn(net, &var delta)? => Option.none
+        }
+        const count: usize = pick(self.plan.arm == digits, 8, 16)
+        const change = net.update(&delta, count, &var self.ledger)?
+        self.tally.change = self.tally.change + change
+        self.tally.steps += 1
+        Option.some(true)
+    }
+}
+
+pub fn fit(plan: Plan, net: &var policy.Net) -> Option<Tally> {
+    early plan.arm > digits => Option.none
+    const tally = Tally { steps: 0, active: 0, legal: 0, exact: 0, change: 0.0, cost: 0 }
+    const data = plan.seed ^ 0x1717333322221111
+    const draw = plan.seed ^ 0x4343333388884444
+    const mix = plan.seed ^ 0x6262333399997777
+    let run = Run { plan, tally, data, draw, mix, ledger: budget.create(policy.limit) }
+    const count = pick(plan.tiny, pick(plan.arm == 0, 48, 4), steps)
+    for index in 0..count {
+        early !run.step(net)? => Option.none
+    }
+    let result = run.tally
+    result.cost = run.ledger.used
+    Option.some(result)
+}

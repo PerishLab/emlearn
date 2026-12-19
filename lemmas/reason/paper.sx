@@ -1,0 +1,81 @@
+import kernel.{budget, scalar}
+
+pub struct Key {
+    pub left: usize
+    pub right: usize
+    pub start: usize
+}
+
+Key : Copy {}
+
+fn table(rank: usize) -> [u8; 4] {
+    let digits: [u8; 4] = [48, 49, 50, 51]
+    const units: [usize; 4] = [6, 2, 1, 1]
+    for index in 0..4 {
+        const at = index + rank / units[index] % (4 - index)
+        const digit = digits[at]
+        for step in 0..(at - index) {
+            digits[at - step] = digits[at - step - 1]
+        }
+        digits[index] = digit
+    }
+    digits
+}
+
+Key : Self {
+    pub fn group(self: &Self) -> usize {
+        (self.left + self.right) % 8
+    }
+    pub fn prompt(self: &Self, ledger: &var budget.Budget) -> Option<[u8; 12]> {
+        early self.left >= 24 || self.right >= 24 || self.start >= 4 => Option.none
+        early !ledger.charge(64) => Option.none
+        const first = table(self.left)
+        const last = table(self.right)
+        const digit = 48 + self.start.as<u8>()
+        let text: [u8; 12] = [48, 48, 48, 48, 124, 48, 48, 48, 48, 58, digit, 61]
+        for index in 0..4 {
+            text[index] = first[index]
+            text[index + 5] = last[index]
+        }
+        Option.some(text)
+    }
+}
+
+pub fn select(size: usize, seed: &var u64, ledger: &var budget.Budget) -> Option<usize> {
+    early size == 0 => Option.none
+    const span: u64 = 9007199254740992
+    const width = size.as<u64>()
+    const limit = span - span % width
+    for step in 0..32 {
+        early !ledger.charge(1) => Option.none
+        const value = scalar.advance(seed) >> 11
+        early value < limit => Option.some((value % width).as<usize>())
+    }
+    Option.none
+}
+
+pub fn draw(reward: bool, seed: &var u64, ledger: &var budget.Budget) -> Option<[u8; 12]> {
+    const count: usize = pick(reward, 3, 2)
+    const index = select(24 * 12 * count, seed, ledger)?
+    const left = index / 12 % 24
+    const group = index / 288 + pick(reward, 2, 0)
+    const right = index / 4 % 3 * 8 + (group + 24 - left) % 8
+    const key = Key { left, right, start: index % 4 }
+    early key.group() != group => Option.none
+    key.prompt(ledger)
+}
+
+pub fn number(index: usize, ledger: &var budget.Budget) -> Option<[u8; 9]> {
+    early index >= 56 * 14 || !ledger.charge(16) => Option.none
+    const value = index / 14
+    const task: u8 = pick(index % 2 == 0, 67, 65)
+    const high = (value / 10).as<u8>() + 48
+    const low = (value % 10).as<u8>() + 48
+    const digit = (index / 2 % 7).as<u8>() + 48
+    Option.some([task, 43, high, low, 37, 55, 58, digit, 61])
+}
+
+pub fn fixture(start: usize) -> [u8; 12] {
+    const digit = 48 + (start % 4).as<u8>()
+    [49, 48, 51, 50, 124, 49, 50, 51, 48, 58, digit, 61]
+}
