@@ -1,0 +1,73 @@
+import archive.report
+import kernel.scalar
+import reason.{judge, paper, train}
+
+pub struct State {
+    pub plan: train.Plan
+    pub tally: train.Tally
+    pub stamp: u64
+}
+
+pub struct Record {
+    pub key: paper.Key
+    pub group: Text
+    pub answer: judge.Answer
+    pub raw: [u8; 2]
+    pub limited: [u8; 2]
+    pub bits: [f64; 2]
+}
+
+pub fn header(page: &var report.Page) {
+    page.put("seed\tarm\tstep\tgroup\tp\tq\tx\tflipped\tu\tv\tlimited_u\tlimited_v")
+    page.put("\tgold_u\tgold_v\tbits_u\tbits_v\tstamp\tcost\tactive\tlegal\texact")
+    page.put("\tmovement\teval\n")
+}
+
+fn decimal(value: f64, page: &var report.Page) -> bool {
+    const places: u64 = 1000000000
+    const scaled = value * places.as<f64>() + 0.5
+    early !scalar.bounded(scaled) || value < 0.0 || 1.0e18 < scaled => false
+    const fixed = scaled.as<u64>()
+    page.put("\t")
+    page.number(fixed / places)
+    page.put(".")
+    let position = places
+    for index in 0..9 {
+        position = position / 10
+        page.number(fixed / position % 10)
+    }
+    !page.failed
+}
+
+fn pair(values: [u8; 2], page: &var report.Page) {
+    page.label("\t", values[0].as<usize>())
+    page.label("\t", values[1].as<usize>())
+}
+
+State : Self {
+    pub fn write(self: &Self, row: &Record, cost: usize, page: &var report.Page) -> bool {
+        page.number(self.plan.seed)
+        page.label("\t", self.plan.arm)
+        page.label("\t", self.tally.steps)
+        page.put("\t")
+        page.put(row.group)
+        page.label("\t", row.key.left)
+        page.label("\t", row.key.right)
+        page.label("\t", row.key.start)
+        page.label("\t", pick(row.answer.flipped, 1, 0))
+        pair(row.raw, page)
+        pair(row.limited, page)
+        pair(row.answer.pair, page)
+        early !decimal(row.bits[0], page) || !decimal(row.bits[1], page) => false
+        page.put("\t")
+        page.number(self.stamp)
+        page.label("\t", self.tally.cost)
+        page.label("\t", self.tally.active)
+        page.label("\t", self.tally.legal)
+        page.label("\t", self.tally.exact)
+        early !decimal(self.tally.change, page) => false
+        page.label("\t", cost)
+        page.put("\n")
+        !page.failed
+    }
+}

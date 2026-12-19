@@ -7,6 +7,7 @@ import exam.trial
 import file
 import kernel.budget
 import mode
+import reason.study
 import stack.{chain, layer}
 import tensor.pair
 
@@ -270,6 +271,14 @@ fn publish(corpus: &[u8], state: &[u8], name: &[u8], book: &var [u8]) -> Option<
     let ledger = budget.create(trial.limit)
     const length = trial.build(corpus, book, &var ledger)?
     Option.some(file.save(state, &book[..length]))
+}
+
+pub fn reason(path: &[u8]) -> Option<bool> {
+    let name = List.filled(64, blank)
+    const size = file.argument(3, &var name)?
+    let data = List.filled(8388608, blank)
+    const length = study.write(&name[..size], &var data)?
+    Option.some(file.save(path, &data[..length]))
 }
 
 pub fn exam(path: &[u8], build: bool) -> Option<bool> {

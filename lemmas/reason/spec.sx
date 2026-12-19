@@ -1,0 +1,222 @@
+import kernel.{budget, scalar}
+import reason.{judge, paper, policy, study, train}
+import reward.check
+
+fn probe() -> Option<bool> {
+    let ledger = budget.create(policy.limit)
+    let net = policy.create(99, &var ledger)?
+    const text: [u8; 12] = [49, 48, 51, 50, 124, 49, 50, 51, 48, 58, 48, 61]
+    const result = judge.solve(&text, &var ledger)?
+    early result.pair[0] != 49 || result.pair[1] != 50 || !result.flipped => Option.none
+    let stream: u64 = 13
+    let delta = policy.empty()
+    const first = net.forward(&text, Option.none, &var ledger)?
+    const byte = first.sample(&var stream, &var ledger)?
+    const trace = policy.Trace { text: &text, delta: &var delta.weight }
+    const signal = policy.Signal { action: byte, gain: 1.0 }
+    early !first.back(trace, signal, &var ledger) => Option.none
+    early net.update(&delta, 1, &var ledger)? <= 0.0 => Option.none
+    const plan = train.Plan { seed: 13, arm: 0, single: false, tiny: true }
+    early train.fit(plan, &var net)?.change <= 0.0 => Option.none
+    const test = train.Plan { seed: 13, arm: train.truth, single: false, tiny: true }
+    early train.fit(test, &var net)?.steps != 4 => Option.none
+    let bytes = List.filled(32768, byte)
+    const name: [u8; 5] = [115, 109, 111, 107, 101]
+    Option.some(study.write(&name, &var bytes)? > 0)
+}
+
+fn pass(check: Option<bool>) -> bool {
+    switch check {
+        Option.some(ok) => ok
+        Option.none => false
+    }
+}
+
+fn mass() -> Option<i64> {
+    let ledger = budget.create(policy.limit)
+    let net = policy.empty()
+    const text: [u8; 12] = [49, 48, 51, 50, 124, 49, 50, 51, 48, 58, 48, 61]
+    const flat = net.forward(&text, Option.none, &var ledger)?
+    early flat.mass[51] != 0.00390625 => Option.some(4)
+    early flat.bits(51) < 7.99999999 || 8.00000001 < flat.bits(51) => Option.some(5)
+    net.weight[250] = 10.0
+    const row = net.forward(&text, Option.none, &var ledger)?
+    early row.best(0, 256) != 250 => Option.some(6)
+    early row.mass[250] < 0.98 || 0.99 < row.mass[250] => Option.some(7)
+    early row.bits(250) < 0.01 || 0.02 < row.bits(250) => Option.some(8)
+    let stream: u64 = 13
+    early row.sample(&var stream, &var ledger)? != 250 => Option.some(9)
+    let model = policy.create(13, &var ledger)?
+    const plan = train.Plan { seed: 13, arm: 0, single: false, tiny: true }
+    early train.fit(plan, &var model)?.change < 1.0 => Option.some(11)
+    const first = model.forward(&text, Option.none, &var ledger)?
+    early first.best(0, 256) != 49 => Option.some(12)
+    const test = train.Plan { seed: 13, arm: train.truth, single: false, tiny: true }
+    const tally = train.fit(test, &var model)?
+    early tally.active == 0 => Option.some(13)
+    Option.some(0)
+}
+
+fn status(value: Option<i64>) -> i64 {
+    switch value {
+        Option.some(code) => code
+        Option.none => 14
+    }
+}
+
+fn change(net: &var policy.Net, index: usize, ledger: &var budget.Budget) -> Option<f64> {
+    const text = paper.fixture(0)
+    const step: f64 = 0.00001
+    const saved = net.weight[index]
+    net.weight[index] = saved + step
+    const high = net.forward(&text, Option.none, ledger)?
+    net.weight[index] = saved - step
+    const low = net.forward(&text, Option.none, ledger)?
+    net.weight[index] = saved
+    Option.some((high.bits(49) - low.bits(49)) * 0.6931471805599453 / (2.0 * step))
+}
+
+fn slopes() -> Option<bool> {
+    let ledger = budget.create(policy.limit)
+    let net = policy.create(43, &var ledger)?
+    const stamp = net.stamp(&var ledger)?
+    const text = paper.fixture(0)
+    const row = net.forward(&text, Option.none, &var ledger)?
+    let delta = policy.empty()
+    const up = policy.Signal { action: 49, gain: train.credit(3, 3) }
+    const first = policy.Trace { text: &text, delta: &var delta.weight }
+    early !row.back(first, up, &var ledger) => Option.none
+    const slots: [usize; 6] = [49, 50, 255, 256, 257, 263]
+    for index in 0..slots.len() {
+        const slot = slots[index]
+        const value = change(&var net, slot, &var ledger)?
+        early 0.00000001 < scalar.absolute(delta.weight[slot] - value) => Option.none
+    }
+    early 0.0 <= delta.weight[49] || 0.0 <= delta.weight[256] => Option.none
+    const down = policy.Signal { action: 49, gain: train.credit(0, 9) }
+    const last = policy.Trace { text: &text, delta: &var delta.weight }
+    early !row.back(last, down, &var ledger) => Option.none
+    early train.credit(1, 4) != 0.0 || net.update(&delta, 1, &var ledger)? != 0.0 => Option.none
+    Option.some(net.stamp(&var ledger)? == stamp)
+}
+
+fn refused(value: Option<f64>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(amount) => false
+    }
+}
+
+fn limited() -> Option<bool> {
+    let ledger = budget.create(policy.limit)
+    let net = policy.create(17, &var ledger)?
+    const stamp = net.stamp(&var ledger)?
+    let delta = policy.empty()
+    delta.weight[0] = 1.0
+    let short = budget.create(2 * delta.weight.len() - 1)
+    early !refused(net.update(&delta, 1, &var short)) || !short.exhausted => Option.none
+    const end = delta.weight.len() - 1
+    delta.weight[end] = scalar.broken()
+    early !refused(net.update(&delta, 1, &var ledger)) => Option.none
+    Option.some(stamp == net.stamp(&var ledger)?)
+}
+
+fn split() -> Option<bool> {
+    let ledger = budget.create(policy.limit)
+    let counts: [usize; 8] = [0; 8]
+    let seen: [bool; 256] = [false; 256]
+    for left in 0..24 {
+        const key = paper.Key { left, right: (24 - left) % 8, start: 0 }
+        const text = key.prompt(&var ledger)?
+        let code: usize = 0
+        for index in 0..4 {
+            code = code * 4 + (text[index] - 48).as<usize>()
+        }
+        early seen[code] || key.group() != 0 => Option.none
+        seen[code] = true
+        for right in 0..24 {
+            const pair = paper.Key { left, right, start: 0 }
+            const reverse = paper.Key { left: right, right: left, start: 0 }
+            early pair.group() != reverse.group() => Option.none
+            counts[pair.group()] += 1
+        }
+    }
+    for index in 0..8 {
+        early counts[index] != 72 => Option.none
+    }
+    const key = paper.Key { left: 7, right: 9, start: 0 }
+    const input = key.prompt(&var ledger)?
+    const text = paper.fixture(0)
+    for index in 0..12 {
+        early input[index] != text[index] => Option.none
+    }
+    Option.some(true)
+}
+
+fn single() -> Option<bool> {
+    let ledger = budget.create(policy.limit)
+    let net = policy.create(13, &var ledger)?
+    const start = policy.create(13, &var ledger)?
+    const plan = train.Plan { seed: 13, arm: 0, single: true, tiny: true }
+    early train.fit(plan, &var net)?.change <= 0.0 => Option.none
+    for index in 352..448 {
+        early start.weight[index] != net.weight[index] => Option.none
+    }
+    const sample = paper.number(83, &var ledger)?
+    const digit = judge.digit(&sample, &var ledger)?
+    early digit != 52 => Option.none
+    const row = net.forward(&sample, Option.none, &var ledger)?
+    Option.some(scalar.bounded(row.bits(digit)))
+}
+
+fn seeds() -> Option<bool> {
+    let ledger = budget.create(policy.limit)
+    let stamp: u64 = 0
+    const text = paper.fixture(2)
+    for index in 0..5 {
+        const net = policy.create(21 + index.as<u64>(), &var ledger)?
+        const hash = net.stamp(&var ledger)?
+        early hash == stamp => Option.none
+        stamp = hash
+        const row = net.forward(&text, Option.none, &var ledger)?
+        const best = row.best(0, 256).as<usize>()
+        const peak = row.mass[best]
+        let sum: f64 = 0.0
+        for byte in 0..256 {
+            const value = row.mass[byte]
+            early peak < value || value <= 0.0 => Option.none
+            sum = sum + value
+        }
+        early 0.000000000001 < scalar.absolute(sum - 1.0) => Option.none
+    }
+    Option.some(true)
+}
+
+fn reverse() -> Option<bool> {
+    let ledger = budget.create(policy.limit)
+    const key = paper.Key { left: 9, right: 7, start: 0 }
+    const text = key.prompt(&var ledger)?
+    const answer = judge.solve(&text, &var ledger)?
+    early answer.pair[0] != 49 || answer.pair[1] != 48 || !answer.flipped => Option.none
+    early check.score(&text, &answer.pair, &var ledger)? != 3 => Option.none
+    const source = paper.fixture(0)
+    Option.some(check.score(&source, &answer.pair, &var ledger)? == 1)
+}
+
+pub fn main() -> i64 {
+    early !pass(seeds()) => 19
+    early !pass(reverse()) => 20
+    early !pass(slopes()) => 15
+    early !pass(limited()) => 16
+    early !pass(split()) => 17
+    early !pass(single()) => 18
+    const code = status(mass())
+    early code != 0 => code
+    early !pass(probe()) => 3
+    let ledger = budget.create(32)
+    const text: [u8; 12] = [49, 48, 51, 50, 124, 49, 50, 51, 48, 58, 48, 61]
+    switch check.teach(&text, &var ledger) {
+        Option.some(pair) => pick(pair[0] == 49 && pair[1] == 50, 0, 1)
+        Option.none => 2
+    }
+}

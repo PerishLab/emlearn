@@ -1,0 +1,67 @@
+import kernel.budget
+
+struct Matrix {
+    bits: [[bool; 4]; 4]
+}
+
+fn read(text: &[u8], offset: usize) -> Option<Matrix> {
+    let matrix = Matrix { bits: [[false; 4]; 4] }
+    for column in 0..4 {
+        let count: usize = 0
+        for row in 0..4 {
+            const match = text[offset + row] == 48 + column.as<u8>()
+            matrix.bits[row][column] = match
+            count += pick(match, 1, 0)
+        }
+        early count != 1 => Option.none
+    }
+    Option.some(matrix)
+}
+
+fn product(first: &Matrix, last: &Matrix, start: usize) -> Option<u8> {
+    for column in 0..4 {
+        for row in 0..4 {
+            early first.bits[start][row] && last.bits[row][column] => Option.some(48 + column.as<u8>())
+        }
+    }
+    Option.none
+}
+
+pub struct Answer {
+    pub pair: [u8; 2]
+    pub flipped: bool
+}
+
+Answer : Copy {}
+
+pub fn solve(text: &[u8], ledger: &var budget.Budget) -> Option<Answer> {
+    early text.len() != 12 || !ledger.charge(128) => Option.none
+    early &text[4..5] != "|" || &text[9..10] != ":" || &text[11..] != "=" => Option.none
+    const byte = text[10]
+    early byte < 48 || byte > 51 => Option.none
+    const start = (byte - 48).as<usize>()
+    const first = read(text, 0)?
+    const last = read(text, 5)?
+    const end = product(&first, &last, start)?
+    const other = product(&last, &first, start)?
+    for index in 0..4 {
+        const pair = [48 + index.as<u8>(), end]
+        early first.bits[start][index] => Option.some(Answer { pair, flipped: end != other })
+    }
+    Option.none
+}
+
+pub fn digit(text: &[u8], ledger: &var budget.Budget) -> Option<u8> {
+    early text.len() != 9 || !ledger.charge(32) => Option.none
+    early &text[1..2] != "+" || &text[4..7] != "%7:" || &text[8..] != "=" => Option.none
+    early &text[..1] != "A" && &text[..1] != "C" => Option.none
+    let value: usize = 0
+    for index in 2..4 {
+        early text[index] < 48 || text[index] > 57 => Option.none
+        value = value * 10 + (text[index] - 48).as<usize>()
+    }
+    const byte = text[7]
+    early byte < 48 || byte > 54 || value >= 56 => Option.none
+    early &text[..1] == "C" => Option.some(byte)
+    Option.some(48 + ((byte - 48).as<usize>() + value).as<u8>() % 7)
+}

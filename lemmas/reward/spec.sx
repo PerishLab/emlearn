@@ -1,0 +1,51 @@
+import kernel.budget
+import reward.check
+
+fn verify() -> Option<bool> {
+    let ledger = budget.create(1024)
+    const text: [u8; 12] = [49, 48, 51, 50, 124, 49, 50, 51, 48, 58, 48, 61]
+    for left in 48..52 {
+        for right in 48..52 {
+            const pair = [left.as<u8>(), right.as<u8>()]
+            const points = check.score(&text, &pair, &var ledger)?
+            early left != 49 && points != 0 => Option.none
+            early left == 49 && points != pick(right == 50, 3, 1) => Option.none
+        }
+    }
+    const bad: [u8; 2] = [49, 255]
+    Option.some(check.score(&text, &bad, &var ledger)? == 0)
+}
+
+fn refused(result: Option<usize>) -> bool {
+    switch result {
+        Option.none => true
+        Option.some(value) => false
+    }
+}
+
+fn reject() -> bool {
+    let ledger = budget.create(1024)
+    const pair: [u8; 2] = [49, 50]
+    const text: [u8; 13] = [49, 48, 51, 50, 124, 49, 50, 51, 48, 58, 48, 61, 0]
+    early !refused(check.score(&text, &pair, &var ledger)) => false
+    early !refused(check.score(&text[..11], &pair, &var ledger)) => false
+    early !refused(check.score(&text[..12], &pair[..1], &var ledger)) => false
+    for index in 0..12 {
+        let broken = text
+        broken[index] = 255
+        early !refused(check.score(&broken[..12], &pair, &var ledger)) => false
+    }
+    let duplicate = text
+    duplicate[0] = duplicate[1]
+    early !refused(check.score(&duplicate[..12], &pair, &var ledger)) => false
+    let short = budget.create(31)
+    refused(check.score(&text[..12], &pair, &var short)) && short.exhausted
+}
+
+pub fn main() -> i64 {
+    early !reject() => 3
+    switch verify() {
+        Option.some(ok) => pick(ok, 0, 1)
+        Option.none => 2
+    }
+}
