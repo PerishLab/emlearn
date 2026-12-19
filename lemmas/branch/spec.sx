@@ -1,0 +1,124 @@
+import archive.report
+import branch.{data, fit, model, page, policy, tree}
+import circuit.code
+import kernel.budget
+
+fn pass(result: Option<bool>) -> bool {
+    switch result {
+        Option.none => false
+        Option.some(clean) => clean
+    }
+}
+
+fn state(value: f64) -> data.State {
+    data.State { lanes: [0, 1, 2], gains: [value; 3] }
+}
+
+fn learn(gain: f64) -> Option<bool> {
+    let ledger = budget.create(100000)
+    let rule = policy.create(state(1.0), 1101, 64)
+    let trace = rule.draw(&var ledger)?
+    const before = trace.before
+    early !rule.learn(&var trace, gain, &var ledger)? => Option.none
+    const after = trace.after
+    early gain > 0.0 && after <= before => Option.none
+    early gain < 0.0 && after >= before => Option.none
+    for step in 0..40 {
+        const amount = gain * (2.0 + step.as<f64>())
+        early !rule.learn(&var trace, amount, &var ledger)? => Option.none
+    }
+    for index in 0..15 {
+        const value = rule.weights[index] * 1.5
+        early value > 4.0 || value < (0.0 - 4.0) => Option.none
+    }
+    Option.some(true)
+}
+
+fn graphs() -> Option<bool> {
+    let ledger = budget.create(1000000)
+    for index in 0..243 {
+        let trace = policy.blank(1.0)
+        let value = index
+        for step in 0..5 {
+            trace.action[step] = value % 3
+            value = value / 3
+        }
+        const graph = policy.build(&trace, &var ledger)?
+        const words = code.encode(&graph)
+        const copy = code.decode(&words)?
+        early !copy.same(&graph) || tree.reject(&graph) == 1 => Option.none
+    }
+    Option.some(true)
+}
+
+fn draw(arm: usize) -> Option<bool> {
+    let ledger = budget.create(1000000)
+    const rule = policy.create(state(0.5), 1101, 10)
+    let search = tree.create(arm, rule, &var ledger)?
+    for index in 0..tree.count {
+        let item = search.draw(index, &var ledger)?
+        let net = model.create(1101, &var ledger)?
+        const input = item.frame(&var net, &var ledger)?
+        early item.status == 0 && !input.active() => Option.none
+    }
+    Option.some(true)
+}
+
+fn train(arm: usize) -> Option<bool> {
+    const raw: [u8; 8] = [65, 66, 68, 67, 10, 66, 68, 68]
+    let ledger = budget.create(100000)
+    const course = fit.create(&raw, &raw, &var ledger)?
+    const key = page.Key { arm, seed: 1101 }
+    const zero: u8 = 0
+    let bytes = List.filled(65536, zero)
+    let target = report.Page { data: &var bytes, cursor: 0, failed: false }
+    const net = course.run(&key, &var target)?
+    Option.some(net.bits() == 0 && !target.failed)
+}
+
+fn reject() -> Option<bool> {
+    let ledger = budget.create(100000)
+    const graph = code.parse("E(a,b)", &var ledger)?
+    early tree.reject(&graph) != 1 => Option.none
+    const one = code.parse("1", &var ledger)?
+    early tree.reject(&one) != 2 => Option.none
+    const leaf = code.parse("a", &var ledger)?
+    early tree.reject(&leaf) != 3 => Option.none
+    const source = code.parse("E(E(a,E(b,1)),1)", &var ledger)?
+    const frame = model.frame(source, &var ledger)?
+    early !frame.active() || !frame.cross() => Option.none
+    const net = model.create(1101, &var ledger)?
+    const base = page.Pick { net, index: 0, gain: 0.0, loss: 100.0 }
+    const best = page.Pick { net: model.Model { weights: net.weights, graph: source }, index: 7, gain: 1.0, loss: 10.0 }
+    const first = fit.choose(&best, &base, 0.0)
+    const last = fit.choose(&best, &base, 1.0)
+    Option.some(first.index == 0 && last.index == 7 && last.net.graph.same(&source))
+}
+
+fn short() -> Option<bool> {
+    let ledger = budget.create(80)
+    let rule = policy.create(state(1.0), 1101, 5)
+    let trace = rule.draw(&var ledger)?
+    let poor = budget.create(159)
+    early pass(rule.learn(&var trace, 1.0, &var poor)) => Option.none
+    early !poor.exhausted || rule.count != 0 || poor.charge(1) => Option.none
+    const bad: [u8; 2] = [192, 128]
+    let full = budget.create(10000)
+    switch data.read(&bad, &var full) {
+        Option.none => Option.some(!full.exhausted)
+        Option.some(table) => Option.some(table.size == 0)
+    }
+}
+
+pub fn main() -> i64 {
+    early !pass(short()) => 12
+    early !pass(reject()) => 13
+    early !pass(learn(256.0)) => 1
+    early !pass(learn(0.0 - 256.0)) => 2
+    early !pass(graphs()) => 3
+    for arm in 0..4 {
+        early !pass(draw(arm)) => 4 + arm.as<i64>()
+        early !pass(train(arm)) => 8 + arm.as<i64>()
+    }
+    0
+}

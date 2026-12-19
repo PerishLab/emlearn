@@ -1,0 +1,114 @@
+import archive.report
+import branch.{data, model, page, policy, tree}
+import kernel.budget
+
+pub const limit: usize = 10000000
+
+pub struct Course {
+    pub state: data.State
+    train: data.Sample
+    learn: data.Sample
+    check: data.Sample
+}
+
+pub fn create(train: &[u8], audit: &[u8], ledger: &var budget.Budget) -> Option<Course> {
+    const cut = data.cut(audit, ledger)?
+    const source = data.read(train, ledger)?
+    const first = data.read(&audit[..cut], ledger)?
+    const last = data.read(&audit[cut..], ledger)?
+    const state = source.select(ledger)?
+    const base = source.project(state, ledger)?
+    const learn = first.project(state, ledger)?
+    const check = last.project(state, ledger)?
+    Option.some(Course { state, train: base, learn, check })
+}
+
+struct Trial {
+    key: page.Key
+    start: model.Model
+    base: page.Pick
+    best: page.Pick
+    search: tree.Search
+    ledger: budget.Budget
+}
+
+pub fn choose(best: &page.Pick, base: &page.Pick, gain: f64) -> page.Pick {
+    early gain > 0.0 && best.gain > 0.0 => *best
+    *base
+}
+
+Course : Self {
+    pub fn header(self: &Self, target: &var report.Page, cost: usize) {
+        target.put("GROWTH v1 units=microbits probability=1e-12")
+        target.put(" coefficients=1e-6 weights=binary64")
+        target.label(" T=", self.train.size)
+        target.label(" learn=", self.learn.size)
+        target.label(" check=", self.check.size)
+        target.label(" shared=", cost)
+        target.label(" limit=", limit)
+        target.label(" steps=", model.steps)
+        target.label(" draws=", tree.count)
+        target.put(" mode_bits=1 lane_bits=9 param_bits=2560 policy_params=15")
+        target.put(" attribution=requires_paired_interventions\n")
+    }
+    pub fn run(self: &Self, key: &page.Key, target: &var report.Page) -> Option<model.Model> {
+        let ledger = budget.create(limit)
+        early !ledger.charge(3) => Option.none
+        const rule = policy.create(self.state, key.seed, self.learn.size)
+        const search = tree.create(key.arm, rule, &var ledger)?
+        const start = model.create(key.seed, &var ledger)?
+        let net = start
+        const input = model.frame(net.graph, &var ledger)?
+        early !net.train(&input, &self.train, &var ledger)? => Option.none
+        const loss = net.score(&input, &self.learn, &var ledger)?
+        const base = page.Pick { index: 0, net, gain: 0.0, loss }
+        let trial = Trial { key: *key, start, base, best: base, search, ledger }
+        key.state(target, self.state)
+        for index in 0..tree.count {
+            early !trial.draw(self, index, target)? => Option.none
+        }
+        trial.finish(&self.check, target)
+    }
+}
+
+Trial : Self {
+    fn draw(self: &var Self, course: &Course, index: usize, target: &var report.Page) -> Option<bool> {
+        const start = self.ledger.used
+        let item = self.search.draw(index, &var self.ledger)?
+        let net = self.start
+        const input = item.frame(&var net, &var self.ledger)?
+        early !net.train(&input, &course.train, &var self.ledger)? => Option.none
+        const loss = net.score(&input, &course.learn, &var self.ledger)?
+        const gain = self.base.loss - loss - net.bits().as<f64>()
+        early !self.search.learn(&var item, gain, &var self.ledger)? => Option.none
+        const best = !item.flags.repeat && item.status == 0 && gain > self.best.gain
+        const row = page.Row { index: index + 1, item, gain, loss, used: self.ledger.used - start, best }
+        row.write(target, &self.key)
+        early target.failed => Option.none
+        early !best => Option.some(true)
+        self.best.keep(&row, net)
+        Option.some(true)
+    }
+    fn finish(self: &var Self, check: &data.Sample, target: &var report.Page) -> Option<model.Model> {
+        const first = self.base.net.read(check, &var self.ledger)?
+        const last = self.best.net.read(check, &var self.ledger)?
+        const gain = first - last - self.best.net.bits().as<f64>()
+        const result = choose(&self.best, &self.base, gain)
+        self.key.start(target, "CHECK")
+        target.label(" candidate=", self.best.index)
+        page.value(target, " reference=", self.base.loss)
+        page.value(target, " base=", first)
+        page.value(target, " loss=", last)
+        page.value(target, " gain=", gain)
+        target.label(" hits=", self.search.table.hits)
+        target.label(" collisions=", self.search.table.collisions)
+        target.label(" bypass=", self.search.table.bypassed)
+        target.label(" updates=", self.search.rule.count)
+        target.label(" used=", self.ledger.used)
+        target.label(" readout_mac=", model.cost * ((tree.count + 1) * (2 * model.steps + 1) + 2))
+        target.put("\n")
+        result.write(target, &self.key)
+        early target.failed => Option.none
+        Option.some(result.net)
+    }
+}

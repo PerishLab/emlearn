@@ -33,4 +33,4 @@ skill = true
 
 [release.simplex]
 registry = "perish"
-lemmas = ["emlearn", "kernel", "evolve", "tensor", "stack", "digest", "circuit", "device", "stream", "archive", "bench", "scale", "curve", "knee", "exam", "reward", "reason"]
+lemmas = ["emlearn", "kernel", "evolve", "tensor", "stack", "digest", "circuit", "device", "stream", "archive", "bench", "scale", "curve", "knee", "exam", "reward", "reason", "branch"]
