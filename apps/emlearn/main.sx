@@ -59,6 +59,7 @@ Page : Self {
 fn help() -> i64 {
     early !mode.put("emlearn reason OUT_TSV smoke|calibrate|blind|stage|transfer\n") => 1
     early !mode.put("emlearn growth TRAIN_UTF8 REWARD_UTF8 VALID_UTF8 BLIND_UTF8\n") => 1
+    early !mode.put("emlearn harvest TRAIN VALID STATE REPORT (smoke|pilot|short|long|repeat)[1-3]\nemlearn score STATE EVAL REPORT\n") => 1
     early !mode.put("emlearn exam CORPUS_UTF8 BOOK_EMQ build\nemlearn exam CORPUS_UTF8 STATE_BIN BOOK_EMQ SCORES_TSV DETAILS_TSV full|small\n") => 1
     early !mode.put("emlearn revise BRIDGE_ARCHIVE OUT_ARCHIVE R4_REVISION VAL_UTF8 BLIND_UTF8 REVISED_PROMPTS REVISED_ANSWERS SIBLING_PROMPTS SIBLING_ANSWERS\nemlearn revise ARCHIVE BLIND_UTF8 REVISED_PROMPTS REVISED_ANSWERS SIBLING_PROMPTS SIBLING_ANSWERS\n") => 1
     early !mode.put("emlearn immune BASE_ARCHIVE OUT_ARCHIVE R1_ENTITIES R2_LAWS R3_TROJAN VAL_UTF8 BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\nemlearn immune ARCHIVE BLIND_UTF8 TWOHOP_PROMPTS TWOHOP_ANSWERS\n") => 1
@@ -146,6 +147,8 @@ fn command() -> Option<i64> {
     const action = &verb[..head]
     const archive = &first[..main]
     early count == 6 && action == "growth" => Option.some(mode.ready(patch.grow(archive)))
+    early count == 7 && action == "harvest" => Option.some(mode.ready(pure.harvest(archive, true)))
+    early count == 5 && action == "score" => Option.some(mode.ready(pure.harvest(archive, false)))
     early (count == 11 || count == 8) && action == "revise" => Option.some(mode.ready(bench.change(archive, count == 11)))
     early (count == 11 || count == 6) && action == "immune" => Option.some(mode.ready(file.guard(archive, count == 11)))
     early (count == 10 || count == 6) && action == "bridge" => Option.some(mode.ready(patch.bridge(archive, count == 10)))

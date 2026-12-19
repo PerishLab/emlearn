@@ -94,7 +94,18 @@ pub fn save(path: &[u8], source: &[u8]) -> bool {
     }
 }
 
-fn create(path: &[u8], source: &[u8]) -> bool {
+pub fn extent(path: &[u8]) -> Option<usize> {
+    switch fs.open(path, fs.Access.read) {
+        Result.err(kind) => Option.none
+        Result.ok(handle) => {
+            const size = length(fs.size(&handle))
+            early !ready(count(fs.close(handle))) => Option.none
+            size
+        }
+    }
+}
+
+pub fn create(path: &[u8], source: &[u8]) -> bool {
     switch fs.open(path, fs.Access.create) {
         Result.err(kind) => {
             early kind == Fault.fault => false

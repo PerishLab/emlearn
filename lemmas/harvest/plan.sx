@@ -1,0 +1,57 @@
+import kernel.budget
+import scale.{grid, model}
+import stream.prose
+
+pub const rows: usize = 64
+pub const prior: usize = 4096
+pub const short: usize = 2097152
+pub const long: usize = short * 100
+pub const capacity: usize = 268435456
+pub const first: usize = 1101
+
+pub struct Plan {
+    pub seed: usize
+    pub span: usize
+    pub targets: usize
+}
+
+Plan : Copy {}
+
+pub fn select(mode: &[u8]) -> Option<Plan> {
+    early mode.len() < 2 => Option.none
+    const last = mode.len() - 1
+    const digit = mode[last]
+    early digit < 49 || digit > 51 => Option.none
+    const name = &mode[..last]
+    const seed = first + digit.as<usize>() - 49
+    early name == "repeat" => Option.some(Plan { seed, span: short, targets: long })
+    const small = pick(name == "smoke", prior, pick(name == "pilot", short / 2, 0))
+    const span = pick(name == "short", short, pick(name == "long", long, small))
+    early span == 0 => Option.none
+    Option.some(Plan { seed, span, targets: span })
+}
+
+pub fn check(bytes: &[u8], targets: usize, ledger: &var budget.Budget) -> Option<bool> {
+    early bytes.len() <= targets || bytes.len() > capacity => Option.none
+    early targets < prior || targets > long => Option.none
+    Option.some(prose.validate(bytes, ledger)? == bytes.len())
+}
+
+Plan : Self {
+    pub fn valid(self: &Self) -> bool {
+        early self.seed < first || self.seed > first + 2 => false
+        const large = self.span == short || self.span == long
+        early self.targets == long => large
+        early self.span != self.targets => false
+        self.span == prior || self.span == short / 2 || self.span == short
+    }
+    pub fn start(self: &Self, turn: usize) -> usize {
+        turn % (self.span / rows) * rows
+    }
+    pub fn fresh(self: &Self, ledger: &var budget.Budget) -> Option<model.Model> {
+        early !self.valid() => Option.none
+        const tier = grid.tier(0)?
+        early !ledger.charge(tier.weights() + grid.classes * tier.width) => Option.none
+        model.seeded(self.seed.as<u64>(), grid.Point { tier, data: self.targets, screen: false }, rows)
+    }
+}

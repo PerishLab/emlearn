@@ -12,7 +12,7 @@ Emlearn 采用三层纯 Simplex 工作区。
 
 - 第零层 `emlearn` 以零浮点有序节点表示 EML 原式根、消解结果根和正性条件。
 - 第一层 `kernel` 提供确定性线性预算、有界标量、4×4 分块 Cholesky。`evolve` 实现三通道 2×2 阻尼谐振异步汇流、4×4 耦合变量投影逆伴随、双命中护盾与正锥迟滞冻结。
-- 第二层中，`tensor` 提供 Carry 软双精度、稀疏口袋、融合算子与 PTX/MSL。`stack` 提供有界磁带、残差伴随、耦合、重整化与结晶。`digest` 负责门控、胃部记忆、字节模型、反刍、MDL 审计、凋亡与文档结晶。`stream` 解码和异步对齐音频、图像与 UTF-8。`archive` 负责 EMLC v1 存盘、纯推与 X 光。`circuit` 负责保域算子、宽主干与 Fisher 筛选。384 位规范字节码无模板回读，64 位同键逐字复核，表满旁路。`device` 负责三端训练、推理、胃部核与稀疏热修补。`bench` 负责同参基线、四模型盲测、召回与问答。`scale` 负责文档切分、规模对照、乘加、冻结状态与拟合报告。`curve` 负责幂律拟合、配对重采样与外推。`exam` 负责封卷、语料审计与冻结评测。`knee` 负责双度量拐点、同时界和秩相关。`reason` 管两步采样、策略梯度与独立盲评，`reward` 仅验算训练反馈。`branch` 管 `growth` 四臂结构搜索与部署计费。
+- 第二层中，`tensor` 提供 Carry 软双精度、稀疏口袋、融合算子与 PTX/MSL。`stack` 提供有界磁带、残差伴随、耦合、重整化与结晶。`digest` 负责门控、胃部记忆、字节模型、反刍、MDL 审计、凋亡与文档结晶。`stream` 解码和异步对齐音频、图像与 UTF-8。`archive` 负责 EMLC v1 存盘、纯推与 X 光。`circuit` 负责保域算子、宽主干与 Fisher 筛选。384 位规范字节码无模板回读，64 位同键逐字复核，表满旁路。`device` 负责三端训练、推理、胃部核与稀疏热修补。`bench` 负责同参基线、四模型盲测、召回与问答。`scale` 负责文档切分、规模对照、乘加、冻结状态与拟合报告。`curve` 负责幂律拟合、配对重采样与外推。`exam` 负责封卷、语料审计与冻结评测。`knee` 负责双度量拐点、同时界和秩相关。`reason` 管两步采样、策略梯度与独立盲评，`reward` 仅验算训练反馈。`branch` 管 `growth` 四臂结构搜索与部署计费。`harvest` 管等步训练和重放。
 - `apps/emlearn/` 独占宿主 CLI 与 `fs`，`grid` 跑规模网格，`law` 读表拟合，`exam` 制卷与评分，`scale` 保留多模态用途。
 
 ## Invariants
@@ -21,7 +21,7 @@ Emlearn 采用三层纯 Simplex 工作区。
 - 依赖无环，禁止反向耦合。`emlearn` 与 `kernel` 独立无依赖。`evolve`、`tensor`、`curve`、`reward` 各仅依赖 `kernel`。`reason` 依赖 `kernel`、`curve`、`archive`、`reward`。`branch` 依赖 `kernel`、`archive`、`circuit`、`stream`。`knee` 依赖 `kernel`、`archive`。`exam` 依赖 `kernel`、`curve`、`archive`、`scale`、`circuit`、`knee`。下列各引理都依赖 `kernel`、`tensor`，额外依赖如下。
   - `stream` 无额外依赖。`stack` 依赖 `emlearn`。`digest` 依赖 `stack`。`archive` 依赖 `emlearn`、`stack`。
   - `circuit` 依赖 `emlearn`、`stack`、`digest`、`archive`。`device` 依赖 `stack`、`digest`、`circuit`。`bench` 依赖 `stack`、`digest`、`archive`、`device`。
-  - `scale` 依赖 `stack`、`archive`、`circuit`、`curve`。
+  - `scale` 依赖 `stack`、`archive`、`circuit`、`curve`。`harvest` 依赖 `stack`、`stream`、`archive`、`scale`。
 - 仅 `device` 最小化声明 `gpu`、`thread`。其余引理自身零权能。`fs` 仅驻留于 `apps/emlearn/`。
 - 数值、流式摄取、微分、固化编解码与设备调度显式扣减 `&var Budget`，预算耗尽、越界、畸形媒体/UTF-8 字节或非有限值立即闭锁拒绝（`Option.none`）；`EMLC v1` 携带 64 位校验封印，任意单比特篡改、截断或冗余尾字节立即拒绝且零部分写回。训练态磁带基于 `Pool<T>` 容量硬顶游标复用；纯推理态（`archive.infer`、`device.infer.forward`）与检视态（`archive.report`）完全剥离 `tape.Arena` 分配，毕业口袋与结晶基元（`grade` 3/4）走低精度快速旁路，固化前后同后端纯推零位漂移（`0` ULP）且跨三端 `.emlc` 档案双向直读兼容。受保护 EML 基元维持 `>= tube > 0` 与光滑对数拼接；罕见极值经双命中升维、第零层符号消解重整化放缩与单调迟滞降档毕业；2×2 阻尼谐振传输严格范数收缩。
 - 工作区只使用 Simplex，`lemmas/` 下零 `Host`、零 `fs`、零 FFI、零第三方算子或媒体库且严禁二进制逆向；遵循 No Magic、原子单字命名与结构配额，禁用浮点复合赋值。
@@ -40,7 +40,7 @@ Emlearn 采用三层纯 Simplex 工作区。
 
 ## Verification
 
-执行 `simplex format --check`、`simplex build --verify`、`simplex specs <目录>` 和 `simplex entropy --json`。验证重建、受保护抵消、正性与空域、零浮点链接、预算、耦合逆伴随差分（`< 1e-8`）、谐振收缩、迟滞冻结、 `Carry` 防吞没、正锥光滑拼接、四算子对齐、多层有界磁带零泄漏、单模态极值符号重整化回落（`3->1`）与跨模态突变残留大树（`3->3`）迟滞冻结（`chat=0`）、WAV PCM / PGM·PPM / 严格 UTF-8 摄取与畸形拒绝、`EMLC v1` 百万参数往返 `0` ULP 纯推一致性与单比特篡改拒绝、X 光对齐度、同预算四模型盲测对照、基元结晶（`CRYSTAL`）与 `<=5%` 稀疏口袋零遗忘热修补（`patch`）及三端（Windows PTX、macOS Metal、Linux 多线程 SIMD）真机对齐与 `.emlc` 互读。`absorb`、`bridge`、`immune`、`revise` 固化后读盲卷、题和标签，逐题清零，无 RAG 和文档 KV，换标档案不变。`bridge` 双轮结晶与分层消融，`immune` 第三轮冲突凋亡，`revise` 从双跳档案仅用第四轮和验证集，按反事实收益和零旁损再结晶，不动主干和深层律。均支持纯回放。`revise` 双题组同评，修订 ≥85%，比原档案高 ≥60 个百分点，旁支不变且盲卷 BPB 不升。`circuit` 验证三宽 BPB 递减、梯度误差 < 1e-5、筛选加速 ≥ 5 倍和重载零漂移。`grid` 验整篇隔离、同参同步、MAC 差 ≤5%、拒选同权、档案重放和三端子表逐位一致。`law` 验带噪参数恢复、区间覆盖、留出并集与三端逐位一致。`exam` 验零重叠、21 位外推、冻结态、整块配对、双度量与三端一致。`reason` 验梯度、反例、分区、采样和无跨题记忆。`growth` 验动作、拒绝、计费和先冻结后盲测。交付前执行 `ectropy .`、`plumb doctor --locked .` 和受管 Guard。
+执行 `simplex format --check`、`simplex build --verify`、`simplex specs <目录>` 和 `simplex entropy --json`。验证重建、受保护抵消、正性与空域、零浮点链接、预算、耦合逆伴随差分（`< 1e-8`）、谐振收缩、迟滞冻结、 `Carry` 防吞没、正锥光滑拼接、四算子对齐、多层有界磁带零泄漏、单模态极值符号重整化回落（`3->1`）与跨模态突变残留大树（`3->3`）迟滞冻结（`chat=0`）、WAV PCM / PGM·PPM / 严格 UTF-8 摄取与畸形拒绝、`EMLC v1` 百万参数往返 `0` ULP 纯推一致性与单比特篡改拒绝、X 光对齐度、同预算四模型盲测对照、基元结晶（`CRYSTAL`）与 `<=5%` 稀疏口袋零遗忘热修补（`patch`）及三端（Windows PTX、macOS Metal、Linux 多线程 SIMD）真机对齐与 `.emlc` 互读。`absorb`、`bridge`、`immune`、`revise` 固化后读盲卷、题和标签，逐题清零，无 RAG 和文档 KV，换标档案不变。`bridge` 双轮结晶与分层消融，`immune` 第三轮冲突凋亡，`revise` 从双跳档案仅用第四轮和验证集，按反事实收益和零旁损再结晶，不动主干和深层律。均支持纯回放。`revise` 双题组同评，修订 ≥85%，比原档案高 ≥60 个百分点，旁支不变且盲卷 BPB 不升。`circuit` 验证三宽 BPB 递减、梯度误差 < 1e-5、筛选加速 ≥ 5 倍和重载零漂移。`grid` 验整篇隔离、同参同步、MAC 差 ≤5%、拒选同权、档案重放和三端子表逐位一致。`law` 验带噪参数恢复、区间覆盖、留出并集与三端逐位一致。`exam` 验零重叠、21 位外推、冻结态、整块配对、双度量与三端一致。`reason` 验梯度、反例、分区、采样和无跨题记忆。`growth` 验动作、拒绝、计费和先冻结后盲测。`harvest` 验窗界、预算、极值与封印。交付前执行 `ectropy .`、`plumb doctor --locked .` 和受管 Guard。
 
 ## Exit
 
