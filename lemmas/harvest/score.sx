@@ -1,0 +1,92 @@
+import archive.report
+import harvest.{learn, plan, state}
+import kernel.budget
+import scale.fit
+
+pub const size: usize = 1024
+
+pub view Job {
+    pub data: &[u8]
+    pub valid: &[u8]
+    pub target: &var [u8]
+    pub report: &var [u8]
+}
+
+fn decimal(value: f32, page: &var report.Page) {
+    const scale: u64 = 100000000
+    const fixed = (value.as<f64>() * scale.as<f64>() + 0.5).as<u64>()
+    page.number(fixed / scale)
+    page.put(".")
+    let place = scale / 10
+    for index in 0..8 {
+        page.number(fixed / place % 10)
+        place = place / 10
+    }
+}
+
+fn render(saved: &state.State, test: learn.Test, target: &var [u8]) -> Option<usize> {
+    let page = report.Page { data: target, cursor: 0, failed: false }
+    const row = saved.run.record
+    page.put("model\tseed\tparams\trows\tprior_targets\ttrain_bytes\ttrain_hash\tD")
+    page.put("\tsteps\ttrain_mac\ttrain_other\tstate_seal\tvalid_hash\tvalid_bits")
+    page.put("\teval_bytes\teval_hash\teval_mac\teval_other\tbpb\tbpb_bits\n")
+    page.label("dense\t", row.course.seed)
+    page.label("\t", saved.run.net.weights.len())
+    page.label("\t", plan.rows)
+    page.label("\t", plan.prior)
+    page.label("\t", row.course.span + 1)
+    page.put("\t")
+    page.number(row.hash)
+    page.label("\t", row.steps * plan.rows)
+    page.label("\t", row.steps)
+    page.label("\t", row.cost)
+    page.label("\t", row.other)
+    page.put("\t")
+    page.number(saved.seal)
+    page.put("\t")
+    page.number(saved.hash)
+    page.put("\t")
+    page.number(saved.bits.as<u64>())
+    page.label("\t", fit.sample + 1)
+    page.put("\t")
+    page.number(test.hash)
+    page.label("\t", test.cost)
+    page.label("\t", test.other)
+    page.put("\t")
+    decimal(test.loss, &var page)
+    page.put("\t")
+    const mask: u64 = 4294967295
+    page.number(test.loss.bits<u32>().as<u64>() & mask)
+    page.put("\n")
+    early page.failed => Option.none
+    Option.some(page.cursor)
+}
+
+fn measure(saved: &state.State, valid: &[u8], target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+    const test = learn.test(&saved.run.net, valid, ledger)?
+    early test.hash == saved.hash && test.loss.bits<u32>() != saved.bits => Option.none
+    early !ledger.charge(size) => Option.none
+    render(saved, test, target)
+}
+
+pub fn replay(bytes: &[u8], valid: &[u8], target: &var [u8], ledger: &var budget.Budget) -> Option<usize> {
+    const saved = state.read(bytes, ledger)?
+    early !plan.check(valid, fit.sample, ledger)? => Option.none
+    measure(&saved, valid, target, ledger)
+}
+
+pub fn train(course: plan.Plan, job: Job, ledger: &var budget.Budget) -> Option<usize> {
+    early job.target.len() != state.size() || job.report.len() < size => Option.none
+    early !plan.check(job.valid, fit.sample, ledger)? => Option.none
+    const run = learn.run(course, job.data, ledger)?
+    const test = learn.test(&run.net, job.valid, ledger)?
+    const blank: u8 = 0
+    let raw = List.filled(state.size(), blank)
+    early !state.write(&run, test, &var raw, ledger)? => Option.none
+    const saved = state.read(&raw, ledger)?
+    early saved.hash != test.hash || saved.bits != test.loss.bits<u32>() => Option.none
+    early !ledger.charge(raw.len()) => Option.none
+    const used = measure(&saved, job.valid, job.report, ledger)?
+    job.target.copy(&raw)
+    Option.some(used)
+}

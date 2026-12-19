@@ -1,0 +1,93 @@
+import harvest.{learn, plan}
+import kernel.budget
+import scale.{fit, grid, table}
+
+const magic: u64 = 0x0154535652414845
+const fields: usize = 10
+const weights: usize = 5012
+const width: usize = 8
+const mask: u64 = 255
+
+pub fn size() -> usize {
+    fields * width + (weights + 1) * 4
+}
+
+pub struct State {
+    pub run: learn.Run
+    pub hash: u64
+    pub bits: u32
+    pub seal: u64
+}
+
+fn put(target: &var [u8], slot: usize, value: u64) {
+    for index in 0..width {
+        target[slot * width + index] = ((value >> (index * width).as<u64>()) & mask).as<u8>()
+    }
+}
+
+fn get(bytes: &[u8], slot: usize) -> u64 {
+    let value: u64 = 0
+    for index in 0..width {
+        value = value | (bytes[slot * width + index].as<u64>() << (index * width).as<u64>())
+    }
+    value
+}
+
+fn store(target: &var [u8], index: usize, value: u32) {
+    const base = fields * width + index * 4
+    for lane in 0..4 {
+        target[base + lane] = (value >> (lane * 8).as<u32>()).as<u8>()
+    }
+}
+
+fn load(bytes: &[u8], index: usize) -> Option<f32> {
+    const base = fields * width + index * 4
+    let bits: u32 = 0
+    for lane in 0..4 {
+        bits = bits | (bytes[base + lane].as<u32>() << (lane * 8).as<u32>())
+    }
+    const value = bits.bits<f32>()
+    early !table.bounded(value) => Option.none
+    Option.some(value)
+}
+
+pub fn write(run: &learn.Run, test: learn.Test, target: &var [u8], ledger: &var budget.Budget) -> Option<bool> {
+    early target.len() != size() || run.net.weights.len() != weights => Option.none
+    early !ledger.charge(size() * 2) => Option.none
+    const row = run.record
+    const course = row.course
+    const header: [u64; 9] = [magic, course.seed.as<u64>(), course.span.as<u64>(), course.targets.as<u64>(), row.steps.as<u64>(), row.hash, row.cost.as<u64>(), row.other.as<u64>(), test.hash]
+    for slot in 0..header.len() {
+        put(target, slot + 1, header[slot])
+    }
+    store(target, 0, test.loss.bits<u32>())
+    for index in 0..weights {
+        store(target, index + 1, run.net.weights[index].bits<u32>())
+    }
+    const seal = grid.hash(&target[width..])
+    put(target, 0, seal)
+    Option.some(true)
+}
+
+pub fn read(bytes: &[u8], ledger: &var budget.Budget) -> Option<State> {
+    early bytes.len() != size() || !ledger.charge(size() * 2) => Option.none
+    const seal = get(bytes, 0)
+    early get(bytes, 1) != magic || grid.hash(&bytes[width..]) != seal => Option.none
+    const course = plan.Plan { seed: get(bytes, 2).as<usize>(), span: get(bytes, 3).as<usize>(), targets: get(bytes, 4).as<usize>() }
+    const steps = get(bytes, 5).as<usize>()
+    early !course.valid() || steps != course.targets / plan.rows => Option.none
+    const record = learn.Record { course, steps, hash: get(bytes, 6), cost: get(bytes, 7).as<usize>(), other: get(bytes, 8).as<usize>() }
+    early record.cost == 0 || record.other == 0 => Option.none
+    early record.cost > fit.limit || record.other > fit.limit - record.cost => Option.none
+    const loss = load(bytes, 0)?
+    early loss < 0.0 => Option.none
+    const bits = loss.bits<u32>()
+    let net = course.fresh(ledger)?
+    early net.weights.len() != weights => Option.none
+    for index in 0..weights {
+        const value = load(bytes, index + 1)?
+        early index >= net.tail() && value != 0.0 => Option.none
+        net.weights[index] = value
+    }
+    Option.some(State { run: learn.Run { record, net }, hash: get(bytes, 9), bits, seal })
+}

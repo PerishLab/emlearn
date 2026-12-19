@@ -264,19 +264,29 @@ pub fn loss(head: Head, net: &model.Model) -> Option<f32> {
     back(head, Trace { scores: &var scores, kernel: &net.weights[net.head()..net.bias()] })
 }
 
-view Trace {
-    scores: &var [f32]
-    kernel: &[f32]
+pub view Trace {
+    pub scores: &var [f32]
+    pub kernel: &[f32]
 }
 
 fn back(head: Head, trace: Trace) -> Option<f32> {
+    const width = trace.kernel.len() / grid.classes
+    const rows = trace.scores.len() / grid.classes
+    early head.slopes.len() < trace.kernel.len() + grid.classes || head.seeds.len() < rows * width => Option.none
+    early !head.meter.point(meter.Kind.entropy, trace.scores.len()) => Option.none
+    const spread = entropy(trace.scores, head.labels, rows)?
+    backward(trace, head, spread)
+}
+
+pub fn backward(trace: Trace, head: Head, spread: f64) -> Option<f32> {
     const classes = grid.classes
     const width = trace.kernel.len() / classes
     const rows = trace.scores.len() / classes
     const size = rows * classes
     early head.slopes.len() < width * classes + classes || head.seeds.len() < rows * width => Option.none
-    early !head.meter.point(meter.Kind.entropy, size) => Option.none
-    const spread = entropy(trace.scores, head.labels, rows)?
+    early rows == 0 || head.labels.len() < rows || trace.scores.len() != size => Option.none
+    early head.outputs.len() < rows * width => Option.none
+    early width == 0 || trace.kernel.len() != width * classes || !scalar.bounded(spread) => Option.none
     const share = (zero + 1.0) / rows.as<f32>()
     for row in 0..rows {
         const index = row * classes + head.labels[row].as<usize>()

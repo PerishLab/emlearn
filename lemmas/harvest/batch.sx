@@ -1,0 +1,58 @@
+import scale.{grid, head, meter}
+import tensor.pair
+
+const zero: f32 = 0.0
+
+pub view Batch {
+    pub scores: &var [f32]
+    pub mass: &[f32]
+}
+
+fn higher(left: f32, right: f32) -> f32 {
+    early right > left => right
+    left
+}
+
+fn normalize(scores: &var [f32], label: usize) -> Option<f64> {
+    let high = scores[0]
+    for column in 1..grid.classes {
+        high = higher(high, scores[column])
+    }
+    const gap = high - scores[label]
+    early !pair.bounded(gap) || gap < zero => Option.none
+    let total = pair.lift(zero)
+    for column in 0..grid.classes {
+        const delta = scores[column] - high
+        early !pair.bounded(delta) || delta > zero => Option.none
+        const value = pair.power(delta)
+        scores[column] = value
+        total = total.add(pair.lift(value))
+    }
+    const mass = total.collapse()
+    early !pair.bounded(mass) || mass < 1.0 => Option.none
+    for column in 0..grid.classes {
+        scores[column] = scores[column] / mass
+    }
+    const loss = gap + pair.log(mass)
+    early !pair.bounded(loss) => Option.none
+    Option.some(loss.as<f64>())
+}
+
+Batch : Self {
+    pub fn score(self: &var Self, outputs: &[f32], labels: &[u8], gauge: &var meter.Meter) -> Option<f64> {
+        early self.mass.len() <= grid.classes || self.mass.len() % grid.classes != 0 => Option.none
+        early labels.len() == 0 || self.scores.len() != labels.len() * grid.classes => Option.none
+        early !head.predict(self.scores, outputs, self.mass, gauge) => Option.none
+        early !gauge.point(meter.Kind.entropy, self.scores.len()) => Option.none
+        let sum: f64 = 0.0
+        for row in 0..labels.len() {
+            const base = row * grid.classes
+            sum = sum + normalize(&var self.scores[base..(base + grid.classes)], labels[row].as<usize>())?
+        }
+        Option.some(sum)
+    }
+    pub fn loss(self: &var Self, task: head.Head) -> Option<f32> {
+        const spread = self.score(task.outputs, task.labels, task.meter)?
+        head.backward(head.Trace { scores: self.scores, kernel: &self.mass[..(self.mass.len() - grid.classes)] }, task, spread)
+    }
+}

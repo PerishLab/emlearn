@@ -1,0 +1,15 @@
+schema = "simplex.lemma/v1"
+
+[lemma]
+scope = "perish"
+name = "harvest"
+version = "0.1.0"
+channel = "stable"
+
+[deps]
+kernel = { workspace = true }
+tensor = { workspace = true }
+stack = { workspace = true }
+stream = { workspace = true }
+archive = { workspace = true }
+scale = { workspace = true }

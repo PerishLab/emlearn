@@ -3,7 +3,9 @@ import bench.{book, cache}
 import circuit.{duel, screen, wide}
 import digest.{audit, history, latch}
 import file
+import harvest.{plan, score, state}
 import kernel.budget
+import scale.fit
 import stack.{hammer, layer}
 import tensor.pocket
 
@@ -276,4 +278,44 @@ Board : Self {
         const peak = pick(result.shallow > result.late, result.shallow, result.late)
         peak <= self.base[0] + 12.5 && peak + 50.0 <= result.score
     }
+}
+
+fn bytes(path: &[u8], limit: usize) -> Option<List<u8>> {
+    const size = file.extent(path)?
+    early size == 0 || size > limit => Option.none
+    let data = List.filled(size, blank)
+    early file.load(path, &var data)? != size => Option.none
+    Option.some(data)
+}
+
+fn free(path: &[u8]) -> bool {
+    switch file.extent(path) {
+        Option.some(size) => false
+        Option.none => true
+    }
+}
+
+pub fn harvest(path: &[u8], train: bool) -> Option<bool> {
+    let second = List.filled(4096, blank)
+    let third = List.filled(4096, blank)
+    let last = List.filled(4096, blank)
+    let mode = List.filled(32, blank)
+    const count = file.argument(3, &var second)?
+    const length = file.argument(4, &var third)?
+    const output = &third[..length]
+    early !free(output) => Option.none
+    const valid = bytes(&second[..count], plan.capacity)?
+    const data = bytes(path, pick(train, plan.capacity, state.size()))?
+    let ledger = budget.create(fit.limit)
+    let report = List.filled(score.size, blank)
+    early !train => Option.some(file.create(output, &report[..score.replay(&data, &valid, &var report, &var ledger)?]))
+    const end = file.argument(5, &var last)?
+    const table = &last[..end]
+    early !free(table) || table == output => Option.none
+    const size = file.argument(6, &var mode)?
+    const course = plan.select(&mode[..size])?
+    let target = List.filled(state.size(), blank)
+    const job = score.Job { data: &data, valid: &valid, target: &var target, report: &var report }
+    const used = score.train(course, job, &var ledger)?
+    Option.some(file.create(output, &target) && file.create(table, &report[..used]))
 }

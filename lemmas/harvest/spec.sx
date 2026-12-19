@@ -1,0 +1,141 @@
+import harvest.{batch, learn, plan, score, state}
+import kernel.budget
+import scale.{fit, grid, head, meter}
+
+const letter: u8 = 97
+
+fn parse(mode: Text) -> Option<plan.Plan> {
+    let name: [u8; 12] = [0; 12]
+    const count = mode.write(&var name, 0)
+    plan.select(&name[..count])
+}
+
+fn trial() -> Option<bool> {
+    const course = parse("repeat1")?
+    const large = parse("long1")?
+    const small = parse("short1")?
+    const pilot = parse("pilot2")?
+    early course.start(32768) != 0 || course.start(32767) != plan.short - plan.rows => Option.none
+    early course.targets != large.targets || course.span != small.targets => Option.none
+    early large.start(32768) != plan.short || large.start(3276799) != plan.long - plan.rows => Option.none
+    early pilot.targets != 1048576 || large.targets != 209715200 => Option.none
+    let ledger = budget.create(100000)
+    const net = course.fresh(&var ledger)?
+    const same = large.fresh(&var ledger)?
+    const second = pilot.fresh(&var ledger)?
+    const third = parse("short3")?
+    const last = third.fresh(&var ledger)?
+    early net.weights.len() != 5012 || net.live => Option.none
+    early net.table[0] == second.table[0] || second.table[0] == last.table[0] => Option.none
+    early net.weights[net.head()] == last.weights[last.head()] => Option.none
+    for index in 0..net.weights.len() {
+        early net.weights[index] != same.weights[index] => Option.none
+    }
+    switch parse("short4") {
+        Option.none => Option.some(true)
+        Option.some(point) => Option.none
+    }
+}
+
+fn refused(value: Option<bool>) -> bool {
+    switch value {
+        Option.none => true
+        Option.some(ok) => !ok
+    }
+}
+
+fn reject() -> Option<bool> {
+    let funds = budget.create(plan.prior)
+    let data = List.filled(plan.prior + 1, letter)
+    early !refused(plan.check(&data, plan.prior, &var funds)) || !funds.exhausted => Option.none
+    let ledger = budget.create(fit.limit)
+    early !refused(plan.check(&data[..plan.prior], plan.prior, &var ledger)) => Option.none
+    data[plan.prior] = 240
+    early !refused(plan.check(&data, plan.prior, &var ledger)) => Option.none
+    data[plan.prior] = 0
+    early !refused(plan.check(&data, plan.prior, &var ledger)) => Option.none
+    data[plan.prior] = letter
+    let low = budget.create(data.len() + 1)
+    switch learn.run(parse("smoke1")?, &data, &var low) {
+        Option.none => Option.some(low.exhausted)
+        Option.some(run) => Option.none
+    }
+}
+
+fn absent(raw: &[u8], limit: usize) -> bool {
+    let ledger = budget.create(limit)
+    switch state.read(raw, &var ledger) {
+        Option.none => true
+        Option.some(saved) => false
+    }
+}
+
+fn check() -> Option<bool> {
+    const course = parse("smoke1")?
+    let funds = budget.create(fit.limit)
+    const data = List.filled(plan.prior + 1, letter)
+    let valid = List.filled(fit.sample + 2, letter)
+    let raw = List.filled(state.size(), letter)
+    let page = List.filled(score.size, letter)
+    let copy = List.filled(score.size, letter)
+    const job = score.Job { data: &data, valid: &valid, target: &var raw, report: &var page }
+    const size = score.train(course, job, &var funds)?
+    early size == 0 || !absent(&raw, state.size() * 2 - 1) => Option.none
+    const saved = state.read(&raw, &var funds)?
+    early saved.run.record.steps != 64 || saved.run.record.cost == 0 => Option.none
+    const value = fit.evaluate(&saved.run.net, &valid[..(fit.sample + 1)])?
+    early (value - saved.bits.bits<f32>()).abs() > 0.00001 => Option.none
+    valid[fit.sample + 1] = 98
+    early score.replay(&raw, &valid, &var copy, &var funds)? != size => Option.none
+    for index in 0..size {
+        early page[index] != copy[index] => Option.none
+    }
+    early !absent(&raw[..(raw.len() - 1)], fit.limit) => Option.none
+    raw[raw.len() / 2] = raw[raw.len() / 2] ^ 1
+    Option.some(absent(&raw, fit.limit))
+}
+
+fn extreme() -> Option<i64> {
+    const zero: f32 = 0.0
+    const width: usize = 16
+    const bias = grid.classes * width
+    let mass = List.filled(bias + grid.classes, zero)
+    mass[bias] = zero - 200.0
+    let scores = List.filled(plan.rows * grid.classes, zero)
+    let batch = batch.Batch { scores: &var scores, mass: &mass }
+    let gauge = meter.open(fit.limit)
+    const labels: [u8; 64] = [0; 64]
+    const outputs = List.filled(plan.rows * width, zero)
+    const loss = batch.score(&outputs, &labels, &var gauge)? / plan.rows.as<f64>()
+    early loss < 205.54 || loss > 205.55 => Option.some(6)
+    let seeds = List.filled(outputs.len(), zero)
+    let slopes = List.filled(mass.len(), zero)
+    const task = head.Head { outputs: &outputs, labels: &labels, seeds: &var seeds, slopes: &var slopes, meter: &var gauge }
+    switch batch.loss(task) {
+        Option.none => Option.some(9)
+        Option.some(value) => {
+            early value != loss.as<f32>() => Option.some(7)
+            early slopes[bias] != zero - 1.0 => Option.some(8)
+            Option.some(0)
+        }
+    }
+}
+
+pub fn main() -> i64 {
+    switch extreme() {
+        Option.none => 5
+        Option.some(code) => {
+            early code != 0 => code
+            suite()
+        }
+    }
+}
+
+fn suite() -> i64 {
+    early refused(trial()) => 1
+    early refused(reject()) => 2
+    switch check() {
+        Option.some(ok) => pick(ok, 0, 3)
+        Option.none => 4
+    }
+}

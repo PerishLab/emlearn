@@ -17,13 +17,17 @@ pub struct Model {
 }
 
 pub fn create(point: grid.Point, length: usize) -> Option<Model> {
+    seeded(0x51a7c3d9e1b2f043, point, length)
+}
+
+pub fn seeded(seed: u64, point: grid.Point, length: usize) -> Option<Model> {
     const width = point.tier.width
     const depth = point.tier.depth
     const shape = layer.Shape { depth, rows: length, columns: width, floor: 0.00001, tube: 0.02, gain: 0.5 }
     let model = Model { point, shape, weights: List.filled(point.tier.weights(), zero), table: List.filled(grid.classes * width, zero), cells: Pool.new<unit.Unit>(), live: false }
     const handle: Id<unit.Unit> = model.cells <- unit.create(code.blank(), 0)
     early handle.index() != 0 => Option.none
-    model.seed()
+    model.seed(seed)
     Option.some(model)
 }
 
@@ -80,11 +84,11 @@ Model : Self {
             carry[index] = pair.lift(self.weights[index])
         }
     }
-    fn seed(self: &var Self) {
+    fn seed(self: &var Self, seed: u64) {
         const width = self.point.tier.width
         const span = self.span()
         const spread: f32 = (zero + 0.2) / width.as<f32>().sqrt()
-        let state: u64 = 0x51a7c3d9e1b2f043
+        let state = seed
         for level in 0..self.point.tier.depth {
             const base = level * span
             for channel in 0..width {
