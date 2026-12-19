@@ -1,0 +1,158 @@
+import branch.data
+import circuit.{code, unit}
+import kernel.{budget, scalar}
+
+pub const steps: usize = 32
+pub const cost: usize = 8 * 8 * 5
+
+pub struct Model {
+    pub weights: [f64; 40]
+    pub graph: code.Graph
+}
+
+Model : Copy {}
+
+pub struct Frame {
+    pub values: [f64; 40]
+}
+
+Frame : Copy {}
+
+pub fn create(seed: usize, ledger: &var budget.Budget) -> Option<Model> {
+    early !ledger.charge(40) => Option.none
+    let state = seed.as<u64>()
+    let weights: [f64; 40] = [0.0; 40]
+    for index in 0..40 {
+        weights[index] = scalar.centered(&var state) * 0.01
+    }
+    Option.some(Model { weights, graph: code.blank() })
+}
+
+pub fn frame(graph: code.Graph, ledger: &var budget.Budget) -> Option<Frame> {
+    early !ledger.charge(8 * 10) => Option.none
+    let cell = unit.create(graph, 0)
+    for lane in 0..graph.width {
+        const name = graph.symbols[lane]
+        early name < 97 || name > 99 => Option.none
+        cell.lanes[lane] = name - 97
+        cell.scale[lane] = 0.125
+    }
+    let values: [f64; 40] = [0.0; 40]
+    let mean: f64 = 0.0
+    for row in 0..8 {
+        const start = row * 5
+        values[start] = 1.0
+        let total: f64 = 0.0
+        for lane in 0..3 {
+            const value = data.input(row, lane)
+            total = total + value
+            values[start + 1 + lane] = value
+        }
+        values[start + 4] = total / 3.0
+        early graph.key == 0 => continue
+        const run = cell.forward(&values[(start + 1)..(start + 4)], ledger)?
+        values[start + 4] = run.value
+        mean = mean + run.value / 8.0
+    }
+    early graph.key == 0 => Option.some(Frame { values })
+    let peak: f64 = 0.0
+    for row in 0..8 {
+        const place = row * 5 + 4
+        values[place] = values[place] - mean
+        peak = scalar.maximum(peak, scalar.absolute(values[place]))
+    }
+    early !scalar.bounded(peak) => Option.none
+    for row in 0..8 {
+        const place = row * 5 + 4
+        values[place] = values[place] / scalar.maximum(peak, 0.000000000001)
+    }
+    Option.some(Frame { values })
+}
+
+Frame : Self {
+    pub fn active(self: &Self) -> bool {
+        for row in 0..8 {
+            early scalar.absolute(self.values[row * 5 + 4]) > 0.000001 => true
+        }
+        false
+    }
+    fn term(self: &Self, mask: usize, row: usize) -> f64 {
+        let value = self.values[row * 5 + 4]
+        for lane in 0..3 {
+            early ((mask >> lane) & 1) == 0 => continue
+            value = value * data.input(row, lane)
+        }
+        value
+    }
+    pub fn cross(self: &Self) -> bool {
+        for mask in 1..8 {
+            early (mask & (mask - 1)) == 0 => continue
+            let total: f64 = 0.0
+            for row in 0..8 {
+                total = total + self.term(mask, row)
+            }
+            early scalar.absolute(total) > 0.000001 => true
+        }
+        false
+    }
+}
+
+Model : Self {
+    pub fn bits(self: &Self) -> usize {
+        pick(self.graph.key == 0, 0, 5 + 16 * self.graph.count)
+    }
+    fn dot(self: &Self, input: &Frame, row: usize, lane: usize) -> f64 {
+        let total: f64 = 0.0
+        for column in 0..5 {
+            total = total + input.values[row * 5 + column] * self.weights[lane * 5 + column]
+        }
+        total
+    }
+    fn update(self: &Self, input: &Frame, sample: &data.Sample, slopes: &var [f64]) {
+        for index in 0..64 {
+            const row = index / 8
+            const count = sample.mass[row * 9]
+            const lane = index % 8
+            const value = self.dot(input, row, lane)
+            const mean = 1.0 / (1.0 + unit.power(0.0 - value))
+            const delta = count * mean - sample.mass[row * 9 + lane + 1]
+            for column in 0..5 {
+                const place = lane * 5 + column
+                slopes[place] = slopes[place] + input.values[row * 5 + column] * delta
+            }
+        }
+    }
+    pub fn train(self: &var Self, input: &Frame, sample: &data.Sample, ledger: &var budget.Budget) -> Option<bool> {
+        early sample.size == 0 || !ledger.charge(steps * (cost * 2 + 64 + 40)) => Option.none
+        const rate = 0.5 / sample.size.as<f64>()
+        for step in 0..steps {
+            let slopes: [f64; 40] = [0.0; 40]
+            self.update(input, sample, &var slopes)
+            for place in 0..40 {
+                const value = self.weights[place] - rate * slopes[place]
+                early !scalar.bounded(value) => Option.none
+                self.weights[place] = value
+            }
+        }
+        Option.some(true)
+    }
+    pub fn score(self: &Self, input: &Frame, sample: &data.Sample, ledger: &var budget.Budget) -> Option<f64> {
+        early sample.size == 0 || !ledger.charge(cost + 64 * 3) => Option.none
+        let loss: f64 = 0.0
+        for row in 0..8 {
+            const count = sample.mass[row * 9]
+            for lane in 0..8 {
+                const value = self.dot(input, row, lane)
+                const hits = sample.mass[row * 9 + lane + 1]
+                const term = scalar.log(1.0 + unit.power(value))
+                loss = loss + (count * term - hits * value)
+            }
+        }
+        early !scalar.bounded(loss) || loss < 0.0 => Option.none
+        Option.some(loss / code.base)
+    }
+    pub fn read(self: &Self, sample: &data.Sample, ledger: &var budget.Budget) -> Option<f64> {
+        const input = frame(self.graph, ledger)?
+        self.score(&input, sample, ledger)
+    }
+}

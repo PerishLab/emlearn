@@ -1,0 +1,118 @@
+import archive.report
+import branch.{data, model, tree}
+import circuit.code
+import kernel.scalar
+
+pub struct Key {
+    pub seed: usize
+    pub arm: usize
+}
+
+Key : Copy {}
+
+pub struct Row {
+    pub index: usize
+    pub item: tree.Choice
+    pub gain: f64
+    pub loss: f64
+    pub used: usize
+    pub best: bool
+}
+
+pub struct Pick {
+    pub index: usize
+    pub net: model.Model
+    pub gain: f64
+    pub loss: f64
+}
+
+Pick : Copy {}
+
+pub fn value(page: &var report.Page, name: Text, number: f64) {
+    page.put(name)
+    const sign: [Text; 2] = ["", "-"]
+    page.put(sign[pick(number < 0.0, 1, 0)])
+    page.number((scalar.absolute(number) * 1000000.0 + 0.5).as<u64>())
+}
+
+fn words(page: &var report.Page, graph: &code.Graph) {
+    const tape = code.encode(graph)
+    page.label(" n=", graph.count)
+    page.put(" tape=")
+    for index in 0..24 {
+        page.number(tape[index].as<u64>())
+        early index == 23 => break
+        page.put(",")
+    }
+}
+
+Key : Self {
+    pub fn start(self: &Self, page: &var report.Page, tag: Text) {
+        const names: [Text; 4] = ["dense", "library", "random", "policy"]
+        page.put(tag)
+        page.label(" seed=", self.seed)
+        page.put(" arm=")
+        page.put(names[self.arm])
+    }
+    pub fn state(self: &Self, page: &var report.Page, state: data.State) {
+        self.start(page, "STATE")
+        for index in 0..3 {
+            page.label(" lane=", state.lanes[index])
+            value(page, " strength=", state.gains[index])
+        }
+        page.put("\n")
+    }
+}
+
+Row : Self {
+    pub fn write(self: &Self, page: &var report.Page, key: &Key) {
+        key.start(page, "DRAW")
+        page.label(" i=", self.index)
+        const trace = self.item.trace
+        page.put(" actions=")
+        for step in 0..5 {
+            page.number(trace.action[step].as<u64>())
+        }
+        page.label(" before12=", (trace.before * 1000000000000.0 + 0.5).as<usize>())
+        page.label(" after12=", (trace.after * 1000000000000.0 + 0.5).as<usize>())
+        value(page, " advantage=", trace.change)
+        const flags = self.item.flags
+        page.label(" reject=", self.item.status)
+        page.label(" repeat=", pick(flags.repeat, 1, 0))
+        page.label(" known=", pick(flags.known, 1, 0))
+        page.label(" fresh=", pick(flags.fresh, 1, 0))
+        page.label(" cross=", pick(flags.cross, 1, 0))
+        const fresh = flags.fresh && flags.cross && !flags.repeat
+        page.label(" new=", pick(fresh, 1, 0))
+        const graph = self.item.graph
+        page.label(" structure=", pick(graph.key == 0 || self.item.status != 0, 0, 5 + graph.count * 16))
+        page.put(" params=40 param_bits=2560")
+        page.label(" used=", self.used)
+        value(page, " loss=", self.loss)
+        value(page, " gain=", self.gain)
+        page.label(" leader=", pick(self.best, 1, 0))
+        words(page, &graph)
+        page.put("\n")
+    }
+}
+
+Pick : Self {
+    pub fn keep(self: &var Self, row: &Row, net: model.Model) {
+        *self = Pick { index: row.index, net, gain: row.gain, loss: row.loss }
+    }
+    pub fn write(self: &Self, page: &var report.Page, key: &Key) {
+        key.start(page, "FREEZE")
+        page.label(" accepted=", self.index)
+        page.label(" intervention=", pick(self.index > 0, 1, 0))
+        page.label(" structure=", self.net.bits())
+        value(page, " gain=", self.gain)
+        words(page, &self.net.graph)
+        page.put(" weights=")
+        for index in 0..40 {
+            page.number(self.net.weights[index].bits<u64>())
+            early index == 39 => break
+            page.put(",")
+        }
+        page.put("\n")
+    }
+}

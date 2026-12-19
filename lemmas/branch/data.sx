@@ -1,0 +1,122 @@
+import kernel.{budget, scalar}
+import stream.prose
+
+pub struct Table {
+    pub mass: List<usize>
+    pub size: usize
+}
+
+pub struct State {
+    pub lanes: [usize; 3]
+    pub gains: [f64; 3]
+}
+
+State : Copy {}
+
+pub struct Sample {
+    pub mass: [f64; 72]
+    pub size: usize
+}
+
+Sample : Copy {}
+
+fn bit(byte: usize, index: usize) -> usize {
+    (byte >> index) & 1
+}
+
+pub fn cut(bytes: &[u8], ledger: &var budget.Budget) -> Option<usize> {
+    early bytes.len() < 4 || bytes.len() > 16777216 || !ledger.charge(bytes.len()) => Option.none
+    for index in (bytes.len() / 2)..bytes.len() {
+        early index + 3 > bytes.len() => Option.none
+        early bytes[index] == 10 => Option.some(index + 1)
+    }
+    Option.none
+}
+
+pub fn read(bytes: &[u8], ledger: &var budget.Budget) -> Option<Table> {
+    early bytes.len() < 2 || bytes.len() > 16777216 => Option.none
+    const length = prose.validate(bytes, ledger)?
+    early !ledger.charge(2304 + 9 * (length - 1)) => Option.none
+    const zero: usize = 0
+    let mass = List.filled(2304, zero)
+    for index in 1..length {
+        const start = bytes[index - 1].as<usize>() * 9
+        mass[start] += 1
+        const byte = bytes[index].as<usize>()
+        for lane in 0..8 {
+            mass[start + lane + 1] += bit(byte, lane)
+        }
+    }
+    Option.some(Table { mass, size: length - 1 })
+}
+
+pub fn input(row: usize, lane: usize) -> f64 {
+    pick(bit(row, lane) == 0, 0.0 - 1.0, 1.0)
+}
+
+Table : Self {
+    fn gain(self: &Self, lane: usize) -> f64 {
+        let total: f64 = 0.0
+        for index in 1..9 {
+            let count: f64 = 0.0
+            let side: f64 = 0.0
+            let hits: f64 = 0.0
+            for byte in 0..256 {
+                const sign = input(byte, lane)
+                const value = self.mass[byte * 9 + index].as<f64>()
+                count = count + value
+                side = side + sign * self.mass[byte * 9].as<f64>()
+                hits = hits + sign * value
+            }
+            const size = self.size.as<f64>()
+            const mean = (count + 0.5) / (size + 1.0)
+            const delta = hits - side * mean
+            const curve = size * mean * (1.0 - mean)
+            total = total + delta * delta / (curve + 1.0)
+        }
+        total / self.size.as<f64>()
+    }
+    pub fn select(self: &Self, ledger: &var budget.Budget) -> Option<State> {
+        early self.mass.len() != 2304 || self.size == 0 || !ledger.charge(8 * 8 * 257) => Option.none
+        let gains: [f64; 8] = [0.0; 8]
+        for lane in 0..8 {
+            gains[lane] = self.gain(lane)
+        }
+        let state = State { lanes: [0; 3], gains: [0.0; 3] }
+        for index in 0..3 {
+            let best: usize = 0
+            for lane in 1..8 {
+                early gains[lane] <= gains[best] => continue
+                best = lane
+            }
+            early !scalar.bounded(gains[best]) => Option.none
+            state.lanes[index] = best
+            state.gains[index] = gains[best]
+            gains[best] = 0.0 - 1.0
+        }
+        Option.some(state)
+    }
+    pub fn project(self: &Self, state: State, ledger: &var budget.Budget) -> Option<Sample> {
+        early self.mass.len() != 2304 || self.size == 0 || !ledger.charge(256 * 12) => Option.none
+        const lanes = state.lanes
+        let mask: usize = 0
+        for lane in 0..3 {
+            const place = lanes[lane]
+            early place >= 8 => Option.none
+            const flag: usize = 1 << place
+            early mask & flag != 0 => Option.none
+            mask = mask | flag
+        }
+        let mass: [f64; 72] = [0.0; 72]
+        for byte in 0..256 {
+            let row: usize = 0
+            for lane in 0..3 {
+                row += bit(byte, lanes[lane]) << lane
+            }
+            for index in 0..9 {
+                mass[row * 9 + index] = mass[row * 9 + index] + self.mass[byte * 9 + index].as<f64>()
+            }
+        }
+        Option.some(Sample { mass, size: self.size })
+    }
+}

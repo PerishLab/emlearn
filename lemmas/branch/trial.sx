@@ -1,0 +1,52 @@
+import archive.report
+import branch.{data, fit, model, page}
+import kernel.budget
+
+pub struct Batch {
+    state: data.State
+    store: Pool<model.Model>
+}
+
+fn key(index: usize) -> page.Key {
+    page.Key { seed: 1101 + index / 4, arm: index % 4 }
+}
+
+pub fn train(train: &[u8], audit: &[u8], target: &var report.Page, ledger: &var budget.Budget) -> Option<Batch> {
+    const course = fit.create(train, audit, ledger)?
+    course.header(target, ledger.used)
+    let store = Pool.new<model.Model>()
+    for index in 0..20 {
+        const tag = key(index)
+        const net = course.run(&tag, target)?
+        const handle: Id<model.Model> = store <- net
+        early handle.index() != index => Option.none
+    }
+    early target.failed => Option.none
+    Option.some(Batch { state: course.state, store })
+}
+
+Batch : Self {
+    pub fn score(self: &Self, bytes: &[u8], target: &var report.Page, ledger: &var budget.Budget) -> Option<bool> {
+        const table = data.read(bytes, ledger)?
+        const sample = table.project(self.state, ledger)?
+        const pool = &self.store
+        const whole = pool.all()
+        const store = &pool[whole]
+        early store.len() != 20 => Option.none
+        let base: f64 = 0.0
+        for index in 0..20 {
+            const net = store[index]
+            const loss = net.read(&sample, ledger)?
+            const tag = key(index)
+            base = pick(tag.arm == 0, loss, base)
+            tag.start(target, "SCORE")
+            target.label(" bytes=", sample.size)
+            page.value(target, " loss=", loss)
+            page.value(target, " bpb=", loss / sample.size.as<f64>())
+            page.value(target, " gain=", base - loss - net.bits().as<f64>())
+            target.put("\n")
+        }
+        early target.failed => Option.none
+        Option.some(true)
+    }
+}

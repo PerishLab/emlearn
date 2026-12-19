@@ -1,0 +1,152 @@
+import branch.data
+import circuit.{code, unit}
+import kernel.{budget, scalar}
+
+pub struct Trace {
+    pub action: [usize; 5]
+    pub mass: [f64; 15]
+    pub before: f64
+    pub after: f64
+    pub change: f64
+}
+
+Trace : Copy {}
+
+pub fn blank(value: f64) -> Trace {
+    Trace { action: [0; 5], mass: [0.0; 15], before: value, after: value, change: 0.0 }
+}
+
+pub struct Policy {
+    pub seed: u64
+    pub weights: [f64; 15]
+    pub mean: f64
+    pub count: usize
+    scale: f64
+    input: [f64; 3]
+}
+
+pub fn create(state: data.State, seed: usize, size: usize) -> Policy {
+    let input: [f64; 3] = [0.0; 3]
+    for lane in 0..3 {
+        const value = state.gains[lane]
+        input[lane] = 1.0 + value / (1.0 + value)
+    }
+    const scale = scalar.maximum(64.0, size.as<f64>() * 0.001)
+    Policy { seed: seed.as<u64>() + 1000000, weights: [0.0; 15], mean: 0.0, count: 0, scale, input }
+}
+
+Policy : Self {
+    fn mass(self: &Self, row: usize) -> [f64; 3] {
+        let values: [f64; 3] = [0.0; 3]
+        let total: f64 = 0.0
+        for lane in 0..3 {
+            const value = unit.power(self.weights[row * 3 + lane] * self.input[lane])
+            values[lane] = value
+            total = total + value
+        }
+        for lane in 0..3 {
+            values[lane] = values[lane] / total
+        }
+        values
+    }
+    pub fn draw(self: &var Self, ledger: &var budget.Budget) -> Option<Trace> {
+        early !ledger.charge(5 * 16) => Option.none
+        let trace = blank(1.0)
+        for row in 0..5 {
+            const values = self.mass(row)
+            const draw = scalar.uniform(&var self.seed)
+            let sum: f64 = 0.0
+            let choice: usize = 0
+            for lane in 0..3 {
+                trace.mass[row * 3 + lane] = values[lane]
+                sum = sum + values[lane]
+                choice += pick(draw >= sum && lane < 2, 1, 0)
+            }
+            trace.action[row] = choice
+            trace.before = trace.before * values[choice]
+        }
+        early !scalar.bounded(trace.before) || trace.before <= 0.0 => Option.none
+        trace.after = trace.before
+        Option.some(trace)
+    }
+    pub fn learn(self: &var Self, trace: &var Trace, gain: f64, ledger: &var budget.Budget) -> Option<bool> {
+        early !ledger.charge(5 * 32) || !scalar.bounded(gain) => Option.none
+        const delta = gain - self.mean
+        trace.change = scalar.clamp(delta / self.scale, 0.0 - 2.0, 2.0)
+        trace.after = 1.0
+        for row in 0..5 {
+            const choice = trace.action[row]
+            early choice >= 3 => Option.none
+            for lane in 0..3 {
+                const place = 3 * row + lane
+                const diff = pick(lane == choice, 1.0, 0.0) - trace.mass[place]
+                const value = self.weights[place] + 0.2 * trace.change * diff * self.input[lane]
+                early !scalar.bounded(value) => Option.none
+                const bound = 4.0 / self.input[lane]
+                self.weights[place] = scalar.clamp(value, 0.0 - bound, bound)
+            }
+            const values = self.mass(row)
+            trace.after = trace.after * values[choice]
+        }
+        self.count += 1
+        self.mean = self.mean + delta / self.count.as<f64>()
+        early !scalar.bounded(self.mean) || !scalar.bounded(trace.after) => Option.none
+        Option.some(true)
+    }
+}
+
+struct Tree {
+    bytes: [u8; 64]
+    size: usize
+}
+
+Tree : Self {
+    fn put(self: &var Self, text: Text) {
+        const count = text.write(&var self.bytes[self.size..], 0)
+        self.size += count
+    }
+    fn start(self: &var Self, top: usize) {
+        early top == 0 => self.put("E(")
+        self.put("E(E(")
+    }
+    fn end(self: &var Self, top: usize, right: usize) {
+        early top == 0 => self.put(",1))")
+        early top == 1 => self.put(",1)),1)")
+        self.put(",1)),E(")
+        self.name(right)
+        self.put(",1))")
+    }
+    fn name(self: &var Self, index: usize) {
+        self.bytes[self.size] = (97 + index).as<u8>()
+        self.size += 1
+    }
+    fn tail(self: &var Self, kind: usize, left: usize, right: usize) {
+        early kind == 0 => self.name(left)
+        self.put("E(")
+        self.name(left)
+        early kind == 1 => self.put(",1)")
+        self.put(",E(")
+        self.name(right)
+        self.put(",1))")
+    }
+}
+
+fn name(trace: &Trace, index: usize) -> usize {
+    trace.action[index]
+}
+
+pub fn build(trace: &Trace, ledger: &var budget.Budget) -> Option<code.Graph> {
+    early !ledger.charge(64) => Option.none
+    let tree = Tree { bytes: [0; 64], size: 0 }
+    for index in 0..5 {
+        early trace.action[index] >= 3 => Option.none
+    }
+    const kind = trace.action[3]
+    const top = trace.action[4]
+    tree.start(top)
+    tree.name(name(trace, 0))
+    tree.put(",E(")
+    tree.tail(kind, name(trace, 1), name(trace, 2))
+    tree.end(top, name(trace, 2))
+    code.compile(&tree.bytes[..tree.size], ledger)
+}
